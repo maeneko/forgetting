@@ -84,6 +84,9 @@ LICENSE file in the root directory of this source tree.
         width: 56px;
         padding: 0;
     }
+    /* .fab:has(> svg:first-child) выше по специфичности — на телефоне левый padding
+       нужно снять ещё раз, иначе «+» уезжает вправо. */
+    .fab:has(> svg:first-child) { padding: 0; }
     .fab-text { display: none; }
     .fab-pad { height: 60px; }
 }

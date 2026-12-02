@@ -134,7 +134,8 @@ LICENSE file in the root directory of this source tree.
         flex: 1 1 auto;
         min-width: 0;
     }
-    .accounts-refresh {
+    .accounts-refresh,
+    .accounts-refresh:has(> svg:first-child) {
         width: 56px;
         height: 56px;
         padding: 0;
