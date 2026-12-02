@@ -1,7 +1,5 @@
 # Forgetting
 
-[![SenAWG](https://img.shields.io/badge/SenAWG-sen%3A%2F%2F-6a45b8?style=flat-square)](#мастер-ключи-sen)
-
 Панель управления и API для VPN на базе [AmneziaWG](https://github.com/amnezia-vpn/amneziawg-linux-kernel-module)
 > [!WARNING]
 > Данный проект предназначен только для использования в законных целях.
