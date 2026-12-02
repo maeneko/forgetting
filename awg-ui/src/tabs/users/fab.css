@@ -1,0 +1,95 @@
+/*
+Copyright (c) 2026 Ivan Vasilev
+This source code is licensed under the MIT license found in the
+LICENSE file in the root directory of this source tree.
+*/
+/* Общее для вкладок «Пользователи» и «Мастер-ключи»: плавающая кнопка создания (.fab)
+   и место под ней (.fab-pad). Обе вкладки живут в одной панели, поэтому кнопка одна и
+   та же — размер, отступы и поведение не должны разъезжаться.
+   Размер 56 px — эталон: с ним же выравнивается «Обновить» у переключателя разделов. */
+
+/* FAB: висит в правом нижнем углу поверх контента и открывает диалог создания.
+   На узком экране остаётся только «+», подпись прячется — 56 px достаточно для тач-цели.
+   z-index 220: выше нижней навигации (200), но ниже диалогов (450) — модалка всегда сверху. */
+.fab {
+    position: fixed;
+    right: 24px;
+    bottom: 24px;
+    z-index: 220;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    min-width: 56px;
+    height: 56px;
+    padding: 0 20px;
+    border: 0;
+    border-radius: var(--shape-full);
+    background: var(--primary);
+    color: var(--on-primary);
+    font-family: var(--font);
+    font-size: var(--label-large-size);
+    line-height: var(--label-large-line);
+    font-weight: var(--weight-medium);
+    white-space: nowrap;
+    cursor: pointer;
+    box-shadow: var(--elevation-3);
+    -webkit-tap-highlight-color: transparent;
+    transition:
+        transform var(--motion-fast) var(--ease-standard),
+        background var(--motion-fast) var(--ease-standard),
+        box-shadow var(--motion-fast) var(--ease-standard);
+    animation: fab-in 180ms var(--ease-standard) both;
+}
+.fab:has(> svg:first-child) { padding-left: 16px; }
+@media (hover: hover) {
+    .fab:hover:not(:disabled) { background: color-mix(in srgb, var(--primary) 88%, var(--on-primary)); }
+}
+.fab:active:not(:disabled) { transform: scale(0.96); }
+/* Нет VPN на этом сервере или подписка не настроена — кнопка недоступна, тень снята */
+.fab:disabled {
+    background: var(--disabled-container);
+    color: var(--disabled-content);
+    box-shadow: none;
+    cursor: default;
+}
+
+/* Спиннер в кнопке «Создать» диалога, пока идёт запрос: повторный клик заблокирован */
+.spin {
+    width: 16px;
+    height: 16px;
+    border-radius: 50%;
+    border: 2px solid color-mix(in srgb, currentColor 30%, transparent);
+    border-top-color: currentColor;
+    animation: spin 0.7s linear infinite;
+}
+@keyframes fab-in {
+    from { opacity: 0; transform: translateY(8px) scale(0.96); }
+    to   { opacity: 1; transform: none; }
+}
+@keyframes spin {
+    to { transform: rotate(360deg); }
+}
+
+/* Место под кнопкой: последняя строка таблицы и кнопки действий в карточке остаются видны.
+   Пустой блок в потоке страницы — проще, чем padding у фрагмента списка. */
+.fab-pad { flex: none; height: 64px; }
+
+@media (max-width: 599px) {
+    /* Над нижней навигацией (64 px) с запасом под safe-area, справа — тоже с учётом выреза.
+       Отступ тот же, что у карточек списка: правые края кнопки, карточек и «Обновить» совпадают. */
+    .fab {
+        right: calc(16px + var(--safe-right));
+        bottom: calc(76px + var(--safe-bottom));
+        width: 56px;
+        padding: 0;
+    }
+    .fab-text { display: none; }
+    .fab-pad { height: 60px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .fab { animation: none; transition: none; }
+    .fab:active:not(:disabled) { transform: none; }
+    .spin { animation-duration: 2.4s; }
+}

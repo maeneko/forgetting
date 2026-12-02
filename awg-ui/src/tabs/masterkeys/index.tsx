@@ -16,6 +16,7 @@ import TorrentChip from '../../components/TorrentChip';
 import { Dialog, Card } from '../../components/ui';
 import BulkServersModal from './BulkServersModal';
 import './masterkeys.css';
+import '../users/fab.css';
 import '../users/load-state.css';
 
 // Вкладка «Мастер-ключи»: sen://-подписки для SenAWG. Мастер-ключ — это ссылка
@@ -232,6 +233,11 @@ export default function MasterKeysPage({ token, showMsg, refreshSignal = 0 }: Pa
     // Последний обработанный сигнал «Обновить»: монтирование раздела не считается нажатием.
     const lastRefresh = useRef(refreshSignal);
     const creatingRef = useRef(false);
+    // Диалог создания из FAB: метка и лимит устройств. Ошибка сервера — в окне, не тостом.
+    const [newOpen, setNewOpen] = useState(false);
+    const [newErr, setNewErr]   = useState<string | null>(null);
+    // Куда вернуть фокус после закрытия: сам FAB (в окне уже стоит autoFocus).
+    const fabRef = useRef<HTMLButtonElement | null>(null);
     useEffect(() => { savingRef.current = saving; }, [saving]);
     const [modal, setModal]     = useState<{ label: string; link: string; tls: boolean; dataUrl: string } | null>(null);
     const [defaults, setDefaults] = useState<number[] | null>(null);   // серверы новых ключей из «Серверы для всех»
@@ -289,31 +295,44 @@ export default function MasterKeysPage({ token, showMsg, refreshSignal = 0 }: Pa
         catch (e) { showMsg(errText(e)); }
     }, [load, showMsg]);
 
-    const create = useCallback(async () => {
-        if (!label.trim() || creatingRef.current) return;
-        creatingRef.current = true; setCreating(true);
-        try { await act(async () => {
+    // Создание живёт в диалоге из FAB (как у «Пользователей»): сам FAB только открывает окно.
+    // Ошибку сервера показываем в диалоге — имя и лимит остаются на месте, можно поправить.
+    const openCreate = useCallback(() => {
+        if (!enabled) return;
+        setNewErr(null);
+        setNewOpen(true);
+    }, [enabled]);
+
+    const closeCreate = useCallback(() => {
+        if (creatingRef.current) return;   // запрос в пути — окно не закрываем
+        setNewOpen(false);
+        setNewErr(null);
+    }, []);
+
+    const createKey = useCallback(async () => {
+        if (creatingRef.current) return;   // повторный клик/Enter, пока запрос в пути, ничего не создаёт
+        const name = label.trim();
+        // Пустая метка — не ошибка сервера: ведём к полю, где её вводят
+        if (!name) { labelRef.current?.focus(); return; }
+        creatingRef.current = true; setCreating(true); setNewErr(null);
+        try {
             // Новый ключ — с серверами из «Серверы для всех» (их подставит панель), а не задано — со всеми,
             // которые уже подключались; набор потом правится в настройках ключа.
             const ready = nodes.filter(n => !n.pending).map(n => n.id);
             await apiFetch('POST', '/ui/masterkeys', token, {
-                label: label.trim(), device_limit: Number(limit), ...(!defaults && ready.length ? { servers: ready } : {}),
+                label: name, device_limit: Number(limit), ...(!defaults && ready.length ? { servers: ready } : {}),
             });
-            setLabel('');
-        }, 'Мастер-ключ создан'); }
-        finally { creatingRef.current = false; setCreating(false); }
-    }, [label, limit, nodes, defaults, token, act]);
+            setNewOpen(false);
+            setLabel(''); setLimit('3');
+            showMsg('Мастер-ключ создан');
+            await load();
+        } catch (e) {
+            setNewErr(errText(e));
+        } finally {
+            creatingRef.current = false; setCreating(false);
+        }
+    }, [label, limit, nodes, defaults, token, load, showMsg]);
     const live = useMemo(() => keys.filter(k => !k.deleting), [keys]);
-
-    // «Создать ключ» из плашки онбординга: форма создания — та же, что в тулбаре,
-    // поэтому просто подводим к полю метки и ставим в него курсор.
-    const focusCreate = useCallback(() => {
-        const el = labelRef.current;
-        if (!el) return;
-        const reduce = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
-        el.scrollIntoView({ block: 'center', behavior: reduce ? 'auto' : 'smooth' });
-        el.focus({ preventScroll: true });
-    }, []);
 
     const dismissIntro = useCallback(() => {
         setIntroOff(true);
@@ -936,17 +955,16 @@ export default function MasterKeysPage({ token, showMsg, refreshSignal = 0 }: Pa
                 </div>
             )}
 
-            <div className="toolbar">
-                <input ref={labelRef} className="field" placeholder="Метка (напр. Семья)" value={label}
-                    onChange={e => setLabel(e.target.value)} onKeyDown={e => e.key === 'Enter' && create()} />
-                <input className="field mk-limit-input" type="number" min={1} max={100} title="Лимит устройств"
-                    aria-label="Лимит устройств" value={limit} onChange={e => setLimit(e.target.value)} />
-                <div className="toolbar-btns">
-                    <button className="btn btn--primary" onClick={create} disabled={creating}><IcoPlus /> Создать ключ</button>
-                    <button className="btn btn--tonal" onClick={() => setBulk(true)} disabled={!live.length || !nodes.length}
-                        title="Добавить или убрать серверы у всех мастер-ключей сразу"><IcoSettings /> Серверы для всех</button>
+            {/* Тулбар — только серверные действия: создание ушло в FAB, поэтому при пустом
+                списке «Серверы для всех» не нужны и полоса не показывается вовсе. */}
+            {live.length > 0 && nodes.length > 0 && (
+                <div className="toolbar">
+                    <div className="toolbar-btns">
+                        <button className="btn btn--tonal" onClick={() => setBulk(true)}
+                            title="Добавить или убрать серверы у всех мастер-ключей сразу"><IcoSettings /> Серверы для всех</button>
+                    </div>
                 </div>
-            </div>
+            )}
 
             {/* Нет списка и известна причина: вместо пустой таблицы — объяснение. «Нет
                 мастер-ключей» остаётся честным только когда сервер правда ответил пустым. */}
@@ -962,7 +980,7 @@ export default function MasterKeysPage({ token, showMsg, refreshSignal = 0 }: Pa
 
             {/* Онбординг первого захода: пустой список — единственный момент, когда про sen://
                 стоит рассказать. Над таблицей, чтобы её каркас остался на месте. */}
-            {showIntro && <MkIntro onCreate={focusCreate} onDismiss={dismissIntro} />}
+            {showIntro && <MkIntro onCreate={openCreate} onDismiss={dismissIntro} />}
 
             {(!fail || keys.length > 0) && (<>
             {/* Десктоп: таблица из четырёх колонок. IP, платформа и трафик переехали
@@ -1112,6 +1130,91 @@ export default function MasterKeysPage({ token, showMsg, refreshSignal = 0 }: Pa
                     </div>
                 );
             })()}
+
+            {/* Отступ под FAB: последняя строка таблицы и кнопки последней карточки не
+                прячутся за кнопкой. Пустой блок в потоке — проще, чем padding у списка. */}
+            <div className="fab-pad" aria-hidden="true" />
+
+            {/* Создание — плавающей кнопкой, как у «Пользователей»: сама кнопка только
+                открывает диалог. Нет подписки — создавать нечего, кнопка недоступна. */}
+            <button
+                type="button"
+                className="fab"
+                ref={fabRef}
+                onClick={openCreate}
+                disabled={!enabled || creating}
+                aria-haspopup="dialog"
+                aria-label="Создать мастер-ключ"
+                title={enabled ? 'Создать мастер-ключ' : 'Подписка не настроена — ключ не создать'}
+            >
+                <IcoPlus />
+                <span className="fab-text">Создать ключ</span>
+            </button>
+
+            {/* Создание ключа: метка и лимит устройств. На телефоне Dialog сам становится
+                нижним листом. Пока идёт запрос, окно не закрывается. */}
+            {newOpen && (
+                <Dialog
+                    onClose={closeCreate}
+                    labelledBy="mk-new-title"
+                    describedBy="mk-new-hint"
+                    closeOnEscape={!creating}
+                    closeOnScrim={!creating}
+                    className="mk-new-dialog"
+                    returnFocusTo={fabRef.current}
+                >
+                    <h3 className="ui-dialog-title" id="mk-new-title">Новый мастер-ключ</h3>
+                    <p className="ui-dialog-hint" id="mk-new-hint">
+                        Метка видна в списке. Устройства подключаются сами по ссылке sen:// —
+                        мест не больше, чем в лимите.
+                    </p>
+                    <div className="lim-field">
+                        <label className="lim-label" htmlFor="mk-new-label">Метка</label>
+                        <input
+                            id="mk-new-label"
+                            ref={labelRef}
+                            className="field"
+                            placeholder="напр. Семья"
+                            autoFocus
+                            value={label}
+                            disabled={creating}
+                            aria-invalid={newErr ? true : undefined}
+                            aria-describedby={newErr ? 'mk-new-err' : undefined}
+                            onChange={e => { setLabel(e.target.value); setNewErr(null); }}
+                            onKeyDown={e => {
+                                if (e.key !== 'Enter') return;
+                                e.preventDefault();
+                                createKey();
+                            }}
+                        />
+                        {newErr && <span className="lim-err" id="mk-new-err" role="alert">{newErr}</span>}
+                    </div>
+                    <div className="lim-field">
+                        <label className="lim-label" htmlFor="mk-new-limit">Лимит устройств</label>
+                        <input
+                            id="mk-new-limit"
+                            className="field mk-new-limit"
+                            type="number" min={1} max={100} inputMode="numeric"
+                            value={limit}
+                            disabled={creating}
+                            onChange={e => setLimit(e.target.value)}
+                            onKeyDown={e => {
+                                if (e.key !== 'Enter') return;
+                                e.preventDefault();
+                                createKey();
+                            }}
+                        />
+                        <span className="lim-hint">Сколько устройств можно подключить к ключу.</span>
+                    </div>
+                    <div className="ui-dialog-actions">
+                        <button className="btn btn--text" onClick={closeCreate} disabled={creating}>Отмена</button>
+                        <button className="btn btn--primary" onClick={createKey} disabled={creating} aria-busy={creating || undefined}>
+                            {creating && <span className="spin" aria-hidden="true" />}
+                            {creating ? 'Создаём…' : 'Создать'}
+                        </button>
+                    </div>
+                </Dialog>
+            )}
 
             {bulk && (
                 <BulkServersModal token={token} nodes={nodes} keys={live} defaults={defaults} onClose={() => setBulk(false)}

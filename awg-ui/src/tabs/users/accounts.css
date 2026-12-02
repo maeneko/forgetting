@@ -122,8 +122,9 @@ LICENSE file in the root directory of this source tree.
 }
 
 /* Мобильный: капсула и «Обновить» в одну строку — капсула забирает остаток ширины,
-   кнопка 44×44 с одной иконкой (подпись скрыта, имя даёт aria-label).
-   Сегменты остаются равными и читаемыми, горизонтального скролла нет. */
+   кнопка 56×56 (в размер FAB, чтобы круги читались одинаково) с одной иконкой
+   (подпись скрыта, имя даёт aria-label). Сегменты остаются равными и читаемыми,
+   горизонтального скролла нет. */
 @media (max-width: 599px) {
     .accounts { gap: 16px; }
     .accounts-body { gap: 16px; }
@@ -134,10 +135,12 @@ LICENSE file in the root directory of this source tree.
         min-width: 0;
     }
     .accounts-refresh {
-        width: 44px;
-        height: 44px;
+        width: 56px;
+        height: 56px;
         padding: 0;
     }
+    /* Глиф крупнее: в круге 56 стандартные 15 px теряются */
+    .accounts-refresh svg { width: 22px; height: 22px; }
     .accounts-refresh-text { display: none; }
     .accounts-seg-ctl .ui-segment {
         flex: 1 1 0;

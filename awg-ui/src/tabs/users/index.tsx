@@ -18,6 +18,7 @@ import DateField from './DateField';
 import './users.css';
 import './load-state.css';
 import './accounts.css';
+import './fab.css';
 
 interface LimErrors { date?: string; amount?: string; general?: string }
 // orig — значения, которые были в строке на момент открытия диалога. «Сохранить» без
@@ -871,7 +872,7 @@ function VpnKeysPage({ token, showMsg, refreshSignal }: SectionProps) {
                         <div className="ui-dialog-actions">
                             <button className="btn btn--text" onClick={closeCreate} disabled={creating}>Отмена</button>
                             <button className="btn btn--primary" onClick={createUser} disabled={creating} aria-busy={creating || undefined}>
-                                {creating && <span className="users-spinner" aria-hidden="true" />}
+                                {creating && <span className="spin" aria-hidden="true" />}
                                 {creating ? 'Создаём…' : 'Создать'}
                             </button>
                         </div>
@@ -881,14 +882,14 @@ function VpnKeysPage({ token, showMsg, refreshSignal }: SectionProps) {
 
             {/* Отступ под FAB: последняя строка списка и её кнопки не прячутся за кнопкой.
                 Пустой блок, потому что список — это фрагмент из таблицы/карточек. */}
-            <div className="users-fab-pad" aria-hidden="true" />
+            <div className="fab-pad" aria-hidden="true" />
 
             {/* Плавающая кнопка всегда под рукой, в том числе когда список длинный и шапка
                 уехала вверх. Открывает диалог создания; disabled при «здесь нет VPN» —
                 пользователей там не завести. */}
             <button
                 type="button"
-                className="users-fab"
+                className="fab"
                 ref={fabRef}
                 onClick={openCreate}
                 disabled={noCore}
@@ -897,7 +898,7 @@ function VpnKeysPage({ token, showMsg, refreshSignal }: SectionProps) {
                 title={noCore ? 'Здесь нет VPN — пользователей не создать' : 'Создать пользователя'}
             >
                 <IcoPlus />
-                <span className="users-fab-text">Создать</span>
+                <span className="fab-text">Создать</span>
             </button>
         </>
     );
