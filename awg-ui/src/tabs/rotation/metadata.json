@@ -6,6 +6,7 @@
   "group": "server",
   "order": 8.5,
   "requiresMultiNetwork": true,
+  "hidden": true,
   "chrome": {
     "serverBar": false,
     "restart": false
