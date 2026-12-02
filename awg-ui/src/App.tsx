@@ -325,9 +325,13 @@ export default function App() {
     // Первая доступная вкладка — куда уходим, если открытая пропала из меню
     const navTabs = navGroups.flatMap(g => g.tabs);
     const firstTab = navTabs.find(t => tabVisible(t)) ?? TABS[0];
-    // Телефон: до четырёх пунктов «Основного» в нижней панели, остальное — листом «Ещё».
-    // Список берётся из реестра, поэтому будущие вкладки не нужно вписывать руками.
-    const bottomTabs = (navGroups.find(g => g.id === 'main')?.tabs ?? []).slice(0, 4);
+    // Телефон: три фиксированных пункта — «Люди», «Монитор», «Настройки»; остальное —
+    // листом «Ещё». Монитор без Prometheus в navGroups отсутствует, тогда пунктов меньше.
+    const navFlat = navGroups.flatMap(g => g.tabs);
+    const bottomTabs = ['users', 'monitor', 'settings'].flatMap(id => {
+        const t = navFlat.find(x => x.id === id);
+        return t ? [t] : [];
+    });
     const bottomIds = new Set(bottomTabs.map(t => t.id));
     const moreGroups = navGroups
         .map(g => ({ ...g, tabs: g.tabs.filter(t => !bottomIds.has(t.id)) }))
