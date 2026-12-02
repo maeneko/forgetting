@@ -232,6 +232,64 @@ const netSummary = (id: number) => {
     };
 };
 
+// ── ротация ──────────────────────────────────────────────────────────────────
+// Мок повторяет контракт internal/ui/rotation_api.go: политики трёх уровней,
+// resolved, история запусков и матрица компонентов. Один запуск уже в истории,
+// чтобы вкладка не выглядела пустой; новый создаётся кнопкой «Запустить».
+const ROT_COMPONENTS = ["i1", "endpoint", "psk", "device_key", "server_key", "listen_port", "subnet", "identity"];
+const rotPolicy = (scope: string, server_id: number, channel: string, over: Record<string, unknown> = {}) => ({
+    id: scope === "global" ? 1 : scope === "server" ? 2 : 3,
+    scope, server_id, channel,
+    enabled: true,
+    preset: "safe",
+    components: ["i1", "endpoint"],
+    interval_min_hours: 60,
+    interval_max_hours: 120,
+    days: [] as string[],
+    hours: [] as number[],
+    cohort_total: 3,
+    cohort_index: 0,
+    next_at: now() + 3600,
+    ...over,
+});
+let rotPolicies: { global: any; server: any; channel: any } = {
+    global: rotPolicy("global", 0, ""),
+    server: null,
+    channel: null,
+};
+let rotRuns: any[] = [{
+    id: 1, policy_id: 1, server_id: 0, slot: "sen0", target_slot: "", state: "done", result: "ok",
+    components: ["i1", "endpoint"], cohort_index: 0,
+    started_at: now() - 86400, finished_at: now() - 86000, error: "", notes: [],
+}];
+let rotRunId = 1;
+const rotPlan = () => ({
+    preset: rotPolicies.global?.preset ?? "safe",
+    components: rotPolicies.global?.components ?? ["i1", "endpoint"],
+    cohort: { index: rotPolicies.global?.cohort_index ?? 0, total: 3, devices: [1, 2] },
+    supported: ROT_COMPONENTS,
+    unsupported: [] as string[],
+});
+// Запуск в моке «доигрывает» сам: через две секунды после старта он готов.
+const rotAdvance = () => {
+    for (const run of rotRuns) {
+        if (run.state === "running" && now() - (run.started_at ?? 0) > 2) {
+            run.state = "done"; run.result = "ok"; run.finished_at = now();
+        }
+    }
+};
+const rotRunOut = (run: any) => {
+    const { devices: _devices, ...rest } = run;
+    return rest;
+};
+const rotRunDetail = (run: any) => ({
+    run: rotRunOut(run),
+    devices: [1, 2, 3].map(id => ({ device_id: id, state: run.state === "done" ? "confirmed" : "pending", applied_at: null, confirmed_at: null, last_error: "" })),
+    progress: run.state === "done"
+        ? { total: 3, pending: 0, applied: 0, confirmed: 3, timeout: 0, failed: 0 }
+        : { total: 3, pending: 3, applied: 0, confirmed: 0, timeout: 0, failed: 0 },
+});
+
 app.get("/ui/capabilities", (_q, r) => r.json({ multi_network: true }));
 app.get("/ui/networks", (q, r) => {
     const raw = q.query.server;
@@ -254,6 +312,73 @@ app.get("/ui/networks/:server/slots/:slot", (q, r) => {
     if (!slot) { r.status(404).json({ error: "Канал не найден" }); return; }
     r.json({ server_id: id, slot, peers: NET_PEERS[slot.name] ?? [], entrypoints: netEndpointsFor(id).filter(e => e.slot === slot.name) });
 });
+
+app.get("/ui/rotation", (q, r) => {
+    rotAdvance();
+    const raw = q.query.server;
+    const serverID = raw === undefined ? 0 : Number(raw);
+    if (!Number.isInteger(serverID) || serverID < 0) { r.status(400).json({ error: "Неверный id сервера" }); return; }
+    const channel = String(q.query.channel || "sen0");
+    const resolved = rotPolicies.channel ?? rotPolicies.server ?? rotPolicies.global;
+    r.json({
+        server_id: serverID, channel,
+        resolved,
+        policies: rotPolicies,
+        next_at: resolved?.next_at ?? null,
+        supported_components: ROT_COMPONENTS,
+        unsupported_components: [],
+        active_run: rotRuns.find(x => ["queued", "running", "paused"].includes(x.state)) ?? null,
+        runs: rotRuns.slice(0, 20).map(rotRunOut),
+    });
+});
+app.put("/ui/rotation/policy", (q, r) => {
+    const b = q.body ?? {};
+    const scope = String(b.scope ?? "global");
+    if (!["global", "server", "channel"].includes(scope)) { r.status(400).json({ error: "scope: global, server или channel" }); return; }
+    if (scope === "channel" && !String(b.channel ?? "")) { r.status(400).json({ error: "channel обязателен" }); return; }
+    const prev = rotPolicies[scope as "global" | "server" | "channel"];
+    const p = rotPolicy(scope, Number(b.server_id ?? 0), String(b.channel ?? ""), {
+        ...b,
+        id: prev?.id ?? (scope === "global" ? 1 : scope === "server" ? 2 : 3),
+        cohort_index: prev?.cohort_index ?? 0,
+        next_at: now() + 3600,
+    });
+    rotPolicies[scope as "global" | "server" | "channel"] = p;
+    r.json(p);
+});
+app.post("/ui/rotation/start", (q, r) => {
+    rotAdvance();
+    const body = q.body ?? {};
+    if (body.dry_run) {
+        r.json({ plan: rotPlan(), would_start: true, blocked: [] });
+        return;
+    }
+    const run = {
+        id: ++rotRunId, policy_id: rotPolicies.global.id, server_id: Number(body.server_id ?? 0), slot: "sen0", target_slot: "",
+        state: "running", result: "", components: rotPlan().components, cohort_index: rotPolicies.global.cohort_index,
+        started_at: now(), finished_at: null, error: "", notes: [],
+    };
+    rotRuns.unshift(run);
+    r.status(202).json({ ok: true, run: rotRunOut(run), plan: rotPlan() });
+});
+app.get("/ui/rotation/runs/:id", (q, r) => {
+    rotAdvance();
+    const run = rotRuns.find(x => x.id === Number(q.params.id));
+    if (!run) { r.status(404).json({ error: "Запуск не найден" }); return; }
+    r.json(rotRunDetail(run));
+});
+app.post("/ui/rotation/runs/:id/:action", (q, r) => {
+    rotAdvance();
+    const run = rotRuns.find(x => x.id === Number(q.params.id));
+    if (!run) { r.status(404).json({ error: "Запуск не найден" }); return; }
+    const action = String(q.params.action);
+    if (!["pause", "resume", "skip", "abort"].includes(action)) { r.status(400).json({ error: "Неизвестное действие" }); return; }
+    const next: Record<string, string> = { pause: "paused", resume: "running", skip: "skipped", abort: "aborted" };
+    run.state = next[action];
+    if (["skipped", "aborted"].includes(run.state)) run.finished_at = now();
+    r.json({ ok: true });
+});
+
 app.post("/login", (q, r) => q.body.user === "admin" && q.body.pass === "admin" ? r.json({ token: "mock." + crypto.randomBytes(8).toString("hex") + ".sig" }) : r.status(401).json({ error: "Неверный логин или пароль" }));
 app.post("/logout", (_q, r) => r.json({ ok: true }));
 app.get("/health", (q, r) => {
