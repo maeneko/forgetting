@@ -8,8 +8,7 @@
     "preview": "vite preview",
     "server": "tsx server.ts",
     "mock": "tsx mock-server.ts",
-    "dev:mock": "concurrently -n mock,vite -c magenta,cyan \"tsx mock-server.ts\" \"vite\"",
-    "dev:mock:empty": "MOCK_EMPTY_MASTERKEYS=1 MOCK_PORT=8081 concurrently -n mock,vite -c magenta,cyan \"tsx mock-server.ts\" \"vite --port 5181 --strictPort\""
+    "dev:mock": "concurrently -n mock,vite -c magenta,cyan \"tsx mock-server.ts\" \"vite --port 5180 --strictPort\""
   },
   "dependencies": {
     "axios": "^1.7.0",

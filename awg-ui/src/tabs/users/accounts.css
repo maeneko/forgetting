@@ -14,12 +14,19 @@ LICENSE file in the root directory of this source tree.
     min-width: 0;
 }
 
-/* На десктопе капсула по содержимому и слева, а не растянута на всю ширину страницы */
+/* На десктопе капсула по содержимому и слева, а не растянута на всю ширину страницы.
+   gap — между капсулой и кнопкой «Обновить», которая живёт здесь же. */
 .accounts-head {
     display: flex;
     align-items: center;
+    gap: var(--space-2);
     min-width: 0;
 }
+
+/* «Обновить» — одна кнопка на два раздела: обновляет тот, что открыт. Прижата к правому
+   краю контента (margin-left: auto) и не сжимается, поэтому при переключении разделов,
+   когда капсула меняет ширину подложки, кнопка остаётся на месте. */
+.accounts-refresh { margin-left: auto; flex: none; }
 
 /* ── Переключатель с едущей подложкой ──
    Общий Segmented (components/ui) не трогаем: у него выбранный сегмент закрашивается
@@ -114,13 +121,24 @@ LICENSE file in the root directory of this source tree.
     }
 }
 
-/* Мобильный: капсула на всю ширину и два равных сегмента — обе подписи читаются,
-   горизонтального скролла нет. */
+/* Мобильный: капсула и «Обновить» в одну строку — капсула забирает остаток ширины,
+   кнопка 44×44 с одной иконкой (подпись скрыта, имя даёт aria-label).
+   Сегменты остаются равными и читаемыми, горизонтального скролла нет. */
 @media (max-width: 599px) {
     .accounts { gap: 16px; }
     .accounts-body { gap: 16px; }
     .accounts-panel { gap: 16px; }
-    .accounts-head .accounts-seg { width: 100%; }
+    .accounts-head .accounts-seg {
+        width: auto;
+        flex: 1 1 auto;
+        min-width: 0;
+    }
+    .accounts-refresh {
+        width: 44px;
+        height: 44px;
+        padding: 0;
+    }
+    .accounts-refresh-text { display: none; }
     .accounts-seg-ctl .ui-segment {
         flex: 1 1 0;
         min-width: 0;

@@ -29,6 +29,58 @@ LICENSE file in the root directory of this source tree.
 .mk-empty { font-size: var(--body-medium-size); line-height: var(--body-medium-line); color: var(--neutral-text); text-align: center; padding: 48px 0; }
 .mk-limit-input { width: 88px !important; }
 
+/* ── Онбординг первого захода (SenAWG) ──
+   Плашка над пустым списком: объясняет, зачем нужен мастер-ключ, и ведёт к форме создания.
+   Только токены и готовая Card — новых цветов и теней нет. */
+.mk-intro-row { display: flex; gap: 12px; align-items: flex-start; min-width: 0; }
+.mk-intro-icon {
+    flex: none;
+    display: inline-flex; align-items: center; justify-content: center;
+    width: 40px; height: 40px;
+    border-radius: 50%;
+    background: var(--surface-sunken);
+    color: var(--on-surface-variant);
+}
+.mk-intro-texts { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.mk-intro-title {
+    margin: 0;
+    font-size: var(--title-small-size); line-height: var(--title-small-line);
+    font-weight: var(--weight-medium);
+    color: var(--on-surface);
+}
+.mk-intro-text {
+    margin: 0;
+    max-width: 70ch;
+    font-size: var(--body-small-size); line-height: var(--body-small-line);
+    color: var(--neutral-text);
+    overflow-wrap: anywhere;
+}
+/* Кнопка-ссылка на GitHub: .btn даёт вид и размер, здесь только то, чего у кнопки нет —
+   у ссылки по умолчанию подчёркивание, снимаем его (при наведении оно тоже не вернётся). */
+.mk-intro-github { text-decoration: none; }
+/* sen:// — схема ссылки, а не код: тот же шрифт и цвет текста, только запрет переноса.
+   Подложку не даём — она отбивала бы точку после ссылки лишним просветом. */
+.mk-intro-code {
+    font-family: inherit;
+    color: var(--on-surface);
+    white-space: nowrap;
+}
+.mk-intro-actions { display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-end; }
+/* На десктопе — одна строка: иконка и текст слева, кнопки справа по центру по высоте.
+   Иначе карточка растягивается в пустую плашку с одинокими кнопками в правом нижнем углу. */
+@media (min-width: 600px) {
+    .mk-intro { flex-direction: row; align-items: center; }
+    .mk-intro-row { flex: 1 1 auto; }
+    .mk-intro-actions { flex: none; margin-left: auto; }
+}
+@media (max-width: 599px) {
+    /* На телефоне кнопки — каждая во всю ширину и высотой 44 (тач-цель как у остальных).
+       В строку они не помещаются: подписи не переносятся, и «Создать ключ» вышел бы
+       за отступы карточки. */
+    .mk-intro-actions { gap: 4px; }
+    .mk-intro-actions .btn { flex: 1 1 100%; height: 44px; }
+}
+
 /* ── таблица (десктоп) ── */
 /* Фиксированные колонки: имя забирает остаток ширины, поэтому подпись обрезается
    ровно тогда, когда места правда не хватает, а таблица никогда не едет вбок. */

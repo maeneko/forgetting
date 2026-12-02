@@ -29,7 +29,7 @@ interface LimEdit {
 }
 
 // Проверки до запроса: пусто — «без ограничения», остальное должно быть числом в разумных пределах.
-const checkLimits = (e: LimEdit): LimErrors => {
+const checkLimits = (e: Pick<LimEdit, 'date' | 'amount' | 'unit'>): LimErrors => {
     const errs: LimErrors = {};
     if (e.date) {
         const ts = parseInputDate(e.date);
@@ -155,9 +155,13 @@ function WhenChip({ u }: { u: User }) {
     return <span className="lim-when" title={tip}>до {limitDay(u.expiresAt)}</span>;
 }
 
-// Раздел «VPN-ключи» (вкладка «Пользователи»): форма создания + таблица (десктоп) /
-// карточки (мобильный) + модалка QR. Сервер-бар сверху рендерит App. Свой стейт и поллинг — здесь.
-function VpnKeysPage({ token, showMsg }: PageProps) {
+// Раздел «VPN-ключи» (вкладка «Пользователи»): таблица (десктоп) / карточки (мобильный)
+// + модалка QR + диалог создания. Сервер-бар сверху рендерит App. Свой стейт и поллинг — здесь.
+// refreshSignal — счётчик нажатий «Обновить» у переключателя разделов: реагирует только
+// смонтированный раздел, поэтому скрытый список не перезагружается.
+type SectionProps = PageProps & { refreshSignal: number };
+
+function VpnKeysPage({ token, showMsg, refreshSignal }: SectionProps) {
     const [users, setUsers]     = useState<User[]>([]);
     // Почему списка нет: 'no-core' — здесь нет VPN, 'offline' — сервер не на связи,
     // 'error' — настоящая ошибка. null — всё в порядке. Без этого «пусто» от «нет VPN»
@@ -168,6 +172,17 @@ function VpnKeysPage({ token, showMsg }: PageProps) {
     const [statsDown, setStatsDown]   = useState(false);
     const [newName, setNewName] = useState('');
     const [creating, setCreating] = useState(false);
+    // Диалог создания: FAB только открывает его, поэтому случайный клик больше не заводит
+    // пользователя. Срок и лимит трафика задаются сразу — те же поля и проверки, что
+    // в «Лимитах»; пустое поле значит «без ограничения».
+    const [newOpen, setNewOpen] = useState(false);
+    const [newDate, setNewDate]   = useState('');
+    const [newAmount, setNewAmount] = useState('');
+    const [newUnit, setNewUnit]   = useState<LimitUnit>('ГБ');
+    const [newErr, setNewErr]     = useState<string | null>(null);   // имя и ответ сервера
+    const [newLimErr, setNewLimErr] = useState<LimErrors>({});       // срок и трафик по полям
+    // Открыт календарь срока: Esc в нём закрывает только поповер, а не весь диалог.
+    const [newDateOpen, setNewDateOpen] = useState(false);
     const [qrModal, setQrModal] = useState<{ name: string; dataUrl: string; vpnKey: string } | null>(null);
     // Диалог «Лимиты…»: поля хранятся строками (пусто — без ограничения), состояние
     // блокировки и счётчик читаются из самого пользователя — после reload они свежие.
@@ -182,6 +197,11 @@ function VpnKeysPage({ token, showMsg }: PageProps) {
     const [upgrading, setUpgrading]  = useState(false);
     const statsRef              = useRef<ReturnType<typeof setInterval> | null>(null);
     const nameRef               = useRef<HTMLInputElement | null>(null);
+    // Куда вернуть фокус после закрытия диалога: сам FAB (у поля autoFocus, поэтому
+    // «предыдущий активный элемент» внутри модалки — это уже поле, а не кнопка).
+    const fabRef                = useRef<HTMLButtonElement | null>(null);
+    // Последний обработанный сигнал обновления: монтирование раздела не считается нажатием.
+    const lastRefresh           = useRef(refreshSignal);
     const stale                 = users.filter(u => u.key_gen !== serverGen);
     const noCore                = fail === 'no-core';
     // Список показываем, только когда он действительно загружен: при «сервер не на связи»
@@ -273,23 +293,85 @@ function VpnKeysPage({ token, showMsg }: PageProps) {
         }
     }, [token, loadUsers, showMsg]);
 
+    // Создание живёт в диалоге: FAB только открывает его. Каждое открытие — с чистого листа,
+    // чтобы прошлое имя, срок и ошибки не всплывали снова.
+    const resetCreate = useCallback(() => {
+        setNewName(''); setNewDate(''); setNewAmount(''); setNewUnit('ГБ');
+        setNewErr(null); setNewLimErr({}); setNewDateOpen(false);
+    }, []);
+
+    const openCreate = useCallback(() => {
+        if (noCore) return;
+        resetCreate();
+        setNewOpen(true);
+    }, [noCore, resetCreate]);
+
+    // Пока запрос в пути, диалог не закрываем: иначе ошибка останется невидимой, а
+    // пользователь всё равно создастся. Esc и клик по подложке в это время тоже не закрывают.
+    const closeCreate = useCallback(() => {
+        if (creating) return;
+        setNewOpen(false);
+        setNewErr(null);
+        setNewLimErr({});
+        setNewDateOpen(false);
+    }, [creating]);
+
     const createUser = useCallback(async () => {
-        // Пустое имя — не ошибка сервера и не пустая строка в списке: ведём к полю, где его вводят
-        if (!newName) { nameRef.current?.focus(); return; }
-        if (creating) return;                       // повторный клик, пока запрос в пути, ничего не создаёт
+        if (creating) return;                       // повторный клик/Enter, пока запрос в пути, ничего не создаёт
+        // Сначала проверяем всё, что уйдёт на сервер: имя, потом срок и лимит. Пустое имя —
+        // не ошибка сервера, поэтому говорим об этом на месте и ведём к полю.
+        const name = newName.trim();
+        const errs = checkLimits({ date: newDate, amount: newAmount, unit: newUnit });
+        const bad = !name || !!errs.date || !!errs.amount;
+        setNewLimErr(errs);
+        setNewErr(name ? null : 'Введите имя пользователя');
+        if (bad) { if (!name) nameRef.current?.focus(); return; }
+
+        const expiresAt = parseInputDate(newDate);
+        const trafficLimitBytes = parseLimitAmount(newAmount, newUnit);
+        const hasLimits = expiresAt !== null || trafficLimitBytes !== null;
+
         setCreating(true);
         try {
-            const u = await apiFetch('POST', '/api/users', token, { name: newName });
-            if (u.error) { showMsg(u.error); return; }
-            setNewName('');
-            showMsg('Создан: ' + newName);
+            const u = await apiFetch('POST', '/api/users', token, { name });
+            if (u?.error) { setNewErr(u.error); return; }
+
+            if (hasLimits) {
+                try {
+                    await apiFetch('PUT', `/api/users/${encodeURIComponent(name)}/limits`, token, {
+                        expires_at: expiresAt,
+                        traffic_limit_bytes: trafficLimitBytes,
+                    });
+                } catch {
+                    // Пользователь уже заведён: повторный POST дал бы 409, поэтому закрываем
+                    // окно, обновляем список и честно говорим, где добрать лимиты.
+                    setNewOpen(false);
+                    resetCreate();
+                    showMsg('Пользователь создан, лимиты не сохранены — откройте «Лимиты»');
+                    await loadUsers(token);
+                    return;
+                }
+            }
+
+            setNewOpen(false);
+            resetCreate();
+            showMsg('Создан: ' + name);
             await loadUsers(token);
         } catch (e: any) {
-            showMsg(e?.response?.data?.error ?? 'Не удалось создать пользователя');
+            // Ошибку показываем в диалоге: имя остаётся на месте, можно поправить и повторить
+            setNewErr(e?.response?.data?.error ?? 'Не удалось создать пользователя');
         } finally {
             setCreating(false);
         }
-    }, [newName, creating, token, loadUsers, showMsg]);
+    }, [newName, newDate, newAmount, newUnit, creating, token, loadUsers, showMsg, resetCreate]);
+
+    // «Обновить» у переключателя разделов: сигнал приходит из UsersPage. Начальное значение
+    // берём в ref, поэтому первое монтирование (оно и так грузит список) не считается нажатием.
+    useEffect(() => {
+        if (refreshSignal <= lastRefresh.current) return;
+        lastRefresh.current = refreshSignal;
+        loadUsers(token);
+    }, [refreshSignal, token, loadUsers]);
 
     const deleteUser = useCallback(async (name: string) => {
         if (!confirm('Удалить ' + name + '?')) return;
@@ -382,33 +464,25 @@ function VpnKeysPage({ token, showMsg }: PageProps) {
 
     return (
         <>
-            {/* users-toolbar: поле тянется на свободное место, кнопки прижаты вправо (users.css) */}
-            <Toolbar ariaLabel="Пользователи" className="users-toolbar">
-                <input
-                    ref={nameRef}
-                    className="field"
-                    placeholder="Имя пользователя"
-                    value={newName}
-                    disabled={noCore}
-                    onChange={e => setNewName(e.target.value)}
-                    onKeyDown={e => e.key === 'Enter' && createUser()}
-                />
-                <div className="toolbar-btns">
-                    <button className="btn btn--tonal" onClick={() => loadUsers(token)}>
-                        <IcoRefresh /> Обновить
-                    </button>
-                    {!noCore && serverGen !== '3.1' && (
-                        <button className="btn btn--danger" onClick={upgradeGen} disabled={upgrading}>
-                            <IcoRefresh /> {upgrading ? 'Переход…' : 'Перейти на AWG 3.1'}
-                        </button>
-                    )}
-                    {!noCore && stale.length > 0 && (
-                        <button className="btn btn--danger" onClick={reissueKeys}>
-                            <IcoRefresh /> Перевыпустить ключи ({stale.length})
-                        </button>
-                    )}
-                </div>
-            </Toolbar>
+            {/* Поле имени и «Обновить» ушли из тулбара: создание — в диалоге FAB, обновление —
+                кнопкой у переключателя разделов. Здесь остаются только серверные действия,
+                поэтому тулбар появляется, лишь когда есть что показать. */}
+            {!noCore && (serverGen !== '3.1' || stale.length > 0) && (
+                <Toolbar ariaLabel="Действия со всеми ключами">
+                    <div className="toolbar-btns">
+                        {serverGen !== '3.1' && (
+                            <button className="btn btn--danger" onClick={upgradeGen} disabled={upgrading}>
+                                <IcoRefresh /> {upgrading ? 'Переход…' : 'Перейти на AWG 3.1'}
+                            </button>
+                        )}
+                        {stale.length > 0 && (
+                            <button className="btn btn--danger" onClick={reissueKeys}>
+                                <IcoRefresh /> Перевыпустить ключи ({stale.length})
+                            </button>
+                        )}
+                    </div>
+                </Toolbar>
+            )}
 
             {/* Состояние вместо списка: «здесь нет VPN», «сервер не на связи», сбой загрузки.
                 «Нет пользователей» говорим, только когда сервер правда ответил пустым списком. */}
@@ -703,25 +777,126 @@ function VpnKeysPage({ token, showMsg }: PageProps) {
                 );
             })()}
 
+            {/* Создание — диалогом из FAB: сам FAB только открывает окно, поэтому случайный
+                клик больше не заводит пользователя с именем из поля. На телефоне Dialog
+                сам становится нижним листом. Пока идёт запрос, окно не закрывается. */}
+            {newOpen && (() => {
+                const dh = dateHint(newDate), th = trafficHint(newAmount, newUnit);
+                return (
+                    <Dialog
+                        onClose={closeCreate}
+                        labelledBy="user-new-title"
+                        describedBy="user-new-hint"
+                        closeOnEscape={!creating && !newDateOpen}
+                        closeOnScrim={!creating}
+                        className="user-new-dialog"
+                        returnFocusTo={fabRef.current}
+                    >
+                        <h3 className="ui-dialog-title" id="user-new-title">Новый пользователь</h3>
+                        <p className="ui-dialog-hint" id="user-new-hint">
+                            Ключ выдаётся сразу. Срок и трафик можно не задавать — тогда ограничений нет.
+                        </p>
+
+                        <div className="lim-field">
+                            <label className="lim-label" htmlFor="user-new-name">Имя пользователя</label>
+                            <input
+                                id="user-new-name"
+                                ref={nameRef}
+                                className="field"
+                                placeholder="например anna"
+                                autoFocus
+                                value={newName}
+                                disabled={creating}
+                                aria-invalid={newErr ? true : undefined}
+                                aria-describedby={newErr ? 'user-new-err' : undefined}
+                                onChange={e => { setNewName(e.target.value); setNewErr(null); }}
+                                onKeyDown={e => {
+                                    if (e.key !== 'Enter') return;
+                                    e.preventDefault();
+                                    createUser();
+                                }}
+                            />
+                            {newErr && <span className="lim-err" id="user-new-err" role="alert">{newErr}</span>}
+                        </div>
+
+                        <div className="lim-field">
+                            <label className="lim-label" htmlFor="user-new-date">Действует до</label>
+                            <DateField
+                                id="user-new-date"
+                                value={newDate}
+                                invalid={!!newLimErr.date}
+                                describedBy="user-new-date-hint"
+                                onOpenChange={setNewDateOpen}
+                                onChange={date => {
+                                    setNewDate(date);
+                                    setNewLimErr(v => ({ ...v, date: undefined }));
+                                }}
+                            />
+                            {newLimErr.date
+                                ? <span className="lim-err" id="user-new-date-hint">{newLimErr.date}</span>
+                                : <span className={`lim-hint${dh.warm ? ' lim-hint--warm' : ''}`} id="user-new-date-hint">{dh.text}</span>}
+                        </div>
+
+                        <div className="lim-field">
+                            <label className="lim-label" htmlFor="user-new-amount">Лимит трафика</label>
+                            <div className="lim-traffic">
+                                <input
+                                    id="user-new-amount"
+                                    className="field lim-amount"
+                                    type="number" min={0} step="any" inputMode="decimal"
+                                    placeholder="без ограничения"
+                                    value={newAmount}
+                                    disabled={creating}
+                                    onChange={e => {
+                                        setNewAmount(e.target.value);
+                                        setNewLimErr(v => ({ ...v, amount: undefined }));
+                                    }}
+                                    onKeyDown={e => {
+                                        if (e.key !== 'Enter') return;
+                                        e.preventDefault();
+                                        createUser();
+                                    }}
+                                />
+                                <select className="field lim-unit" value={newUnit} aria-label="Единица лимита"
+                                    disabled={creating}
+                                    onChange={e => setNewUnit(e.target.value as LimitUnit)}>
+                                    {LIMIT_UNITS.map(x => <option key={x} value={x}>{x}</option>)}
+                                </select>
+                            </div>
+                            {newLimErr.amount
+                                ? <span className="lim-err">{newLimErr.amount}</span>
+                                : <span className="lim-hint">{th.text}</span>}
+                        </div>
+
+                        <div className="ui-dialog-actions">
+                            <button className="btn btn--text" onClick={closeCreate} disabled={creating}>Отмена</button>
+                            <button className="btn btn--primary" onClick={createUser} disabled={creating} aria-busy={creating || undefined}>
+                                {creating && <span className="users-spinner" aria-hidden="true" />}
+                                {creating ? 'Создаём…' : 'Создать'}
+                            </button>
+                        </div>
+                    </Dialog>
+                );
+            })()}
+
             {/* Отступ под FAB: последняя строка списка и её кнопки не прячутся за кнопкой.
                 Пустой блок, потому что список — это фрагмент из таблицы/карточек. */}
             <div className="users-fab-pad" aria-hidden="true" />
 
-            {/* Создание — плавающей кнопкой: поле имени живёт в тулбаре и создаёт по Enter,
-                а FAB всегда под рукой, в том числе когда список длинный и тулбар уехал вверх.
-                disabled при «здесь нет VPN» — как было у прежней кнопки в тулбаре. */}
+            {/* Плавающая кнопка всегда под рукой, в том числе когда список длинный и шапка
+                уехала вверх. Открывает диалог создания; disabled при «здесь нет VPN» —
+                пользователей там не завести. */}
             <button
                 type="button"
                 className="users-fab"
-                onClick={createUser}
-                disabled={noCore || creating}
+                ref={fabRef}
+                onClick={openCreate}
+                disabled={noCore}
+                aria-haspopup="dialog"
                 aria-label="Создать пользователя"
-                aria-busy={creating || undefined}
                 title={noCore ? 'Здесь нет VPN — пользователей не создать' : 'Создать пользователя'}
             >
-                {creating
-                    ? <span className="users-fab-spin" aria-hidden="true" />
-                    : <IcoPlus />}
+                <IcoPlus />
                 <span className="users-fab-text">Создать</span>
             </button>
         </>
@@ -752,6 +927,10 @@ export default function UsersPage({ token, showMsg }: PageProps) {
     // анимируются и сдвиг, и ширина.
     const segRef = useRef<HTMLDivElement | null>(null);
     const [pill, setPill] = useState<{ x: number; w: number } | null>(null);
+    // «Обновить» у переключателя: одна кнопка на два раздела. Счётчик — сигнал активному
+    // разделу; в DOM живёт только показанный, поэтому скрытый список не перезагружается.
+    const [refreshSignal, setRefreshSignal] = useState(0);
+    const refreshActive = useCallback(() => setRefreshSignal(n => n + 1), []);
 
     const measure = useCallback(() => {
         const box = segRef.current;
@@ -817,6 +996,17 @@ export default function UsersPage({ token, showMsg }: PageProps) {
                         ariaLabel="Раздел: VPN-ключи или мастер-ключи"
                     />
                 </div>
+                {/* Одна кнопка на оба раздела: обновляет тот, что открыт. Ширина не зависит
+                    от содержимого сегментов, поэтому при переключении она не прыгает. */}
+                <button
+                    type="button"
+                    className="btn btn--tonal accounts-refresh"
+                    onClick={refreshActive}
+                    aria-label="Обновить"
+                >
+                    <IcoRefresh />
+                    <span className="accounts-refresh-text">Обновить</span>
+                </button>
             </div>
             <div className="accounts-body" aria-busy={leaving || undefined}>
                 <div
@@ -824,8 +1014,8 @@ export default function UsersPage({ token, showMsg }: PageProps) {
                     key={shown}
                 >
                     {shown === 'vpn'
-                        ? <VpnKeysPage token={token} showMsg={showMsg} />
-                        : <MasterKeysPage token={token} showMsg={showMsg} />}
+                        ? <VpnKeysPage token={token} showMsg={showMsg} refreshSignal={refreshSignal} />
+                        : <MasterKeysPage token={token} showMsg={showMsg} refreshSignal={refreshSignal} />}
                 </div>
             </div>
         </div>

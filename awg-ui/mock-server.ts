@@ -163,7 +163,9 @@ const allMasters: MK[] = [{ id: mkId++, uuid: crypto.randomUUID(), label: "Се�
     { id: mkId++, uuid: crypto.randomUUID(), label: "Подрядчики", device_limit: 2, created_at: now() - 300, secret: crypto.randomBytes(16), devs: [], servers: [0, 1], expires_at: now() + 30 * 86400, traffic_limit_bytes: 500 * GB, used_bytes: 120 * GB },   // в пределах лимита, срок действует
     { id: mkId++, uuid: crypto.randomUUID(), label: "Партнёры", device_limit: 2, created_at: now() - 900, secret: crypto.randomBytes(16), devs: [], servers: [0, 1], api_block: true },   // заблокирован по API
     { id: mkId++, uuid: crypto.randomUUID(), label: "Склад", device_limit: 4, created_at: now() - 120, secret: crypto.randomBytes(16), devs: [], servers: [0], traffic_limit_bytes: 250 * GB, used_bytes: 250 * GB }];   // трафик исчерпан: чип «закрыт по трафику», пока не сбросить счётчик
-const masters: MK[] = process.env.MOCK_EMPTY_MASTERKEYS === "1" ? [] : allMasters;
+// В основном моке один сервер специально без мастер-ключей: на нём видно пустое состояние.
+const emptyMasterkeysServer = 0;
+const masters = allMasters;
 const signPub = crypto.randomBytes(32);
 const mkOut = (m: MK) => ({ id: m.id, uuid: m.uuid, label: m.label, device_limit: m.device_limit, devices: m.devs.length, servers: m.servers, created_at: m.created_at, ...limitView(m), ...(m.deleting ? { deleting: m.deleting } : {}) });
 // Мок: устройство «догнано» на всех серверах ключа, кроме Tokyo (id 2 — ещё не подключалась).
@@ -778,8 +780,7 @@ app.put("/ui/masterkeys/audit/settings", (q, r) => { mockAuditSettings = { ...mo
 let mkDefaults: number[] | null = null;
 app.get("/ui/masterkeys", (q, r) => {
   // Пустой список — только для одного выбранного сервера: на остальных ключи остаются.
-  const emptyFor = Number(process.env.MOCK_EMPTY_MASTERKEYS_SERVER ?? "0");
-  const empty = process.env.MOCK_EMPTY_MASTERKEYS === "1" && srv(q) === emptyFor;
+  const empty = srv(q) === emptyMasterkeysServer;
   r.json({ enabled: true, tls: false, keys: (empty ? [] : allMasters).map(mkOut), defaults: mkDefaults });
 });
 // «Серверы для всех» (sub_admin.go bulkServers): add — у всех, remove — ни у кого.

@@ -13,7 +13,7 @@ import { IcoPlus, IcoTrash, IcoCopy, IcoQR, IcoKey, IcoRefresh, IcoSettings, Ico
 import ServerPicker, { serverName } from '../../components/ServerPicker';
 import PriorityChip from '../../components/PriorityChip';
 import TorrentChip from '../../components/TorrentChip';
-import { Dialog } from '../../components/ui';
+import { Dialog, Card } from '../../components/ui';
 import BulkServersModal from './BulkServersModal';
 import './masterkeys.css';
 import '../users/load-state.css';
@@ -146,7 +146,53 @@ const ipPick = (d: Device): { ip: string; serverId?: number; other: boolean } =>
     return { ip: pick?.ip ?? '—', serverId: pick?.server_id, other: !own && !!pick };
 };
 
-export default function MasterKeysPage({ token, showMsg }: PageProps) {
+// Ключ «онбординг уже закрыт»: первый заход на пустой список — единственный момент, когда
+// про sen:// есть смысл рассказывать. Дальше человек уже работает с ключами.
+const INTRO_KEY = 'mk-senawg-intro-v1';
+
+// Знак GitHub (Octicon mark-github, MIT): в общем наборе иконок его нет, а нужен он
+// только этой плашке — поэтому локально, без правки components/icons.tsx.
+const IcoGitHub = () => (
+    <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+        <path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8z" />
+    </svg>
+);
+
+// Плашка первого захода: зачем нужен мастер-ключ. Живёт в области пустого списка, поэтому
+// показывается только когда ключей нет. Кнопки ведут к существующей форме создания.
+function MkIntro({ onCreate, onDismiss }: { onCreate: () => void; onDismiss: () => void }) {
+    return (
+        <Card className="mk-intro">
+            <div className="mk-intro-row">
+                <span className="mk-intro-icon" aria-hidden="true"><IcoKey /></span>
+                <div className="mk-intro-texts">
+                    <p className="mk-intro-title">Ключ для приложения SenAWG</p>
+                    <p className="mk-intro-text">
+                        SenAWG подключается по ссылке <code className="mk-intro-code">sen://</code>. Создайте
+                        мастер-ключ, отсканируйте QR-код или вставьте ссылку в приложении — устройства
+                        подключатся сами.
+                    </p>
+                </div>
+            </div>
+            <div className="mk-intro-actions">
+                <button className="btn btn--primary" onClick={onCreate}><IcoPlus /> Создать ключ</button>
+                <a
+                    className="btn btn--tonal mk-intro-github"
+                    href="https://github.com/maeneko/SenAmneziaWG"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    aria-label="SenAWG на GitHub"
+                >
+                    <IcoGitHub />
+                    <span className="mk-intro-github-text">GitHub</span>
+                </a>
+                <button className="btn btn--text" onClick={onDismiss}>Скрыть</button>
+            </div>
+        </Card>
+    );
+}
+
+export default function MasterKeysPage({ token, showMsg, refreshSignal = 0 }: PageProps & { refreshSignal?: number }) {
     const compactLimits = useCompactLimits();
     const [keys, setKeys]       = useState<MasterKey[]>([]);
     // Почему список не загрузился: панель без локального VPN / сервер не на связи / ошибка.
@@ -183,11 +229,22 @@ export default function MasterKeysPage({ token, showMsg }: PageProps) {
     const [down, setDown]     = useState<Record<number, number[]>>({});   // серверы ключа, не ответившие на статистику
     const [creating, setCreating] = useState(false);
     const loadSeq = useRef(0);       // номер последней загрузки: ответ более старой отбрасывается
+    // Последний обработанный сигнал «Обновить»: монтирование раздела не считается нажатием.
+    const lastRefresh = useRef(refreshSignal);
     const creatingRef = useRef(false);
     useEffect(() => { savingRef.current = saving; }, [saving]);
     const [modal, setModal]     = useState<{ label: string; link: string; tls: boolean; dataUrl: string } | null>(null);
     const [defaults, setDefaults] = useState<number[] | null>(null);   // серверы новых ключей из «Серверы для всех»
     const [bulk, setBulk]       = useState(false);
+    // Список хоть раз успешно загрузился: до этого «пусто» — это ещё «не знаем»,
+    // и плашку онбординга на мигание загрузки показывать нельзя.
+    const [loaded, setLoaded]   = useState(false);
+    // Онбординг SenAWG закрыт крестиком (или «Скрыть»). Факт храним в localStorage:
+    // закрыл один раз — больше не пристаём, даже если ключи потом удалят.
+    const [introOff, setIntroOff] = useState(() => {
+        try { return localStorage.getItem(INTRO_KEY) === '1'; } catch { return false; }
+    });
+    const labelRef = useRef<HTMLInputElement | null>(null);
 
     const load = useCallback(async () => {
         const seq = ++loadSeq.current;
@@ -196,6 +253,7 @@ export default function MasterKeysPage({ token, showMsg }: PageProps) {
             const list: MasterKey[] = d.keys ?? [];
             if (seq !== loadSeq.current) return;
             setFail(null);
+            setLoaded(true);
             setKeys(list); setEnabled(!!d.enabled); setTls(!!d.tls); setDefaults(d.defaults ?? null);
             apiFetch('GET', '/ui/nodes', token).then(r => setNodes(r.nodes ?? [])).catch(() => {});
             // Каждый ключ грузится сам по себе: сбой одного не должен прятать устройства остальных.
@@ -246,6 +304,25 @@ export default function MasterKeysPage({ token, showMsg }: PageProps) {
         finally { creatingRef.current = false; setCreating(false); }
     }, [label, limit, nodes, defaults, token, act]);
     const live = useMemo(() => keys.filter(k => !k.deleting), [keys]);
+
+    // «Создать ключ» из плашки онбординга: форма создания — та же, что в тулбаре,
+    // поэтому просто подводим к полю метки и ставим в него курсор.
+    const focusCreate = useCallback(() => {
+        const el = labelRef.current;
+        if (!el) return;
+        const reduce = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+        el.scrollIntoView({ block: 'center', behavior: reduce ? 'auto' : 'smooth' });
+        el.focus({ preventScroll: true });
+    }, []);
+
+    const dismissIntro = useCallback(() => {
+        setIntroOff(true);
+        try { localStorage.setItem(INTRO_KEY, '1'); } catch { /* приватный режим: прячем хотя бы до перезагрузки */ }
+    }, []);
+
+    // Плашка — только на честно пустом списке: при ошибке загрузки и «нет VPN» вместо неё
+    // блок причины, а при отключённой подписке ссылки всё равно не выдать.
+    const showIntro = loaded && !fail && enabled && keys.length === 0 && !introOff;
 
     useEffect(() => {
         let alive = true;
@@ -374,6 +451,15 @@ export default function MasterKeysPage({ token, showMsg }: PageProps) {
     }, [showMsg, load]);
 
     useEffect(() => { if (token) load(); }, [token, load]);
+
+    // «Обновить» живёт у переключателя разделов (users/index.tsx): сигнал приходит только
+    // смонтированному разделу, то есть тому, который сейчас на экране.
+    // Начальное значение уже в lastRefresh, поэтому монтирование не даёт второй загрузки.
+    useEffect(() => {
+        if (refreshSignal <= lastRefresh.current) return;
+        lastRefresh.current = refreshSignal;
+        load();
+    }, [refreshSignal, load]);
 
     // Пока какой-то ключ ждёт серверы, время от времени проверяем, не подтвердили ли они.
     const waiting = keys.some(k => k.deleting);
@@ -851,13 +937,12 @@ export default function MasterKeysPage({ token, showMsg }: PageProps) {
             )}
 
             <div className="toolbar">
-                <input className="field" placeholder="Метка (напр. Семья)" value={label}
+                <input ref={labelRef} className="field" placeholder="Метка (напр. Семья)" value={label}
                     onChange={e => setLabel(e.target.value)} onKeyDown={e => e.key === 'Enter' && create()} />
                 <input className="field mk-limit-input" type="number" min={1} max={100} title="Лимит устройств"
                     aria-label="Лимит устройств" value={limit} onChange={e => setLimit(e.target.value)} />
                 <div className="toolbar-btns">
                     <button className="btn btn--primary" onClick={create} disabled={creating}><IcoPlus /> Создать ключ</button>
-                    <button className="btn btn--tonal" onClick={load}><IcoRefresh /> Обновить</button>
                     <button className="btn btn--tonal" onClick={() => setBulk(true)} disabled={!live.length || !nodes.length}
                         title="Добавить или убрать серверы у всех мастер-ключей сразу"><IcoSettings /> Серверы для всех</button>
                 </div>
@@ -874,6 +959,10 @@ export default function MasterKeysPage({ token, showMsg }: PageProps) {
                     )}
                 </div>
             )}
+
+            {/* Онбординг первого захода: пустой список — единственный момент, когда про sen://
+                стоит рассказать. Над таблицей, чтобы её каркас остался на месте. */}
+            {showIntro && <MkIntro onCreate={focusCreate} onDismiss={dismissIntro} />}
 
             {(!fail || keys.length > 0) && (<>
             {/* Десктоп: таблица из четырёх колонок. IP, платформа и трафик переехали
