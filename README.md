@@ -152,6 +152,42 @@ sudo bash -c "$(curl -Ls https://raw.githubusercontent.com/maeneko/forgetting/ma
 вопросу; общие зависимости (dkms, build-essential, iptables, заголовки ядра) остаются. Ноду
 после удаления уберите и из списка серверов панели.
 
+#### Ядро обновилось, VPN не поднялся
+
+`unattended-upgrades` приносит новое ядро, DKMS собирает под него модуль — и на Ubuntu
+с `7.0.0-38` и новее сборка падает: ядро забэкпортировало смену сигнатуры
+`setup_udp_tunnel_sock()` (`struct socket *` → `struct sock *`), а amneziawg 1.0.0
+подставляет старый тип. Итог — `ip link add awg1 type amneziawg` отвечает
+`Unknown device type`, `awg-control` не стартует. Установщик 0.6.0 сам применяет
+ABI-гейт в дерево DKMS и пересобирает модуль, но сервер, сломанный раньше, чинится руками:
+
+```bash
+# что сломано
+uname -r; dkms status; modinfo amneziawg | head -3
+grep UTS_UBUNTU_RELEASE_ABI /usr/src/linux-headers-$(uname -r)/include/generated/utsrelease.h
+
+# применение того же патча + пересборка (бэкап compat.h рядом)
+SRC=$(ls -d /usr/src/amneziawg-*/src/compat/compat.h | head -1)
+cp -a "$SRC" "$SRC.bak"
+python3 - "$SRC" <<'PY'
+import sys
+p = sys.argv[1]; s = open(p).read()
+if 'UTS_UBUNTU_RELEASE_ABI' in s: sys.exit(0)
+old = '#define setup_udp_tunnel_sock(net, sk, sock_cfg) setup_udp_tunnel_sock(net, sk->sk_socket, sock_cfg)\n'
+guard = ('#if !(defined(UTS_UBUNTU_RELEASE_ABI) && LINUX_VERSION_CODE >= KERNEL_VERSION(7, 0, 0) && UTS_UBUNTU_RELEASE_ABI >= 38)\n' + old + '#endif\n')
+open(p, 'w').write(s.replace(old, guard, 1))
+PY
+dkms install --force amneziawg/1.0.0 -k "$(uname -r)"
+modprobe amneziawg && awg-quick up awg1 && systemctl restart awg-control
+```
+
+Если собрать не удаётся (нет headers, переустановили `amneziawg-dkms`) — грузитесь в ядро,
+для которого модуль уже собран (`grub-reboot`/`GRUB_DEFAULT` → Advanced options), и уберите
+новые ядра: `apt-get purge linux-image-<k> linux-headers-<k> linux-modules-<k>`, затем
+`update-grub`. Пока панель не обновлена до 0.6.0, можно не пускать ядра: `apt-mark hold linux-image-generic
+linux-headers-generic` (снимает и security-обновления ядра — после обновления панели
+`apt-mark unhold`).
+
 ## Несколько серверов
 
 **Подключить сервер.** В панели «Добавить сервер» выдаёт строку `awgjoin://…` (действует час).

@@ -804,6 +804,46 @@ UNIT
     ok "systemd-юнит awg-control установлен (автозапуск на загрузке)"
 }
 
+# Ubuntu 7.0.0-38+ забэкпортила из 7.1.5 смену сигнатуры setup_udp_tunnel_sock (struct sock*),
+# а amneziawg 1.0.0 подставляет sk->sk_socket — DKMS падает на socket.o, и после очередного
+# обновления ядра VPN не поднимается. Upstream закрыл это ABI-гейтом (v3.1.20261113); для
+# старых пакетов вставляем тот же гейт в дерево DKMS. Шим udp_tunnel_sock_release трогать
+# нельзя: до 7.0.0-38 нужен и он. Патч затирается при переустановке amneziawg-dkms — поэтому
+# зовём его и перед каждой пересборкой.
+AWG_ABI_PATCHED=0
+awg_abi_patch() {
+    AWG_ABI_PATCHED=0
+    local abi src
+    abi=$(awk '/UTS_UBUNTU_RELEASE_ABI/ {print $3; exit}' \
+        "/usr/src/linux-headers-$(uname -r)/include/generated/utsrelease.h" 2>/dev/null || true)
+    if [[ -z "$abi" ]]; then
+        abi=$(uname -r | sed -n 's/^[0-9][0-9.]*-\([0-9][0-9]*\)-generic$/\1/p')
+    fi
+    [[ -n "$abi" ]] || return 0
+    (( abi >= 38 )) || return 0
+    src=$(ls -d /usr/src/amneziawg-*/src/compat/compat.h 2>/dev/null | head -1 || true)
+    [[ -n "$src" ]] || return 0
+    grep -q 'UTS_UBUNTU_RELEASE_ABI' "$src" && return 0
+    grep -q 'setup_udp_tunnel_sock(net, sk, sock_cfg) setup_udp_tunnel_sock(net, sk->sk_socket' "$src" || return 0
+    info "ядро ABI $abi: применяю патч совместимости к $src"
+    cp -a "$src" "${src}.bak-$(date +%Y%m%d%H%M%S)"
+    if ! awk '
+        BEGIN {
+            old = "#define setup_udp_tunnel_sock(net, sk, sock_cfg) setup_udp_tunnel_sock(net, sk->sk_socket, sock_cfg)"
+            guard = "#if !(defined(UTS_UBUNTU_RELEASE_ABI) && LINUX_VERSION_CODE >= KERNEL_VERSION(7, 0, 0) && UTS_UBUNTU_RELEASE_ABI >= 38)"
+        }
+        $0 == old && !done { print guard; print; print "#endif"; done = 1; next }
+        { print }
+    ' "$src" > "${src}.tmp"; then
+        rm -f "${src}.tmp"
+        warn "патч совместимости не применился — правь $src вручную"
+        return 0
+    fi
+    mv "${src}.tmp" "$src"
+    AWG_ABI_PATCHED=1
+    ok "патч совместимости применён (DKMS пересоберётся ниже)"
+}
+
 # Модуль под запущенное ядро. Обновление ядра без пересборки DKMS — самая частая причина
 # «после перезагрузки нет VPN»: awg-quick не создаёт интерфейс, awg-ctrl падает. Обновление
 # файлов это не лечит, но обязано сказать прямо и попробовать пересобрать.
@@ -815,6 +855,7 @@ check_awg_module() {
 
     warn "Для запущенного ядра $KERNEL модуль amneziawg не собран — VPN сейчас не поднимется."
     if command -v dkms &>/dev/null && [[ -d /var/lib/dkms/amneziawg ]]; then
+        awg_abi_patch
         info "пробуем пересобрать: dkms autoinstall -k $KERNEL"
         run dkms autoinstall -k "$KERNEL" || true
         if modinfo -k "$KERNEL" amneziawg &>/dev/null; then
@@ -1710,7 +1751,17 @@ else
             else
                 warn "make.log не найден — ошибка, вероятно, на этапе apt/репозиториев."
             fi
-            fail "Не удалось установить amneziawg (детали выше и в $LOGFILE)"
+            awg_abi_patch
+            if [[ "$AWG_ABI_PATCHED" == 1 ]]; then
+                info "повторная установка после патча совместимости"
+                DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a \
+                    run apt-get install -y amneziawg || true
+                run dkms autoinstall -k "$KERNEL" || true
+                run modprobe amneziawg \
+                    || fail "Модуль amneziawg всё ещё не собирается — см. $MKLOG и $LOGFILE"
+            else
+                fail "Не удалось установить amneziawg (детали выше и в $LOGFILE)"
+            fi
         fi
 
         info "проверка собранного модуля"

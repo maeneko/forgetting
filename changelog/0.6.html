@@ -1,0 +1,102 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Forgetting 0.6.x — история релизов</title>
+<link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+
+<header class="header" id="header">
+  <a class="logo" href="index.html">for<span>getting</span></a>
+  <nav class="nav">
+    <a href="index.html">Обзор</a>
+    <a href="0.1.html">0.1</a>
+    <a href="0.2.html">0.2</a>
+    <a href="0.3.html">0.3</a>
+    <a href="0.4.html">0.4</a>
+    <a href="0.5.html">0.5</a>
+    <a href="0.6.html" class="active">0.6</a>
+  </nav>
+  <div class="header-actions">
+    <a class="btn tonal state-layer" href="https://github.com/maeneko/forgetting" target="_blank" rel="noopener">GitHub</a>
+  </div>
+</header>
+
+<main class="wrap" id="top">
+
+  <section class="hero">
+    <h1>Линейка <span>0.6.x</span> — Stable Beta</h1>
+    <p>
+      2 декабря 2026. Агент вынесен в отдельный сервис, установщик проверяет модуль ядра,
+      в панели появились настройки вкладок и правки интерфейса.
+    </p>
+  </section>
+
+  <div class="card">
+    <div class="rel-head">
+      <span class="badge latest">v0.6.0 · актуальная версия</span>
+      <span class="rel-date">2 декабря 2026</span>
+    </div>
+    <div class="rel-head">
+      <span class="badge tonal">Настройки вкладок</span>
+    </div>
+    <ul>
+      <li><span class="dot ok"></span><span>В «Настройки → Вкладки» можно скрыть «Журнал», «Релеи», «Мониторинг» и «Прокси»</span></li>
+      <li><span class="dot"></span><span>Вкладки «Пользователи», «Мастер-ключи» и «Настройки» отключить нельзя</span></li>
+      <li><span class="dot"></span><span>Настройка общая для панели: применяется сразу и запоминается</span></li>
+    </ul>
+    <div class="rel-tags"><span class="chip">настройки</span><span class="chip">ui</span></div>
+  </div>
+
+  <div class="card">
+    <div class="rel-head">
+      <span class="badge tonal">Агент — отдельный сервис</span>
+    </div>
+    <ul>
+      <li><span class="dot ok"></span><span>systemd-юнит <code>awg-agent.service</code> с автозапуском и перезапуском при падении</span></li>
+      <li><span class="dot"></span><span>Ставится установщиком и командой <code>join</code>, снимается <code>unjoin</code> и при удалении</span></li>
+      <li><span class="dot"></span><span>Раньше агент жил внутри <code>awg-control</code> и не поднимался после падения</span></li>
+    </ul>
+    <div class="rel-tags"><span class="chip">агент</span><span class="chip">systemd</span></div>
+  </div>
+
+  <div class="card">
+    <div class="rel-head">
+      <span class="badge tonal">Модуль ядра проверяется при обновлении</span>
+    </div>
+    <ul>
+      <li><span class="dot ok"></span><span>Установщик проверяет, собран ли <code>amneziawg</code> под запущенное ядро</span></li>
+      <li><span class="dot"></span><span>Если нет — пробует <code>dkms autoinstall</code></span></li>
+      <li><span class="dot"></span><span>На Ubuntu 7.0.0-38+ сам применяет ABI-патч <code>setup_udp_tunnel_sock</code> (бэкпорт из 7.1.5) и пересобирает модуль</span></li>
+      <li><span class="dot"></span><span>Если починить не вышло — прямо говорит, что VPN не поднимется, и предлагает загрузку в рабочее ядро, вместо падения обновления</span></li>
+    </ul>
+    <div class="rel-tags"><span class="chip">ядро</span><span class="chip">установщик</span></div>
+  </div>
+
+  <div class="card">
+    <div class="rel-head">
+      <span class="badge tonal">Интерфейс</span>
+    </div>
+    <ul>
+      <li><span class="dot"></span><span>Вкладка «Подключения» переименована в «Журнал»</span></li>
+      <li><span class="dot"></span><span>Уведомления выезжают карточкой в правом нижнем углу</span></li>
+      <li><span class="dot"></span><span>В вордмарке рядом с именем — капсула канала <code>βeta</code></span></li>
+    </ul>
+    <div class="rel-tags"><span class="chip">ui</span></div>
+  </div>
+
+  <div class="neighbors">
+    <a class="btn text state-layer" href="0.5.html">← 0.5.x</a>
+    <a class="btn tonal state-layer" href="index.html">К обзору ↑</a>
+  </div>
+
+  <footer>
+    Собрано из истории git · 44 коммита · 30 октября — 2 декабря 2026 · 33 тега
+  </footer>
+</main>
+
+<script src="app.js"></script>
+</body>
+</html>
