@@ -23,6 +23,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -124,8 +125,14 @@ func (a *App) cancelRotationWorker(runID int64) bool {
 
 // startRotationScheduler запускает фоновую часть панели: sweep сразу и раз в минуту.
 // Зовётся из App.Run вместе с остальными фоновыми циклами.
+//
+// По умолчанию планировщик выключен (ROTATION_SCHEDULER=off): ротация — новая
+// функция, и до явного включения она не должна менять каналы и ключи сама.
 func (a *App) startRotationScheduler() {
 	if a == nil || a.sub == nil {
+		return
+	}
+	if strings.ToLower(strings.TrimSpace(envOr("ROTATION_SCHEDULER", "off"))) != "on" {
 		return
 	}
 	go func() {

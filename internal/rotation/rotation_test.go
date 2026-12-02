@@ -78,6 +78,9 @@ func TestDefaults(t *testing.T) {
 	if d.CohortTotal != 3 {
 		t.Fatalf("DefaultPolicy: когорт %d, want 3", d.CohortTotal)
 	}
+	if d.Enabled {
+		t.Fatal("DefaultPolicy должна быть выключена по умолчанию")
+	}
 	if !slices.Equal(d.ResolvedComponents(), []Component{CompI1, CompEndpoint}) {
 		t.Fatalf("DefaultPolicy components: %v", d.ResolvedComponents())
 	}

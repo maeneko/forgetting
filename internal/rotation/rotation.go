@@ -107,11 +107,12 @@ type Policy struct {
 }
 
 // DefaultPolicy — политика safe на глобальном уровне с интервалом 2.5–5 дней
-// и тремя когортами.
+// и тремя когортами. По умолчанию выключена: ротация не должна запускаться
+// сама, пока её явно не включат.
 func DefaultPolicy() Policy {
 	return Policy{
 		Scope:       ScopeGlobal,
-		Enabled:     true,
+		Enabled:     false,
 		Preset:      PresetSafe,
 		IntervalMin: MinInterval,
 		IntervalMax: MaxInterval,
