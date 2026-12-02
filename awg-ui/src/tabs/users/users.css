@@ -6,6 +6,29 @@ LICENSE file in the root directory of this source tree.
 /* Стили вкладки «Пользователи». Общая дизайн-система (палитра, btn, chip, field,
    table-card, toolbar, layout) остаётся в App.css — здесь только уникальное вкладки. */
 
+/* ── Тулбар вкладки: поле тянется на свободное место, кнопки прижаты вправо ──
+   «Создать» уехала в FAB, и в тулбаре остались поле 224px и кнопки сразу за ним:
+   справа зияла пустота. На десктопе .toolbar-btns — display: contents (кнопки лежат
+   прямо во flex тулбара), поэтому здесь группа снова становится flex-контейнером:
+   поле забирает остаток ширины, группа уходит к правому краю.
+   flex-wrap у группы — для условных «Перейти на AWG 3.1» / «Перевыпустить ключи»:
+   при нехватке места они переносятся на новую строку и остаются справа, поле при
+   этом не сжимается в нитку и вёрстка не переполняется.
+   Селекторы с .toolbar — чтобы правило не зависело от порядка подключения App.css. */
+.toolbar.users-toolbar .field {
+    flex: 1 1 240px;
+    width: auto;
+    min-width: 0;
+}
+.users-toolbar .toolbar-btns {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-left: auto;
+    justify-content: flex-end;
+    min-width: 0;
+}
+
 .user-cards-list { display: none; flex-direction: column; gap: 12px; }
 
 .users-count { font-size: var(--body-small-size); line-height: var(--body-small-line); color: var(--neutral-text); }
@@ -447,6 +470,17 @@ LICENSE file in the root directory of this source tree.
 }
 @media (prefers-reduced-motion: reduce) {
     .dt-pop, .dt-sheet-scrim { animation: none; }
+}
+
+@media (max-width: 599px) {
+    /* Мобильная: тулбар — колонка (App.css), поле на всю ширину, группа кнопок под ним.
+       margin-left: auto снимаем — прижатие вправо здесь делает сам тулбар.
+       flex-basis в колонке считается от высоты, поэтому здесь только width: 100%. */
+    .toolbar.users-toolbar .field { flex: 0 0 auto; width: 100%; }
+    .users-toolbar .toolbar-btns {
+        width: 100%;
+        margin-left: 0;
+    }
 }
 
 /* ── FAB «Создать пользователя» ──

@@ -382,7 +382,8 @@ function VpnKeysPage({ token, showMsg }: PageProps) {
 
     return (
         <>
-            <Toolbar ariaLabel="Пользователи">
+            {/* users-toolbar: поле тянется на свободное место, кнопки прижаты вправо (users.css) */}
+            <Toolbar ariaLabel="Пользователи" className="users-toolbar">
                 <input
                     ref={nameRef}
                     className="field"

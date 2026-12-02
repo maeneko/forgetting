@@ -89,6 +89,9 @@ LICENSE file in the root directory of this source tree.
 }
 
 .accounts-panel {
+    display: flex;
+    flex-direction: column;
+    gap: 20px;
     min-width: 0;
     opacity: 1;
     transform: none;
@@ -116,6 +119,7 @@ LICENSE file in the root directory of this source tree.
 @media (max-width: 599px) {
     .accounts { gap: 16px; }
     .accounts-body { gap: 16px; }
+    .accounts-panel { gap: 16px; }
     .accounts-head .accounts-seg { width: 100%; }
     .accounts-seg-ctl .ui-segment {
         flex: 1 1 0;

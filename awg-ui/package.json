@@ -8,7 +8,8 @@
     "preview": "vite preview",
     "server": "tsx server.ts",
     "mock": "tsx mock-server.ts",
-    "dev:mock": "concurrently -n mock,vite -c magenta,cyan \"tsx mock-server.ts\" \"vite\""
+    "dev:mock": "concurrently -n mock,vite -c magenta,cyan \"tsx mock-server.ts\" \"vite\"",
+    "dev:mock:empty": "MOCK_EMPTY_MASTERKEYS=1 concurrently -n mock,vite -c magenta,cyan \"tsx mock-server.ts\" \"vite\""
   },
   "dependencies": {
     "axios": "^1.7.0",
