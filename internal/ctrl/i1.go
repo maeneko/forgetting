@@ -24,6 +24,15 @@ import (
 // соединений — <r N>, они случайны в каждом пакете, как у настоящих протоколов.
 const cfgI1 = "i1"
 
+// cfgI1Key — ключ config для I1 канала. У awg1 он исторический «i1»: старые базы и
+// клиенты не замечают появления каналов.
+func cfgI1Key(slot string) string {
+	if slot == "" || slot == slotAwg1 {
+		return cfgI1
+	}
+	return cfgI1 + ":" + slot
+}
+
 // Популярные домены, запросы к которым в любой сети выглядят обычно. Заблокированных в РФ
 // нет: запрос к ним сам по себе привлекал бы внимание.
 var i1Domains = []string{
@@ -186,30 +195,37 @@ func i1FromConf(confFile string) string {
 }
 
 // ensureI1 — на старте: I1 этого сервера из БД; нет — из awg1.conf, нет и там — новый случайный.
-func (s *Server) ensureI1() string {
-	if v := s.getCfg(cfgI1, ""); v != "" {
+func (s *Server) ensureI1() string { return s.ensureI1For(s.defaultSlotName()) }
+
+func (s *Server) ensureI1For(slot string) string {
+	key := cfgI1Key(slot)
+	if v := s.getCfg(key, ""); v != "" {
 		return v
 	}
-	v := i1FromConf(s.confPath())
+	v := i1FromConf(s.confPathFor(slot))
 	if v == "" {
 		v = GenI1()
 	}
-	s.setCfg(cfgI1, v)
+	s.setCfg(key, v)
 	kind, label := DescribeI1(v)
-	s.log.Info("I1 assigned", "kind", kind, "label", label)
+	s.log.Info("I1 assigned", "slot", s.ifaceFor(slot), "kind", kind, "label", label)
 	return v
 }
 
 // regenI1 — новый случайный I1. Клиенты по sen:// получают его со следующим обновлением
 // профиля; vpn:// ключи несут прежний и продолжают работать, пока их не перевыпустят.
-func (s *Server) regenI1() string {
+func (s *Server) regenI1() string { return s.regenI1For(s.defaultSlotName()) }
+
+func (s *Server) regenI1For(slot string) string {
 	v := GenI1()
-	s.setCfg(cfgI1, v)
-	s.cfgMu.Lock()
-	s.c.Params.I1 = v
-	s.cfgMu.Unlock()
+	s.setCfg(cfgI1Key(slot), v)
+	if s.ifaceFor(slot) == s.defaultSlotName() {
+		s.cfgMu.Lock()
+		s.c.Params.I1 = v
+		s.cfgMu.Unlock()
+	}
 	kind, label := DescribeI1(v)
-	s.log.Info("I1 regenerated", "kind", kind, "label", label)
+	s.log.Info("I1 regenerated", "slot", s.ifaceFor(slot), "kind", kind, "label", label)
 	return v
 }
 

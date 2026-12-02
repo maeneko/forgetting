@@ -6,8 +6,8 @@
 # Установщик Forgetting: панель управления VPN на AmneziaWG.
 #   bash <(curl -Ls https://raw.githubusercontent.com/maeneko/forgetting/main/install.sh)
 # Поверх установки — меню: обновить, переустановить, удалить. Параметры (ROLE, JOIN, AWG_GEN,
-# AWG_PORT, AWG_MTU, UI_PREFIX, UNINSTALL…) задаются окружением — таблица в README,
-# «Параметры установщика».
+# AWG_PORT, AWG_MTU, SEN_NETWORK, SEN_PORT, SEN_SUBNET, UI_PREFIX, UNINSTALL…) задаются
+# окружением — таблица в README, «Параметры установщика».
 #
 # Порядок файла: помощники вывода → константы → функции → сценарий (с «Сценарий» ниже).
 
@@ -246,6 +246,14 @@ IFACE="awg1"
 AWG_PORT="${AWG_PORT:-}"   # UDP для клиентов; пусто — выбирает choose_awg_params
 SUBNET="10.9"
 MTU="${AWG_MTU:-}"   # MTU туннеля; пусто — выбирает choose_awg_params
+# SEN-канал (sen0) — второй канал для SenAWG. Установщик его НЕ создаёт: канал заводит
+# awg-ctrl через API/БД. Здесь только порт, подсеть и фаервол — чтобы sen0 заработал сразу.
+#   SEN_NETWORK — y|n; по умолчанию y там, где есть VPN (standalone/node), иначе n;
+#   SEN_PORT    — UDP-порт sen0, по умолчанию 51821 (не равен AWG_PORT);
+#   SEN_SUBNET  — октет подсети 10.x, по умолчанию 10 (10.10.0.1/16), не равен SUBNET.
+SEN_NETWORK="${SEN_NETWORK:-}"
+SEN_PORT="${SEN_PORT:-}"
+SEN_SUBNET="${SEN_SUBNET:-}"
 
 # Единый бинарник: сервисы (ctrl/ui/agent) и CLI (start/stop/status/…). Команда awg-ctrl —
 # ссылка на него.
@@ -389,6 +397,12 @@ uninstall_all() {
     awg_port=$(sed -n 's/^ListenPort *= *//p' "$conf" 2>/dev/null | head -1 || true)
     [[ -z "$awg_port" ]] && awg_port=$(prev_val SERVER_PORT)
     [[ -n "$awg_port" ]] && ports+=("${awg_port}/udp")
+    # Сначала фактический порт из sen0.conf (его могли сменить в панели), затем SEN_PORT
+    # из cli.env: у старых установок обоих может не быть.
+    local sen_port
+    sen_port=$(sed -n 's/^ListenPort *= *//p' "$AWG_DIR/sen0.conf" 2>/dev/null | head -1 || true)
+    [[ -z "$sen_port" ]] && sen_port=$(prev_val SEN_PORT)
+    [[ -n "$sen_port" ]] && ports+=("${sen_port}/udp")
     for p in UI_PORT SUB_PORT NODE_PORT; do
         [[ -n "$(prev_val "$p")" ]] && ports+=("$(prev_val "$p")/tcp")
     done
@@ -406,6 +420,9 @@ uninstall_all() {
         done
     fi
     net_iface=$(grep -oE 'POSTROUTING -o [^ ]+' "$conf" 2>/dev/null | head -1 | awk '{print $3}' || true)
+    # Конфига может не быть (панель/релей) или он потерян: для снятия route allow
+    # достаточно текущего интерфейса по умолчанию.
+    [[ -z "$net_iface" ]] && net_iface=$(ip route show default 2>/dev/null | awk '/default/{print $5; exit}' || true)
 
     info "остановка сервисов"
     if command -v systemctl &>/dev/null && [[ -f "$unit" ]]; then
@@ -439,7 +456,10 @@ uninstall_all() {
     if [[ ${#ports[@]} -gt 0 ]]; then
         if command -v ufw &>/dev/null && ufw status 2>/dev/null | grep -qi '^Status: active'; then
             for p in "${ports[@]}"; do run ufw delete allow "$p" || true; done
-            [[ -n "$net_iface" ]] && { run ufw route delete allow in on "$IFACE" out on "$net_iface" || true; }
+            [[ -n "$net_iface" ]] && {
+                run ufw route delete allow in on "$IFACE" out on "$net_iface" || true
+                run ufw route delete allow in on sen0 out on "$net_iface" || true
+            }
             ok "UFW: закрыты ${ports[*]}"
         elif command -v firewall-cmd &>/dev/null && firewall-cmd --state &>/dev/null; then
             for p in "${ports[@]}"; do run firewall-cmd --permanent --remove-port="$p" || true; done
@@ -606,6 +626,53 @@ choose_awg_params() {
 }
 
 valid_port() { [[ "$1" =~ ^[0-9]+$ && "$1" -gt 0 && "$1" -lt 65536 ]]; }
+
+# SEN-канал: факт «готовить sen0», UDP-порт и подсеть. Явное окружение важнее всего;
+# при KEEP_DATA=y и без явного env — прежние значения из cli.env: они зашиты в выданные
+# sen://-ссылки и conf канала. Сам интерфейс sen0 создаёт awg-ctrl, не установщик.
+choose_sen_params() {
+    local explicit="${SEN_PORT}${SEN_SUBNET}"
+    if [[ -z "$SEN_NETWORK" ]]; then
+        if [[ "$HAS_VPN" == 1 ]]; then
+            [[ "$KEEP_DATA" == "y" ]] && SEN_NETWORK=$(prev_val SEN_NETWORK)
+            SEN_NETWORK="${SEN_NETWORK:-y}"
+            # Явно заданный порт/подсеть — значит SEN нужен, даже если прежний выбор был n.
+            [[ -n "$explicit" ]] && SEN_NETWORK="y"
+        else
+            # Релей и панель без VPN: AmneziaWG здесь нет, готовить нечего.
+            SEN_NETWORK="n"
+        fi
+    fi
+    [[ "$SEN_NETWORK" =~ ^[yn]$ ]] || fail "SEN_NETWORK должен быть y или n (задано: $SEN_NETWORK)"
+    if [[ "$SEN_NETWORK" == "y" && "$HAS_VPN" != 1 ]]; then
+        warn "SEN-канал требует VPN на этой машине — пропускаем (SEN_NETWORK=n)"
+        SEN_NETWORK="n"
+    fi
+    [[ "$SEN_NETWORK" == "y" ]] || return 0
+
+    SEN_PORT="${SEN_PORT:-$(keep SEN_PORT)}"
+    # Старая установка без SEN_PORT в cli.env: фактический порт из sen0.conf важнее
+    # дефолта — иначе после переустановки откроем не тот порт.
+    if [[ -z "$SEN_PORT" && "$KEEP_DATA" == "y" ]]; then
+        SEN_PORT=$(sed -n 's/^ListenPort *= *//p' "$AWG_DIR/sen0.conf" 2>/dev/null | head -1 || true)
+    fi
+    SEN_PORT="${SEN_PORT:-51821}"
+    valid_port "$SEN_PORT" || fail "SEN_PORT «${SEN_PORT}» — не номер порта"
+    [[ "$SEN_PORT" != "$AWG_PORT" ]] || fail "SEN_PORT совпадает с AWG_PORT ($AWG_PORT)"
+
+    SEN_SUBNET="${SEN_SUBNET:-$(keep SEN_SUBNET)}"
+    if [[ -z "$SEN_SUBNET" && "$KEEP_DATA" == "y" ]]; then
+        local sen_addr
+        sen_addr=$(sed -n 's/^Address *= *//p' "$AWG_DIR/sen0.conf" 2>/dev/null | head -1 || true)
+        # 10.20.0.1/16 → 20; формат сломан — останется дефолт.
+        [[ "$sen_addr" =~ ^10\.([0-9]{1,3})\. ]] && SEN_SUBNET="${BASH_REMATCH[1]}"
+    fi
+    SEN_SUBNET="${SEN_SUBNET:-10}"
+    [[ "$SEN_SUBNET" =~ ^[0-9]+$ && "$SEN_SUBNET" -ge 1 && "$SEN_SUBNET" -le 254 ]] \
+        || fail "SEN_SUBNET «${SEN_SUBNET}» — число 1–254 (подсеть 10.<N>.0.0/16)"
+    [[ "$SEN_SUBNET" != "${SUBNET#*.}" ]] \
+        || fail "SEN_SUBNET совпадает с подсетью AWG (${SUBNET}.x)"
+}
 
 # Случайный свободный TCP-порт 32768–55535, не из уже занятых установкой (аргументы).
 gen_tcp_port() {
@@ -1050,6 +1117,12 @@ open_firewall() {
         if [[ "$HAS_VPN" == 1 ]]; then
             run ufw route allow in on "$IFACE" out on "$NET_IFACE" \
                 || warn "ufw route allow не сработал — трафик клиентов может резаться"
+            # sen0 может быть ещё не создан (его заводит awg-ctrl): правило привязано к имени
+            # интерфейса и безвредно, пока канала нет. UFW сам пропускает уже добавленные.
+            if [[ "$SEN_NETWORK" == "y" ]]; then
+                run ufw route allow in on sen0 out on "$NET_IFACE" \
+                    || warn "ufw route allow для sen0 не сработал — SEN-клиенты могут остаться без выхода"
+            fi
         fi
         for P in "${OPEN_PORTS[@]}"; do
             run ufw allow "$P" || warn "не удалось открыть $P"
@@ -1066,6 +1139,8 @@ open_firewall() {
         if [[ "$HAS_VPN" == 1 ]]; then
             warn "Если VPN подключается, а интернета нет — firewalld режет форвардинг:"
             warn "  firewall-cmd --permanent --zone=trusted --add-interface=${IFACE} && firewall-cmd --reload"
+            [[ "$SEN_NETWORK" == "y" ]] && \
+                warn "  firewall-cmd --permanent --zone=trusted --add-interface=sen0 && firewall-cmd --reload"
         fi
     elif iptables_input_closed; then
         # Голый iptables без обёрток: вставляем ACCEPT в начало INPUT (повторно не дублируем).
@@ -1085,6 +1160,36 @@ open_firewall() {
     else
         info "Фаервол на сервере входящие не закрывает — открывать нечего"
     fi
+}
+
+# Обновление с версии без SEN: cli.env уже содержит SEN_NETWORK=y, но прежний установщик
+# порт не открывал. Открываем SEN_PORT тем же open_firewall (UFW/firewalld/iptables) и
+# route allow для sen0. Канал по-прежнему создаёт awg-ctrl: sen0.conf здесь не пишем.
+update_sen_firewall() {
+    local cli_env="$PROJECT/cli/cli.env"
+    local sen_network="${SEN_NETWORK:-}"
+    [[ -n "$sen_network" ]] || sen_network=$(sed -n 's/^SEN_NETWORK=//p' "$cli_env" 2>/dev/null | tail -1 || true)
+    [[ "$sen_network" == "y" ]] || return 0
+    if [[ "$HAS_VPN" != 1 ]]; then
+        warn "SEN_NETWORK=y, но VPN на этой машине нет — порт sen0 не открываю"
+        return 0
+    fi
+
+    # Фактический порт: sen0.conf (его могли сменить в панели) → SEN_PORT из cli.env → дефолт.
+    local port
+    port=$(sed -n 's/^ListenPort *= *//p' "$AWG_DIR/sen0.conf" 2>/dev/null | head -1 || true)
+    [[ -n "$port" ]] || port=$(sed -n 's/^SEN_PORT=//p' "$cli_env" 2>/dev/null | tail -1 || true)
+    port="${port:-51821}"
+    if ! valid_port "$port"; then
+        warn "SEN_PORT «${port}» — не номер порта, открываю 51821"
+        port=51821
+    fi
+
+    # open_firewall читает OPEN_PORTS и SEN_NETWORK; локальные переменные видны вызванной
+    # функции (динамическая область видимости bash), поэтому глобальные значения не меняются.
+    local SEN_NETWORK="y"
+    local OPEN_PORTS=("${port}/udp")
+    open_firewall || warn "не удалось открыть ${port}/udp для SEN — проверь фаервол вручную"
 }
 
 # Адрес панели для итога: с секретным путём.
@@ -1419,6 +1524,10 @@ if [[ "$INSTALL_MODE" == "update" ]]; then
         UI_PREFIX=$(sed -n 's/^UI_PREFIX=//p' "$CLI_ENV" 2>/dev/null | tail -1)
     fi
 
+    # cli.env уже прочитан: если SEN-канал включён, открываем его порт и route allow для
+    # sen0 — прежний установщик этого не делал. При SEN_NETWORK=n функция ничего не трогает.
+    update_sen_firewall
+
     start_and_status
 
     echo
@@ -1543,6 +1652,8 @@ AWGCTRL_PORT=$(gen_tcp_port "${UI_PORT:-}" "${SUB_PORT:-}" "${NODE_PORT:-}")
 
 # Порт, MTU и параметры обфускации VPN (choose_awg_params).
 [[ "$HAS_VPN" == 1 ]] && choose_awg_params
+# SEN-канал: порт/подсеть/фаервол заранее, чтобы созданный в панели sen0 сразу работал.
+choose_sen_params
 
 if [[ "$HAS_PANEL" == 1 ]]; then
     # Секретный путь панели: снаружи она отвечает только на http://IP:PORT/<путь>/, на остальное —
@@ -1631,6 +1742,9 @@ card_line "$ACC" "${DIM}Адрес          ${NC} $SERVER_IP  ${DIM}· инте�
 if [[ "$HAS_VPN" == 1 ]]; then
     card_line "$ACC" "${DIM}Имя сервера    ${NC} $SERVER_NAME"
     card_line "$ACC" "${DIM}VPN            ${NC} ${AWG_PORT}/udp  ${DIM}· MTU ${MTU}${NC}"
+    if [[ "$SEN_NETWORK" == "y" ]]; then
+        card_line "$ACC" "${DIM}SEN-канал      ${NC} ${SEN_PORT}/udp  ${DIM}· 10.${SEN_SUBNET}.0.0/16 · sen0 создаётся в панели${NC}"
+    fi
 fi
 if [[ "$HAS_PANEL" == 1 ]]; then
     card_line "$ACC" "${DIM}Панель         ${NC} ${UI_PORT}/tcp  ${DIM}· логин $UI_USER · $([[ -n "$UI_PREFIX" ]] && echo "секретный путь" || echo "без секретного пути")${NC}"
@@ -2108,9 +2222,10 @@ step "5/6  Фаервол"
 
 # Порты, которые должны быть доступны снаружи. Нода открывает только UDP для клиентов: к панели
 # она подключается сама. У релея входящих портов при установке нет — порты привязок панель
-# откроет сама при пуше.
+# откроет сама при пуше. SEN_PORT открываем заранее: sen0 заведёт awg-ctrl уже после установки.
 OPEN_PORTS=()
 [[ "$HAS_VPN" == 1 ]] && OPEN_PORTS+=("${AWG_PORT}/udp")
+[[ "$SEN_NETWORK" == "y" ]] && OPEN_PORTS+=("${SEN_PORT}/udp")
 [[ "$HAS_PANEL" == 1 ]] && OPEN_PORTS+=("${UI_PORT}/tcp" "${SUB_PORT}/tcp")
 [[ "$HAS_PANEL" == 1 && -n "$NODE_PORT" ]] && OPEN_PORTS+=("${NODE_PORT}/tcp")
 open_firewall
@@ -2134,7 +2249,14 @@ AWGCTRL_PORT=${AWGCTRL_PORT}
 SERVER_IP=${SERVER_IP}
 SERVER_PORT=${AWG_PORT}
 SERVER_NAME=${SERVER_NAME}
+SEN_NETWORK=${SEN_NETWORK}
 ENV
+if [[ "$SEN_NETWORK" == "y" ]]; then
+cat <<ENV
+SEN_PORT=${SEN_PORT}
+SEN_SUBNET=${SEN_SUBNET}
+ENV
+fi
 fi
 
 cat <<ENV
@@ -2249,6 +2371,9 @@ if [[ "$HAS_PANEL" == 1 ]]; then
 fi
 if [[ "$HAS_VPN" == 1 ]]; then
     card_line "$GRN" "${DIM}VPN      ${NC} ${SERVER_IP}:${AWG_PORT}/udp  ${DIM}· awg-ctrl на 127.0.0.1:${AWGCTRL_PORT}${NC}"
+    if [[ "$SEN_NETWORK" == "y" ]]; then
+        card_line "$GRN" "${DIM}SEN      ${NC} ${SERVER_IP}:${SEN_PORT}/udp  ${DIM}· sen0 создаётся в панели${NC}"
+    fi
 fi
 if [[ "$ROLE" == "node" || "$ROLE" == "relay" ]]; then
     card_line "$GRN" "${DIM}Панель   ${NC} wss://${CORE_HOST}:${CORE_PORT}  ${DIM}исходящее подключение${NC}"

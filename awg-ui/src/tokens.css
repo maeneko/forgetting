@@ -110,6 +110,62 @@ LICENSE file in the root directory of this source tree.
     --elevation-1: 0 1px 2px var(--shadow), 0 1px 3px 1px var(--shadow);
     --elevation-2: 0 1px 2px var(--shadow), 0 2px 6px 2px var(--shadow);
     --elevation-3: 0 1px 3px var(--shadow), 0 4px 8px 3px var(--shadow);
+
+    /* ── Радиусы интерфейса: карточка, внутренний блок, пилюля ──
+       --shape-* остаётся шкалой MD3; эти три — рабочие имена примитивов. */
+    --radius-card:  24px;
+    --radius-inner: 16px;
+    --radius-pill:  9999px;
+
+    /* ── Шкала отступов (4px): воздух примитивов и мобильной оболочки ── */
+    --space-1:  4px;
+    --space-2:  8px;
+    --space-3:  12px;
+    --space-4:  16px;
+    --space-5:  20px;
+    --space-6:  24px;
+    --space-7:  28px;
+    --space-8:  32px;
+    --space-10: 40px;
+    --space-12: 48px;
+
+    /* ── Поверхности: смысловые слои вместо прямых surface-container-* ── */
+    --surface-card:  var(--surface-bright);        /* карточка в рабочей зоне */
+    --surface-sheet: var(--surface-container-high);/* диалог, нижний лист */
+    --surface-sunken: var(--surface-container);    /* строка, вложенный блок */
+    --surface-deep:  var(--surface-container-lowest); /* поле, код, самое светлое */
+
+    /* ── Статусы: точка, фон, текст — цвет никогда не один ── */
+    --status-success: var(--success-dot);
+    --status-neutral: var(--neutral-dot);
+    --status-warning: var(--warn-dot);
+    --status-error:   var(--error-dot);
+
+    /* ── Движение примитивов: 150–200 мс, не дольше ── */
+    --motion-fast: 150ms;
+    --motion-base: 200ms;
+
+    /* ── Safe-area: вырезы и домашний индикатор ── */
+    --safe-top:    env(safe-area-inset-top, 0px);
+    --safe-right:  env(safe-area-inset-right, 0px);
+    --safe-bottom: env(safe-area-inset-bottom, 0px);
+    --safe-left:   env(safe-area-inset-left, 0px);
+}
+
+/* Меньше движения: длительности схлопываются, но состояния и занятость остаются видимыми. */
+@media (prefers-reduced-motion: reduce) {
+    :root {
+        --duration-short1: 1ms;
+        --duration-short2: 1ms;
+        --duration-short3: 1ms;
+        --duration-short4: 1ms;
+        --duration-medium1: 1ms;
+        --duration-medium2: 1ms;
+        --duration-medium3: 1ms;
+        --duration-medium4: 1ms;
+        --motion-fast: 1ms;
+        --motion-base: 1ms;
+    }
 }
 
 :root[data-theme="dark"] {

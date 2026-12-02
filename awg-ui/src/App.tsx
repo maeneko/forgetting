@@ -6,15 +6,16 @@ import axios from 'axios';
 import './tokens.css';
 import './App.css';
 import {
-    TOKEN_KEY, SERVER_KEY, BRAND_FALLBACK, apiFetch, setServerId, getServerId, serversLabel, openTab, MIN_NODE_VERSION,
+    TOKEN_KEY, SERVER_KEY, BRAND_FALLBACK, apiFetch, setServerId, getServerId, openTab,
     fetchEnabledTabs, isOptionalTabId, resetTabsCache, OPTIONAL_TAB_IDS,
     type NodeInfo, type Brand, type OptionalTabId,
 } from './lib/shared';
-import { IcoMenu, IcoLogout, IcoSun, IcoMoon, IcoRefresh, IcoChevronDown } from './components/icons';
-import ServerBar from './components/ServerBar';
+import { IcoMenu, IcoLogout, IcoSun, IcoMoon, IcoRefresh, IcoMoreHoriz } from './components/icons';
 import DrumTitle from './components/DrumTitle';
+import ServerSwitcher from './components/ServerSwitcher';
 import { useTheme, setThemeMode } from './lib/theme';
 import AddServerModal from './components/AddServerModal';
+import { Chip, EmptyState, Sheet } from './components/ui';
 import { TABS, TABS_BY_GROUP } from './tabs';
 
 // Оболочка приложения: логин, тема, drawer/сайдбар, общая сессия (token,
@@ -32,9 +33,11 @@ export default function App() {
     const [modal, setModal]           = useState<{ node?: NodeInfo } | null>(null);
     const [msg, setMsg]               = useState('');
     const [drawerOpen, setDrawerOpen] = useState(false);
-    const [serversOpen, setServersOpen] = useState(false);   // выпадающий список серверов
-    const serverSelectRef = useRef<HTMLDivElement>(null);
+    const [moreOpen, setMoreOpen]     = useState(false);       // нижний лист «Ещё» на телефоне
     const [activeTab, setActiveTab]   = useState(TABS[0].id);
+    // Возможности установки (GET /ui/capabilities). Пока не знаем или старый ctrl не ответил —
+    // false: вкладки, которым нужна мультисеть, не показываем, панель при этом не ломается.
+    const [caps, setCaps]             = useState<{ multi_network: boolean }>({ multi_network: false });
     // Дополнительные вкладки (Релеи / Монитор / Прокси): какие из них показывать, решает оператор в
     // «Настройки → Вкладки». null — ещё не знаем: показываем всё, чтобы меню не мигало.
     const [enabledTabs, setEnabledTabs] = useState<OptionalTabId[] | null>(null);
@@ -110,8 +113,10 @@ export default function App() {
         setServerId(null);
         setServerIdState(null);
         setEnabledTabs(null);
+        setCaps({ multi_network: false });
         resetTabsCache();
         setDrawerOpen(false);
+        setMoreOpen(false);
     }, [token]);
 
     const deleteNode = useCallback(async (n: NodeInfo) => {
@@ -223,31 +228,45 @@ export default function App() {
 
     useEffect(() => { document.title = token ? brand.brand : 'Вход'; }, [token, brand.brand]);
 
+    // Что умеет эта установка. Роут за авторизацией; старый awg-ctrl без него отвечает 404 —
+    // это не ошибка: возможностей нет, панель работает как раньше.
+    useEffect(() => {
+        if (!token) { setCaps({ multi_network: false }); return; }
+        let alive = true;
+        axios.get('/ui/capabilities', { headers: { Authorization: `Bearer ${token}` } })
+            .then(({ data }) => { if (alive) setCaps({ multi_network: data?.multi_network === true }); })
+            .catch(() => { if (alive) setCaps({ multi_network: false }); });
+        return () => { alive = false; };
+    }, [token]);
+
+    // Нижний лист «Ещё» живёт только на телефоне; на широком окне его закрываем.
+    useEffect(() => {
+        const mq = window.matchMedia('(min-width: 600px)');
+        const h = () => { if (mq.matches) setMoreOpen(false); };
+        mq.addEventListener('change', h);
+        return () => mq.removeEventListener('change', h);
+    }, []);
+
     // Блокировать прокрутку фона когда drawer открыт
     useEffect(() => {
         document.body.style.overflow = drawerOpen ? 'hidden' : '';
         return () => { document.body.style.overflow = ''; };
     }, [drawerOpen]);
 
-    // На широком окне (≥1200px) меню постоянное — модальный drawer там не нужен
+    // На широком окне (≥1200px) меню постоянное — модальный drawer там не нужен.
+    // На телефоне drawer заменён нижней навигацией: если окно сузили при открытом drawer,
+    // закрываем его, иначе останется блокировка прокрутки без видимого меню.
     useEffect(() => {
-        const mq = window.matchMedia('(min-width: 1200px)');
-        const h = () => { if (mq.matches) setDrawerOpen(false); };
-        mq.addEventListener('change', h);
-        return () => mq.removeEventListener('change', h);
-    }, []);
-
-    // Список серверов закрывается кликом мимо него и по Escape
-    useEffect(() => {
-        if (!serversOpen) return;
-        const down = (e: MouseEvent) => {
-            if (!serverSelectRef.current?.contains(e.target as Node)) setServersOpen(false);
+        const wide = window.matchMedia('(min-width: 1200px)');
+        const phone = window.matchMedia('(max-width: 599px)');
+        const h = () => { if (wide.matches || phone.matches) setDrawerOpen(false); };
+        wide.addEventListener('change', h);
+        phone.addEventListener('change', h);
+        return () => {
+            wide.removeEventListener('change', h);
+            phone.removeEventListener('change', h);
         };
-        const key = (e: KeyboardEvent) => { if (e.key === 'Escape') setServersOpen(false); };
-        document.addEventListener('mousedown', down);
-        document.addEventListener('keydown', key);
-        return () => { document.removeEventListener('mousedown', down); document.removeEventListener('keydown', key); };
-    }, [serversOpen]);
+    }, []);
 
     // Есть ли встроенный Prometheus — от него зависит пункт «Монитор» (requires: 'prometheus').
     // Узнаём при входе, раз в минуту (могли поставить из CLI) и сразу от вкладок (announcePrometheus).
@@ -294,16 +313,25 @@ export default function App() {
     // (Монитору нужен Prometheus). Настройка важнее условия requires: выключенная вкладка спрятана,
     // даже если Prometheus стоит. tabLeaving — пункт доигрывает уход из меню после удаления Prometheus.
     const tabEnabled = (t: { id: string }) => !isOptionalTabId(t.id) || !enabledTabs || enabledTabs.includes(t.id);
-    const tabVisible = (t: { id: string; requires?: 'prometheus' }) =>
-        tabEnabled(t) && (t.requires !== 'prometheus' || !!prom?.ready);
-    const tabLeaving = (t: { id: string; requires?: 'prometheus' }) =>
-        tabEnabled(t) && t.requires === 'prometheus' && !!prom?.leaving;
+    // Мультисеть — отдельная возможность установки; вкладки без неё просто не попадают в меню.
+    const capsOk = (t: { requiresMultiNetwork?: boolean }) => !t.requiresMultiNetwork || caps.multi_network;
+    const tabVisible = (t: { id: string; requires?: 'prometheus'; requiresMultiNetwork?: boolean }) =>
+        tabEnabled(t) && capsOk(t) && (t.requires !== 'prometheus' || !!prom?.ready);
+    const tabLeaving = (t: { id: string; requires?: 'prometheus'; requiresMultiNetwork?: boolean }) =>
+        tabEnabled(t) && capsOk(t) && t.requires === 'prometheus' && !!prom?.leaving;
     const navGroups = TABS_BY_GROUP
         .map(g => ({ ...g, tabs: g.tabs.filter(t => tabVisible(t) || tabLeaving(t)) }))
         .filter(g => g.tabs.length > 0);
     // Первая доступная вкладка — куда уходим, если открытая пропала из меню
     const navTabs = navGroups.flatMap(g => g.tabs);
     const firstTab = navTabs.find(t => tabVisible(t)) ?? TABS[0];
+    // Телефон: до четырёх пунктов «Основного» в нижней панели, остальное — листом «Ещё».
+    // Список берётся из реестра, поэтому будущие вкладки не нужно вписывать руками.
+    const bottomTabs = (navGroups.find(g => g.id === 'main')?.tabs ?? []).slice(0, 4);
+    const bottomIds = new Set(bottomTabs.map(t => t.id));
+    const moreGroups = navGroups
+        .map(g => ({ ...g, tabs: g.tabs.filter(t => !bottomIds.has(t.id)) }))
+        .filter(g => g.tabs.length > 0);
 
     // Открытая вкладка исчезла (её выключили в настройках или удалили Prometheus) — на первую доступную,
     // чтобы не осталось пустой страницы. tabVisible уже учитывает и настройку, и requires.
@@ -333,11 +361,12 @@ export default function App() {
     // Открытая вкладка могла только что исчезнуть из меню — до эффекта выше показываем первую доступную,
     // а не пустую страницу.
     const tab = navTabs.find(t => t.id === activeTab && tabVisible(t)) ?? firstTab;
+    // Открытая вкладка не в нижней панели — подсвечиваем «Ещё».
+    const moreActive = !bottomTabs.some(t => t.id === tab.id);
     // Хром вкладки (сервер-бар + перезапуск). Любой флаг по умолчанию включён.
     const chrome = tab.chrome ?? {};
     const showServerBar = chrome.serverBar !== false;
     const showRestart   = chrome.restart   !== false;
-    const current = nodes.find(n => n.id === serverId) ?? null;
     // Позиция вкладки в меню (по группам) — направление прокрутки заголовка-барабана
     const tabOrder = navTabs.findIndex(t => t.id === tab.id);
 
@@ -384,17 +413,30 @@ export default function App() {
                 </div>
             ) : (
                 <>
-                    {/* Top bar — видим только на мобильном */}
+                    {/* Верхний бар телефона: заголовок вкладки, тема и выбор сервера.
+                        Drawer на телефоне не нужен — навигация внизу. */}
                     <header className="top-bar">
-                        <button
-                            className="hamburger-btn"
-                            aria-label="Открыть меню"
-                            onClick={() => setDrawerOpen(true)}
-                        >
-                            <IcoMenu />
-                        </button>
-                        <span className="top-bar-title"><DrumTitle text={tab.label} order={tabOrder} /></span>
-                        <span className="top-bar-end">{themeToggle}</span>
+                        <div className="top-bar-row">
+                            <span className="top-bar-title"><DrumTitle text={tab.label} order={tabOrder} /></span>
+                            <span className="top-bar-end">{themeToggle}</span>
+                        </div>
+                        {showServerBar && (
+                            <ServerSwitcher
+                                className="top-bar-server"
+                                nodes={nodes}
+                                serverId={serverId}
+                                hubEnabled={hubEnabled}
+                                panelVersion={panelVersion}
+                                onSelect={pickServer}
+                                onAdd={() => setModal({})}
+                                onJoin={n => setModal({ node: n })}
+                                onDelete={deleteNode}
+                                onSettings={n => { pickServer(n.id); openTab('settings', 'server'); }}
+                                onRestartAwg={restartAwg}
+                                restarting={restarting}
+                                showRestart={showRestart}
+                            />
+                        )}
                     </header>
 
                     {/* Затемнение под drawer */}
@@ -477,54 +519,21 @@ export default function App() {
                                     {/* Общий хром над вкладкой — App владеет им сам, вкладки про него не знают.
                                         Текущий сервер — кнопкой, остальные — выпадающим списком под ней. */}
                                     {showServerBar && (
-                                        <div className="server-select" ref={serverSelectRef}>
-                                            <button
-                                                type="button"
-                                                className={`server-current${serversOpen ? ' server-current--open' : ''}`}
-                                                aria-expanded={serversOpen}
-                                                aria-controls="server-menu"
-                                                onClick={() => setServersOpen(o => !o)}
-                                            >
-                                                <span
-                                                    className={`status-dot${current?.online ? ' status-dot--online' : ''}`}
-                                                    role="img"
-                                                    aria-label={current?.online ? 'на связи' : 'нет связи'}
-                                                />
-                                                <span className="server-current-info">
-                                                    <span className="server-card-name">
-                                                        {current ? (current.health?.server || current.name) : 'Сервер не выбран'}
-                                                    </span>
-                                                    <span className="server-card-ip">
-                                                        {!current ? 'добавьте ноду'
-                                                            : current.pending ? 'ждёт подключения'
-                                                            : current.outdated ? `нужно обновить до ${MIN_NODE_VERSION}`
-                                                            : !current.online ? 'нет связи'
-                                                            : current.health?.ip}
-                                                    </span>
-                                                </span>
-                                                <span className="server-current-count">{serversLabel(nodes.length)}</span>
-                                                <span className="server-current-caret"><IcoChevronDown /></span>
-                                            </button>
-                                            {serversOpen && (
-                                                <div className="server-menu" id="server-menu" aria-label="Серверы">
-                                                    <ServerBar
-                                                        nodes={nodes}
-                                                        serverId={serverId}
-                                                        hubEnabled={hubEnabled}
-                                                        panelVersion={panelVersion}
-                                                        onSelect={id => { pickServer(id); setServersOpen(false); }}
-                                                        onAdd={() => { setServersOpen(false); setModal({}); }}
-                                                        onJoin={n => { setServersOpen(false); setModal({ node: n }); }}
-                                                        onDelete={deleteNode}
-                                                        // Сначала выбираем сервер: запросы модалки идут с X-Server-Id выбранного
-                                                        onSettings={n => { setServersOpen(false); pickServer(n.id); openTab('settings', 'server'); }}
-                                                        onRestartAwg={restartAwg}
-                                                        restarting={restarting}
-                                                        showRestart={showRestart}
-                                                    />
-                                                </div>
-                                            )}
-                                        </div>
+                                        <ServerSwitcher
+                                            nodes={nodes}
+                                            serverId={serverId}
+                                            hubEnabled={hubEnabled}
+                                            panelVersion={panelVersion}
+                                            onSelect={pickServer}
+                                            onAdd={() => setModal({})}
+                                            onJoin={n => setModal({ node: n })}
+                                            onDelete={deleteNode}
+                                            // Сначала выбираем сервер: запросы модалки идут с X-Server-Id выбранного
+                                            onSettings={n => { pickServer(n.id); openTab('settings', 'server'); }}
+                                            onRestartAwg={restartAwg}
+                                            restarting={restarting}
+                                            showRestart={showRestart}
+                                        />
                                     )}
                                     {showRestart && serverId !== null && (
                                         <button
@@ -541,15 +550,84 @@ export default function App() {
                                 </div>
                             </div>
                             {serverId === null && showServerBar ? (
-                                <p className="login-sub">
-                                    Серверов пока нет. Добавьте ноду: она сама подключится к этой панели.
-                                </p>
+                                <EmptyState
+                                    title="Серверов пока нет"
+                                    text="Добавьте ноду: она сама подключится к этой панели."
+                                    actions={
+                                        hubEnabled
+                                            ? <button className="btn btn--primary" onClick={() => setModal({})}>Добавить сервер</button>
+                                            : undefined
+                                    }
+                                />
                             ) : (
                                 // key: при смене сервера вкладка монтируется заново и читает данные уже с ним
                                 <tab.Page key={`${tab.id}:${serverId}`} token={token} showMsg={showMsg} />
                             )}
                         </main>
                     </div>
+
+                    {/* Нижняя навигация телефона: до четырёх разделов «Основного» + «Ещё» листом.
+                        Пункты приходят из реестра вкладок, поэтому новые разделы не нужно вписывать. */}
+                    <nav className="bottom-nav" aria-label="Разделы">
+                        {bottomTabs.map(t => (
+                            <button
+                                key={t.id}
+                                type="button"
+                                className={`bottom-nav-item${t.id === tab.id ? ' is-active' : ''}`}
+                                aria-label={t.label}
+                                aria-current={t.id === tab.id ? 'page' : undefined}
+                                onClick={() => { setActiveTab(t.id); window.scrollTo({ top: 0 }); }}
+                            >
+                                <span className="bottom-nav-icon"><t.Icon /></span>
+                                <span className="bottom-nav-label">{t.short ?? t.label}</span>
+                            </button>
+                        ))}
+                        <button
+                            type="button"
+                            className={`bottom-nav-item${moreActive ? ' is-active' : ''}`}
+                            aria-label="Ещё"
+                            aria-haspopup="dialog"
+                            aria-expanded={moreOpen}
+                            onClick={() => setMoreOpen(true)}
+                        >
+                            <span className="bottom-nav-icon"><IcoMoreHoriz /></span>
+                            <span className="bottom-nav-label">Ещё</span>
+                        </button>
+                    </nav>
+
+                    {moreOpen && (
+                        <Sheet
+                            onClose={() => setMoreOpen(false)}
+                            title="Ещё"
+                            footer={
+                                <button className="btn btn--danger btn--full" onClick={logout}>
+                                    <IcoLogout /> Выйти
+                                </button>
+                            }
+                        >
+                            {moreGroups.map(g => (
+                                <section className="more-group" key={g.id} aria-label={g.label}>
+                                    <h3 className="more-group-title">{g.label}</h3>
+                                    {g.tabs.map(t => (
+                                        <button
+                                            key={t.id}
+                                            type="button"
+                                            className={`more-item${t.id === tab.id ? ' is-active' : ''}`}
+                                            aria-current={t.id === tab.id ? 'page' : undefined}
+                                            onClick={() => { setActiveTab(t.id); setMoreOpen(false); window.scrollTo({ top: 0 }); }}
+                                        >
+                                            <span className="more-item-icon"><t.Icon /></span>
+                                            <span className="more-item-label">{t.label}</span>
+                                            {t.id === tab.id && <Chip tone="accent">Открыто</Chip>}
+                                        </button>
+                                    ))}
+                                </section>
+                            ))}
+                            {moreGroups.length === 0 && (
+                                <p className="more-empty">Все разделы уже в нижней панели.</p>
+                            )}
+                        </Sheet>
+                    )}
                 </>
             )}
 

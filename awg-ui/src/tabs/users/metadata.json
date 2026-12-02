@@ -1,6 +1,7 @@
 {
   "id": "users",
   "label": "Пользователи",
+  "short": "Люди",
   "icon": "users",
   "group": "main",
   "order": 1

@@ -1115,6 +1115,42 @@ func (a *App) routes() *Router {
 	app.Get("/ui/brand", auth, func(c *Ctx) bool {
 		return c.JSON(200, jsjson.Object{{Key: "brand", Val: a.brand}, {Key: "channel", Val: a.channel}, {Key: "version", Val: a.version}})
 	})
+	// Возможности установки: сейчас — несколько сетей (MULTI_NETWORK). Старый фронтенд
+	// роут не знает и не ломается; новый без ответа считает все возможности выключенными.
+	app.Get("/ui/capabilities", auth, a.capabilities)
+	// Вкладка «Сети» (P2b): только чтение — серверы, каналы, точки входа, переносы.
+	// Данные из ui.db, поэтому недоступная нода отвечает 200 с online:false, а не 5xx.
+	app.Get("/ui/networks", auth, a.networksList)
+	app.Get("/ui/networks/:server", auth, a.networksDetail)
+	app.Get("/ui/networks/:server/slots/:slot", auth, a.networksSlot)
+	// Точки входа канала (P2): запись в ui.db, без похода в awg-ctrl. Ответ — netEntrypointJSON.
+	app.Post("/ui/networks/:server/entrypoints", auth, a.networksEntrypointCreate)
+	app.Put("/ui/networks/:server/entrypoints/:id", auth, a.networksEntrypointUpdate)
+	app.Post("/ui/networks/:server/entrypoints/:id/publish", auth, a.networksEntrypointAction("publish"))
+	app.Post("/ui/networks/:server/entrypoints/:id/drain", auth, a.networksEntrypointAction("drain"))
+	app.Post("/ui/networks/:server/entrypoints/:id/retire", auth, a.networksEntrypointAction("retire"))
+	app.Delete("/ui/networks/:server/entrypoints/:id", auth, a.networksEntrypointDelete)
+	// Перенос SEN (P3c): preflight, задания, запуск/повтор/отмена worker'а. Сам worker
+	// ходит в ctrl от имени панели — маршруты только ставят задание и читают его ход.
+	app.Get("/ui/migrations", auth, a.migrationsList)
+	app.Post("/ui/migrations/legacy-sen", auth, a.migrationLegacySEN)
+	app.Get("/ui/migrations/:id", auth, a.migrationDetail)
+	app.Post("/ui/migrations/:id/start", auth, a.migrationAction("start"))
+	app.Post("/ui/migrations/:id/retry", auth, a.migrationAction("retry"))
+	app.Post("/ui/migrations/:id/abort", auth, a.migrationAction("abort"))
+	// Вкладка «Ротация» (P4c/P4d): политики, история запусков и настоящий запуск.
+	// psk/device_key/i1/endpoint применяются на месте, структурные — через резервный
+	// SEN-канал (PrepareReserve + switch); на awg1 структурные отклоняются.
+	app.Get("/ui/rotation", auth, a.rotationOverview)
+	app.Put("/ui/rotation/policy", auth, a.rotationPolicyPut)
+	app.Get("/ui/rotation/runs", auth, a.rotationRunsList)
+	app.Post("/ui/rotation/start", auth, a.rotationStart)
+	app.Get("/ui/rotation/runs/:id", auth, a.rotationRunDetail)
+	app.Post("/ui/rotation/runs/:id/pause", auth, a.rotationRunAction("pause"))
+	app.Post("/ui/rotation/runs/:id/resume", auth, a.rotationRunAction("resume"))
+	app.Post("/ui/rotation/runs/:id/skip", auth, a.rotationRunAction("skip"))
+	app.Post("/ui/rotation/runs/:id/abort", auth, a.rotationRunAction("abort"))
+	app.Post("/ui/rotation/runs/:id/rollback", auth, a.rotationRollback)
 	app.Get("/ui/apikeys", auth, a.apiKeysList)
 	app.Post("/ui/apikeys", auth, a.apiKeysCreate)
 	app.Patch("/ui/apikeys/:id", auth, a.apiKeysPatch)
@@ -1231,5 +1267,6 @@ func (a *App) Run() error {
 	logf("ui: listening on :%d", a.port)
 	a.nodes.Start()
 	a.sub.Start()
+	a.startRotationScheduler()
 	return srv.Serve(ln)
 }

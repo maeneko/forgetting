@@ -24,7 +24,7 @@ func TestConnLog(t *testing.T) {
 	up := true
 	newLog := func() *ConnLog {
 		l := newConnLog(s)
-		l.peersFn = func() (map[string]peerStat, bool) {
+		l.peersFn = func(slot string) (map[string]peerStat, bool) {
 			cp := map[string]peerStat{}
 			for k, v := range stats {
 				cp[k] = v
@@ -38,7 +38,7 @@ func TestConnLog(t *testing.T) {
 		stats[pub] = peerStat{Online: online, LastHandshake: hs, Rx: rx, Tx: tx}
 	}
 	events := func() string {
-		v, err := l.list(0, 0, "")
+		v, err := l.list("awg1", 0, 0, "")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -101,7 +101,7 @@ func TestConnLog(t *testing.T) {
 		t.Fatalf("сброс счётчиков: %s", got)
 	}
 
-	v, _ := l.list(0, 0, "")
+	v, _ := l.list("awg1", 0, 0, "")
 	seen := map[string]any{}
 	for _, p := range v.Get2("peers").([]any) {
 		o := p.(jsjson.Object)
@@ -110,7 +110,7 @@ func TestConnLog(t *testing.T) {
 	if seen["PK_IVAN"] != float64(3110) && seen["PK_IVAN"] != int64(3110) {
 		t.Errorf("last_seen ivan: %v", seen["PK_IVAN"])
 	}
-	if f, _ := l.list(0, 0, "ivan"); len(f.Get2("events").([]any)) != 4 {
+	if f, _ := l.list("awg1", 0, 0, "ivan"); len(f.Get2("events").([]any)) != 4 {
 		t.Errorf("поиск по имени: %d событий", len(f.Get2("events").([]any)))
 	}
 }

@@ -165,5 +165,5 @@ LICENSE file in the root directory of this source tree.
 
 /* Диалоги вкладки (создание ключа, потеря мастер-ключей) — шире узкой карточки,
    но уже общей модалки добавления сервера */
-.apikey-modal { max-width: 480px; }
+.node-modal.apikey-modal, .ui-dialog.apikey-modal { max-width: 480px; }
 

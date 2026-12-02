@@ -1,6 +1,7 @@
 {
   "id": "relays",
   "label": "Релеи",
+  "short": "Релеи",
   "icon": "relay",
   "group": "main",
   "order": 1.4

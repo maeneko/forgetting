@@ -41,7 +41,9 @@ func (s *Sub) ownerNames(owner string, cache map[string][3]any) (key, device any
 
 func (a *App) connlog(c *Ctx) bool {
 	q := url.Values{}
-	for _, k := range []string{"limit", "before", "q"} {
+	// slot — канал сервера (с 0.6 их несколько): журнал ведёт awg-ctrl, панель только
+	// пробрасывает фильтр. Без параметра awg-ctrl отдаёт все каналы, как раньше.
+	for _, k := range []string{"limit", "before", "q", "slot"} {
 		if v := c.R.URL.Query().Get(k); v != "" {
 			q.Set(k, v)
 		}

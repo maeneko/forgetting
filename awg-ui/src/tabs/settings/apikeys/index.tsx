@@ -5,6 +5,7 @@ import { Fragment, useState, useEffect, useCallback, useId } from 'react';
 import { apiFetch, copyText, getServerId, type NodeInfo, type PageProps } from '../../../lib/shared';
 import { IcoPlus, IcoTrash, IcoCopy, IcoSettings } from '../../../components/icons';
 import ServerPicker, { serverName } from '../../../components/ServerPicker';
+import { Dialog } from '../../../components/ui';
 import './apikeys.css';
 
 // Вкладка «API-ключи»: ключи внешнего API (/api/v1). Открытый ключ показывается
@@ -379,9 +380,8 @@ export default function ApiKeysPage({ token, showMsg }: PageProps) {
 
             {/* Создание ключа: имя и доступ. Серверы по умолчанию — все, выбор не трогаем. */}
             {newOpen && (
-                <div className="node-scrim" onClick={() => setNewOpen(false)}>
-                    <div className="node-modal apikey-modal" role="dialog" aria-modal="true" aria-labelledby="apikey-new-title" onClick={e => e.stopPropagation()}>
-                        <h3 className="node-modal-title" id="apikey-new-title">Новый API-ключ</h3>
+                <Dialog onClose={() => setNewOpen(false)} labelledBy="apikey-new-title" className="apikey-modal">
+                        <h3 className="ui-dialog-title" id="apikey-new-title">Новый API-ключ</h3>
                         <label className="apikey-field">
                             <span className="apikey-field-name">Метка</span>
                             <input className="field" autoFocus placeholder="напр. ci-bot" value={name}
@@ -394,53 +394,54 @@ export default function ApiKeysPage({ token, showMsg }: PageProps) {
                         <p className="apikey-tools-hint">{ACCESS_HINT}</p>
                         {restrict && !picked.length && <p className="apikey-err">{EMPTY_SERVERS}</p>}
                         {newErr && <p className="apikey-err">{newErr}</p>}
-                        <div className="node-modal-actions">
+                        <div className="ui-dialog-actions">
                             <button className="btn btn--text" onClick={() => setNewOpen(false)}>Отмена</button>
                             <button className="btn btn--primary" disabled={busy || !name.trim() || (restrict && !picked.length)} onClick={createKey}>
                                 {busy ? 'Создаём…' : 'Создать'}
                             </button>
                         </div>
-                    </div>
-                </div>
+                </Dialog>
             )}
 
             {/* Ограничение скрывает мастер-ключи: спрашиваем до сохранения */}
             {lost && (
-                <div className="node-scrim" onClick={cancelRestrict}>
-                    <div className="node-modal apikey-modal" role="dialog" aria-modal="true" aria-labelledby="apikey-lost-title" onClick={e => e.stopPropagation()}>
-                        <h3 className="node-modal-title" id="apikey-lost-title">Ключ потеряет мастер-ключи</h3>
-                        <p className="node-modal-hint">
+                <Dialog onClose={cancelRestrict} labelledBy="apikey-lost-title" className="apikey-modal">
+                        <h3 className="ui-dialog-title" id="apikey-lost-title">Ключ потеряет мастер-ключи</h3>
+                        <p className="ui-dialog-hint">
                             Этот ключ потеряет видимость мастер-ключей: {lost.labels.join(', ')}. Продолжить?
                         </p>
                         <p className="apikey-tools-hint">
                             Мастер-ключ виден, только если весь его набор серверов входит в доступ ключа.
                         </p>
-                        <div className="node-modal-actions">
+                        <div className="ui-dialog-actions">
                             <button className="btn btn--text" onClick={cancelRestrict}>Отмена</button>
                             <button className="btn btn--primary" onClick={confirmLost}>Продолжить</button>
                         </div>
-                    </div>
-                </div>
+                </Dialog>
             )}
 
             {/* Открытый ключ — один раз, как и раньше */}
             {created && (
-                <div className="qr-backdrop" onClick={() => setCreated(null)}>
-                    <div className="qr-card" onClick={e => e.stopPropagation()}>
-                        <p className="qr-name">Ключ «{created.label}» создан</p>
-                        <p className="qr-hint">
-                            Скопируй ключ сейчас — он показывается один раз и больше не будет доступен.
-                        </p>
-                        <code className="apikey-value">{created.key}</code>
-                        <div className="qr-actions">
-                            <button className="btn btn--text" onClick={() => setCreated(null)}>Закрыть</button>
-                            <button className="btn btn--primary" onClick={async () => {
-                                await copyText(created.key);
-                                showMsg('Ключ скопирован');
-                            }}><IcoCopy /> Скопировать</button>
-                        </div>
+                <Dialog
+                    onClose={() => setCreated(null)}
+                    bare
+                    className="qr-card"
+                    scrimClassName="qr-backdrop"
+                    label={`Ключ ${created.label} создан`}
+                >
+                    <p className="qr-name">Ключ «{created.label}» создан</p>
+                    <p className="qr-hint">
+                        Скопируй ключ сейчас — он показывается один раз и больше не будет доступен.
+                    </p>
+                    <code className="apikey-value">{created.key}</code>
+                    <div className="qr-actions">
+                        <button className="btn btn--text" onClick={() => setCreated(null)}>Закрыть</button>
+                        <button className="btn btn--primary" onClick={async () => {
+                            await copyText(created.key);
+                            showMsg('Ключ скопирован');
+                        }}><IcoCopy /> Скопировать</button>
                     </div>
-                </div>
+                </Dialog>
             )}
         </>
     );

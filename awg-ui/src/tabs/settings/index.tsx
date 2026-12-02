@@ -5,9 +5,9 @@ import { useState, useEffect, useLayoutEffect, useCallback, useRef } from 'react
 import { apiFetch, copyText, timeAgo, BRAND_FALLBACK, SETTINGS_SECTION_KEY, type Brand, type NodeInfo, type PageProps } from '../../lib/shared';
 import { useTheme, setThemeMode, type ThemeMode } from '../../lib/theme';
 import { IcoCheck, IcoCopy, IcoKey, IcoRefresh, IcoTrash, IcoPlus } from '../../components/icons';
+import { Dialog, Segmented } from '../../components/ui';
 import ApiKeysPage from './apikeys';
 import AuditPage from './audit';
-import MigratePage from './migrate';
 import PrometheusInstall from './prometheus';
 import ServerSettings from './server';
 import TabsSection from './tabs';
@@ -21,8 +21,9 @@ import './settings.css';
 //     есть всегда, дополнительный функционал (Релеи, Монитор, Прокси) отключается (./tabs).
 //   Сервер — деление канала и блокировка торрентов сервера из шапки (./server; туда ведёт и шестерёнка
 //     в меню серверов). Telegram-прокси раньше был здесь, теперь — вкладка «Прокси» (группа «Доп»).
-//   API-ключи, Аудит, Перенос — бывшие отдельные вкладки меню; живут в подпапках и
+//   API-ключи, Аудит — бывшие отдельные вкладки меню; живут в подпапках и
 //     рендерятся здесь целиком (реестр tabs/index.ts их не видит — он ищет на уровень выше).
+//     Перенос панели на другой сервер — теперь своя вкладка «Другие» → «Перенос» (tabs/migrate).
 //   Prometheus — установка встроенного Prometheus (./prometheus) и токен «только метрики» для GET /metrics (/ui/metrics-token): выпуск,
 //     перевыпуск, отзыв. Значение показывается один раз, в БД — только хэш.
 //   О панели — имя, канал, версия и серверы.
@@ -41,12 +42,11 @@ const SECTIONS = [
     { id: 'apikeys', label: 'API-ключи' },
     { id: 'prom',    label: 'Prometheus' },
     { id: 'audit',   label: 'Аудит' },
-    { id: 'migrate', label: 'Перенос' },
     { id: 'about',   label: 'О панели' },
 ] as const;
 type SectionId = (typeof SECTIONS)[number]['id'];
 
-// Открытый раздел помнится в браузере — чтобы «Аудит» или «Перенос» не искать заново
+// Открытый раздел помнится в браузере — чтобы «Аудит» или «О панели» не искать заново
 // (туда же пишет openTab из lib/shared, когда другая вкладка ведёт в нужный раздел)
 const indexOf = (id: SectionId) => SECTIONS.findIndex(t => t.id === id);
 function savedSection(): SectionId {
@@ -205,14 +205,16 @@ export default function SettingsPage({ token, showMsg }: PageProps) {
                         <span className="st-row-name">Тема</span>
                         <span className="st-hint">Запоминается в этом браузере</span>
                     </span>
-                    <div className="segmented" role="radiogroup" aria-label="Тема">
-                        {THEMES.map(t => (
-                            <button key={t.id} type="button" role="radio" aria-checked={mode === t.id}
-                                className="segmented-item" onClick={() => setThemeMode(t.id)}>
-                                {mode === t.id && <IcoCheck />}{t.label}
-                            </button>
-                        ))}
-                    </div>
+                    <Segmented
+                        value={mode}
+                        ariaLabel="Тема"
+                        onChange={setThemeMode}
+                        options={THEMES.map(t => ({
+                            value: t.id,
+                            label: t.label,
+                            icon: mode === t.id ? <IcoCheck /> : undefined,
+                        }))}
+                    />
                 </div>
             </section>
             )}
@@ -272,7 +274,6 @@ export default function SettingsPage({ token, showMsg }: PageProps) {
             {section === 'server'  && <ServerSettings token={token} showMsg={showMsg} />}
             {section === 'apikeys' && <ApiKeysPage token={token} showMsg={showMsg} />}
             {section === 'audit'   && <AuditPage   token={token} showMsg={showMsg} />}
-            {section === 'migrate' && <MigratePage token={token} showMsg={showMsg} />}
 
             {section === 'about' && (
             <section className="st-section">
@@ -295,26 +296,30 @@ export default function SettingsPage({ token, showMsg }: PageProps) {
             </div>
 
             {created && (
-                <div className="qr-backdrop" onClick={() => setCreated(null)}>
-                    <div className="qr-card" role="dialog" aria-modal="true" aria-labelledby="st-new-title" onClick={e => e.stopPropagation()}>
-                        <p className="qr-name" id="st-new-title">Токен метрик выпущен</p>
-                        <p className="qr-hint">
-                            Скопируй его сейчас — он показывается один раз. Готовый фрагмент для prometheus.yml:
-                        </p>
-                        <pre className="st-secret st-yml">{scrapeConfig(created)}</pre>
-                        <div className="qr-actions">
-                            <button className="btn btn--text" onClick={() => setCreated(null)}>Закрыть</button>
-                            <button className="btn btn--tonal" onClick={async () => {
-                                await copyText(created);
-                                showMsg('Токен скопирован');
-                            }}><IcoCopy /> Токен</button>
-                            <button className="btn btn--primary" onClick={async () => {
-                                await copyText(scrapeConfig(created));
-                                showMsg('Фрагмент prometheus.yml скопирован');
-                            }}><IcoCopy /> Фрагмент</button>
-                        </div>
+                <Dialog
+                    onClose={() => setCreated(null)}
+                    bare
+                    className="qr-card"
+                    scrimClassName="qr-backdrop"
+                    labelledBy="st-new-title"
+                >
+                    <p className="qr-name" id="st-new-title">Токен метрик выпущен</p>
+                    <p className="qr-hint">
+                        Скопируй его сейчас — он показывается один раз. Готовый фрагмент для prometheus.yml:
+                    </p>
+                    <pre className="st-secret st-yml">{scrapeConfig(created)}</pre>
+                    <div className="qr-actions">
+                        <button className="btn btn--text" onClick={() => setCreated(null)}>Закрыть</button>
+                        <button className="btn btn--tonal" onClick={async () => {
+                            await copyText(created);
+                            showMsg('Токен скопирован');
+                        }}><IcoCopy /> Токен</button>
+                        <button className="btn btn--primary" onClick={async () => {
+                            await copyText(scrapeConfig(created));
+                            showMsg('Фрагмент prometheus.yml скопирован');
+                        }}><IcoCopy /> Фрагмент</button>
                     </div>
-                </div>
+                </Dialog>
             )}
 
             {senSpec && <SenSpec onClose={() => setSenSpec(false)} />}

@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Ivan Vasilev
 // This source code is licensed under the MIT license found in the
 // LICENSE file in the root directory of this source tree.
-import { useState, useEffect, useRef, useCallback } from 'react';
+import { useState, useEffect, useRef, useCallback, useLayoutEffect } from 'react';
 import {
     apiFetch, vpnKeyToConf, downloadFile, copyText, bytes, timeAgo, genLabel,
     limitBytes, limitDate, limitDay, timeLeft, inputDate, parseInputDate, blockText,
@@ -9,12 +9,15 @@ import {
     type LimitUnit, type BlockReason, type User, type PageProps, type AwgGen, type ApiFailure,
 } from '../../lib/shared';
 import { qrDataUrl } from '../../lib/qr';
-import { IcoPlus, IcoRefresh, IcoQR, IcoTrash, IcoGlobe, IcoSettings, IcoPower } from '../../components/icons';
+import { IcoPlus, IcoRefresh, IcoQR, IcoTrash, IcoGlobe, IcoSettings, IcoPower, IcoUsers, IcoKey } from '../../components/icons';
 import PriorityChip from '../../components/PriorityChip';
 import TorrentChip from '../../components/TorrentChip';
+import { Dialog, Segmented, Toolbar, type SegmentedOption } from '../../components/ui';
+import MasterKeysPage from '../masterkeys';
 import DateField from './DateField';
 import './users.css';
 import './load-state.css';
+import './accounts.css';
 
 interface LimErrors { date?: string; amount?: string; general?: string }
 // orig — значения, которые были в строке на момент открытия диалога. «Сохранить» без
@@ -152,9 +155,9 @@ function WhenChip({ u }: { u: User }) {
     return <span className="lim-when" title={tip}>до {limitDay(u.expiresAt)}</span>;
 }
 
-// Вкладка «Пользователи»: форма создания + таблица (десктоп) / карточки (мобильный)
-// + модалка QR. Сервер-бар сверху рендерит App. Свой стейт и поллинг — здесь.
-export default function UsersPage({ token, showMsg }: PageProps) {
+// Раздел «VPN-ключи» (вкладка «Пользователи»): форма создания + таблица (десктоп) /
+// карточки (мобильный) + модалка QR. Сервер-бар сверху рендерит App. Свой стейт и поллинг — здесь.
+function VpnKeysPage({ token, showMsg }: PageProps) {
     const [users, setUsers]     = useState<User[]>([]);
     // Почему списка нет: 'no-core' — здесь нет VPN, 'offline' — сервер не на связи,
     // 'error' — настоящая ошибка. null — всё в порядке. Без этого «пусто» от «нет VPN»
@@ -164,6 +167,7 @@ export default function UsersPage({ token, showMsg }: PageProps) {
     const [loadedAt, setLoadedAt]     = useState(0);
     const [statsDown, setStatsDown]   = useState(false);
     const [newName, setNewName] = useState('');
+    const [creating, setCreating] = useState(false);
     const [qrModal, setQrModal] = useState<{ name: string; dataUrl: string; vpnKey: string } | null>(null);
     // Диалог «Лимиты…»: поля хранятся строками (пусто — без ограничения), состояние
     // блокировки и счётчик читаются из самого пользователя — после reload они свежие.
@@ -177,6 +181,7 @@ export default function UsersPage({ token, showMsg }: PageProps) {
     const [serverGen, setServerGen] = useState<AwgGen>('2');
     const [upgrading, setUpgrading]  = useState(false);
     const statsRef              = useRef<ReturnType<typeof setInterval> | null>(null);
+    const nameRef               = useRef<HTMLInputElement | null>(null);
     const stale                 = users.filter(u => u.key_gen !== serverGen);
     const noCore                = fail === 'no-core';
     // Список показываем, только когда он действительно загружен: при «сервер не на связи»
@@ -269,13 +274,22 @@ export default function UsersPage({ token, showMsg }: PageProps) {
     }, [token, loadUsers, showMsg]);
 
     const createUser = useCallback(async () => {
-        if (!newName) return;
-        const u = await apiFetch('POST', '/api/users', token, { name: newName });
-        if (u.error) { showMsg(u.error); return; }
-        setNewName('');
-        showMsg('Создан: ' + newName);
-        await loadUsers(token);
-    }, [newName, token, loadUsers, showMsg]);
+        // Пустое имя — не ошибка сервера и не пустая строка в списке: ведём к полю, где его вводят
+        if (!newName) { nameRef.current?.focus(); return; }
+        if (creating) return;                       // повторный клик, пока запрос в пути, ничего не создаёт
+        setCreating(true);
+        try {
+            const u = await apiFetch('POST', '/api/users', token, { name: newName });
+            if (u.error) { showMsg(u.error); return; }
+            setNewName('');
+            showMsg('Создан: ' + newName);
+            await loadUsers(token);
+        } catch (e: any) {
+            showMsg(e?.response?.data?.error ?? 'Не удалось создать пользователя');
+        } finally {
+            setCreating(false);
+        }
+    }, [newName, creating, token, loadUsers, showMsg]);
 
     const deleteUser = useCallback(async (name: string) => {
         if (!confirm('Удалить ' + name + '?')) return;
@@ -358,15 +372,6 @@ export default function UsersPage({ token, showMsg }: PageProps) {
         : null;
     const limBusyNow = !!limUser?.blocked || !!limUser?.expired;
 
-    // Esc закрывает диалог — как у остальных модалок вкладки. Открытый календарь
-    // перехватывает Esc сам, поэтому в этом случае диалог не трогаем.
-    useEffect(() => {
-        if (!lim) return;
-        const key = (e: KeyboardEvent) => { if (e.key === 'Escape' && !dateOpen) closeLimits(); };
-        document.addEventListener('keydown', key);
-        return () => document.removeEventListener('keydown', key);
-    }, [lim, dateOpen, closeLimits]);
-
     // Загрузить пользователей и запустить поллинг статистики, пока вкладка открыта.
     useEffect(() => {
         if (!token) return;
@@ -377,8 +382,9 @@ export default function UsersPage({ token, showMsg }: PageProps) {
 
     return (
         <>
-            <div className="toolbar">
+            <Toolbar ariaLabel="Пользователи">
                 <input
+                    ref={nameRef}
                     className="field"
                     placeholder="Имя пользователя"
                     value={newName}
@@ -387,9 +393,6 @@ export default function UsersPage({ token, showMsg }: PageProps) {
                     onKeyDown={e => e.key === 'Enter' && createUser()}
                 />
                 <div className="toolbar-btns">
-                    <button className="btn btn--primary" onClick={createUser} disabled={noCore}>
-                        <IcoPlus /> Создать
-                    </button>
                     <button className="btn btn--tonal" onClick={() => loadUsers(token)}>
                         <IcoRefresh /> Обновить
                     </button>
@@ -404,7 +407,7 @@ export default function UsersPage({ token, showMsg }: PageProps) {
                         </button>
                     )}
                 </div>
-            </div>
+            </Toolbar>
 
             {/* Состояние вместо списка: «здесь нет VPN», «сервер не на связи», сбой загрузки.
                 «Нет пользователей» говорим, только когда сервер правда ответил пустым списком. */}
@@ -578,30 +581,34 @@ export default function UsersPage({ token, showMsg }: PageProps) {
             </>)}
 
             {qrModal && (
-                <div className="qr-backdrop" onClick={() => setQrModal(null)}>
-                    <div className="qr-card" onClick={e => e.stopPropagation()}>
-                        <p className="qr-name">{qrModal.name}</p>
-                        <img
-                            className="qr-img"
-                            src={qrModal.dataUrl}
-                            alt="QR"
-                            title="Нажми чтобы скопировать vpn:// ключ"
-                            onClick={async () => { await copyText(qrModal.vpnKey); showMsg('Ключ скопирован'); }}
-                        />
-                        <p className="qr-hint">Отсканируй в AmneziaVPN · нажми на QR чтобы скопировать</p>
-                        <div className="qr-actions">
-                            <button className="btn btn--text" onClick={() => setQrModal(null)}>Закрыть</button>
-                            <button className="btn btn--tonal" onClick={async () => {
-                                try {
-                                    const conf = await vpnKeyToConf(qrModal.vpnKey);
-                                    const safe = qrModal.name.replace(/[\/\\:*?"<>|]+/g, '_').trim() || 'awg';
-                                    downloadFile(safe + '.conf', conf);
-                                    showMsg('Конфиг скачан');
-                                } catch { showMsg('Не удалось декодировать ключ'); }
-                            }}>Скачать .conf</button>
-                        </div>
+                <Dialog
+                    onClose={() => setQrModal(null)}
+                    bare
+                    className="qr-card"
+                    scrimClassName="qr-backdrop"
+                    label={`QR-код ${qrModal.name}`}
+                >
+                    <p className="qr-name">{qrModal.name}</p>
+                    <img
+                        className="qr-img"
+                        src={qrModal.dataUrl}
+                        alt="QR"
+                        title="Нажми чтобы скопировать vpn:// ключ"
+                        onClick={async () => { await copyText(qrModal.vpnKey); showMsg('Ключ скопирован'); }}
+                    />
+                    <p className="qr-hint">Отсканируй в AmneziaVPN · нажми на QR чтобы скопировать</p>
+                    <div className="qr-actions">
+                        <button className="btn btn--text" onClick={() => setQrModal(null)}>Закрыть</button>
+                        <button className="btn btn--tonal" onClick={async () => {
+                            try {
+                                const conf = await vpnKeyToConf(qrModal.vpnKey);
+                                const safe = qrModal.name.replace(/[\/\\:*?"<>|]+/g, '_').trim() || 'awg';
+                                downloadFile(safe + '.conf', conf);
+                                showMsg('Конфиг скачан');
+                            } catch { showMsg('Не удалось декодировать ключ'); }
+                        }}>Скачать .conf</button>
                     </div>
-                </div>
+                </Dialog>
             )}
 
             {lim && (() => {
@@ -609,11 +616,14 @@ export default function UsersPage({ token, showMsg }: PageProps) {
                 const used = limUser?.usedBytes ?? 0;
                 const limit = limUser?.trafficLimitBytes ?? null;
                 return (
-                    <div className="node-scrim" onClick={closeLimits}>
-                        <div className="node-modal lim-dialog" role="dialog" aria-modal="true"
-                            aria-labelledby="lim-title" onClick={e => e.stopPropagation()}>
-                            <h3 className="node-modal-title" id="lim-title">Лимиты · {lim.name}</h3>
-                            <p className="node-modal-hint">Пустое поле — без ограничения. Блокировка и сброс счётчика применяются сразу.</p>
+                    <Dialog
+                        onClose={closeLimits}
+                        closeOnEscape={!dateOpen}
+                        labelledBy="lim-title"
+                        className="lim-dialog"
+                    >
+                            <h3 className="ui-dialog-title" id="lim-title">Лимиты · {lim.name}</h3>
+                            <p className="ui-dialog-hint">Пустое поле — без ограничения. Блокировка и сброс счётчика применяются сразу.</p>
 
                             <div className="lim-field">
                                 <label className="lim-label" htmlFor="lim-date">Действует до</label>
@@ -684,14 +694,139 @@ export default function UsersPage({ token, showMsg }: PageProps) {
                                 <p className="lim-err lim-err--general" role="alert">{limErr.general}</p>
                             )}
 
-                            <div className="node-modal-actions">
+                            <div className="ui-dialog-actions">
                                 <button className="btn btn--text" onClick={closeLimits}>Отмена</button>
                                 <button className="btn btn--primary" onClick={saveLimits} disabled={limBusy}>Сохранить</button>
                             </div>
-                        </div>
-                    </div>
+                    </Dialog>
                 );
             })()}
+
+            {/* Отступ под FAB: последняя строка списка и её кнопки не прячутся за кнопкой.
+                Пустой блок, потому что список — это фрагмент из таблицы/карточек. */}
+            <div className="users-fab-pad" aria-hidden="true" />
+
+            {/* Создание — плавающей кнопкой: поле имени живёт в тулбаре и создаёт по Enter,
+                а FAB всегда под рукой, в том числе когда список длинный и тулбар уехал вверх.
+                disabled при «здесь нет VPN» — как было у прежней кнопки в тулбаре. */}
+            <button
+                type="button"
+                className="users-fab"
+                onClick={createUser}
+                disabled={noCore || creating}
+                aria-label="Создать пользователя"
+                aria-busy={creating || undefined}
+                title={noCore ? 'Здесь нет VPN — пользователей не создать' : 'Создать пользователя'}
+            >
+                {creating
+                    ? <span className="users-fab-spin" aria-hidden="true" />
+                    : <IcoPlus />}
+                <span className="users-fab-text">Создать</span>
+            </button>
         </>
+    );
+}
+
+// Вкладка «Пользователи» — одна кнопка меню на два раздела: VPN-ключи (бывшая вкладка
+// users) и мастер-ключи (бывшая отдельная вкладка masterkeys). Оба раздела — прежние
+// страницы целиком со своими тулбарами; здесь только переключатель над ними.
+// Маршрут masterkeys по-прежнему открывает мастер-ключи напрямую, без сегментов.
+type AccountsView = 'vpn' | 'master';
+
+const ACCOUNTS_VIEWS: SegmentedOption<AccountsView>[] = [
+    { value: 'vpn', label: 'VPN-ключи', icon: <IcoUsers /> },
+    { value: 'master', label: 'Мастер-ключи', icon: <IcoKey /> },
+];
+
+export default function UsersPage({ token, showMsg }: PageProps) {
+    // view — что выбрано (по нему едет пилюля), shown — что уже стоит в DOM.
+    // Разделы размонтируются и монтируются заново: у каждого свой поллинг и свой стейт,
+    // а «уход» старого успевает доиграть до подмены.
+    const [view, setView]   = useState<AccountsView>('vpn');
+    const [shown, setShown] = useState<AccountsView>('vpn');
+    const [leaving, setLeaving] = useState(false);
+    const swapTimer = useRef<number | null>(null);
+    // Геометрия подложки: одна общая пилюля, которая едет под выбранным сегментом.
+    // Считаем по фактическим прямоугольникам — сегменты разной ширины, поэтому
+    // анимируются и сдвиг, и ширина.
+    const segRef = useRef<HTMLDivElement | null>(null);
+    const [pill, setPill] = useState<{ x: number; w: number } | null>(null);
+
+    const measure = useCallback(() => {
+        const box = segRef.current;
+        const active = box?.querySelector<HTMLElement>('.ui-segment[aria-checked="true"]');
+        if (!box || !active) return;
+        const b = box.getBoundingClientRect();
+        const r = active.getBoundingClientRect();
+        const border = parseFloat(getComputedStyle(box).borderLeftWidth) || 0;
+        setPill({ x: r.left - b.left - border, w: r.width });
+    }, []);
+
+    // useLayoutEffect — чтобы пилюля встала на место до первой отрисовки и не «въезжала» при открытии
+    useLayoutEffect(() => { measure(); }, [view, measure]);
+
+    // Шрифты и поворот экрана меняют ширину подписей — подложка едет следом
+    useEffect(() => {
+        const box = segRef.current;
+        if (!box || typeof ResizeObserver === 'undefined') return;
+        const ro = new ResizeObserver(measure);
+        ro.observe(box);
+        box.querySelectorAll('.ui-segment').forEach(el => ro.observe(el));
+        return () => ro.disconnect();
+    }, [measure]);
+
+    useEffect(() => () => { if (swapTimer.current) window.clearTimeout(swapTimer.current); }, []);
+
+    const select = (next: AccountsView) => {
+        if (next === view) return;
+        setView(next);
+        if (swapTimer.current) { window.clearTimeout(swapTimer.current); swapTimer.current = null; }
+        // Вернулись к тому, что на экране, — не мигаем пустотой, просто отменяем уход
+        if (next === shown) { setLeaving(false); return; }
+        // Без анимации (reduce motion) подменяем сразу: ждать 120 мс пустого места незачем
+        if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
+            setLeaving(false);
+            setShown(next);
+            return;
+        }
+        setLeaving(true);
+        swapTimer.current = window.setTimeout(() => {
+            swapTimer.current = null;
+            setShown(next);
+            setLeaving(false);
+        }, 120);
+    };
+
+    return (
+        <div className="accounts">
+            <div className="accounts-head">
+                <div className="accounts-seg" ref={segRef}>
+                    <span
+                        className="accounts-pill"
+                        aria-hidden="true"
+                        style={pill
+                            ? { transform: `translateX(${pill.x}px)`, width: pill.w }
+                            : { opacity: 0, width: 0 }}
+                    />
+                    <Segmented<AccountsView>
+                        className="accounts-seg-ctl"
+                        value={view}
+                        options={ACCOUNTS_VIEWS}
+                        onChange={select}
+                        ariaLabel="Раздел: VPN-ключи или мастер-ключи"
+                    />
+                </div>
+            </div>
+            <div className="accounts-body" aria-busy={leaving || undefined}>
+                <div
+                    className={`accounts-panel${leaving ? ' accounts-panel--out' : ''}`}
+                    key={shown}
+                >
+                    {shown === 'vpn'
+                        ? <VpnKeysPage token={token} showMsg={showMsg} />
+                        : <MasterKeysPage token={token} showMsg={showMsg} />}
+                </div>
+            </div>
+        </div>
     );
 }

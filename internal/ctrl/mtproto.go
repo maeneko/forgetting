@@ -365,6 +365,13 @@ func (s *Server) mtprotoFirewallCheck(port int) MTProtoFirewall {
 			fw.Error = "ufw status: " + mtprotoCmdErr(r)
 			return fw
 		}
+		// Выключенный ufw не фильтрует входящие и не показывает правила в `ufw status`.
+		// Считать порт закрытым здесь — ложная тревога: прокси работает, а панель
+		// требует «открыть порт», которого никто не закрывал.
+		if strings.HasPrefix(strings.TrimSpace(r.Stdout), "Status: inactive") {
+			fw.PortOpen = true
+			return fw
+		}
 		rule, bare := fmt.Sprintf("%d/tcp", port), strconv.Itoa(port)
 		for _, line := range strings.Split(r.Stdout, "\n") {
 			f := strings.Fields(line)

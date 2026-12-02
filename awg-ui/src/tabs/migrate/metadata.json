@@ -1,0 +1,12 @@
+{
+  "id": "migrate",
+  "label": "Перенос",
+  "short": "Перенос",
+  "icon": "move",
+  "group": "extra",
+  "order": 1.5,
+  "chrome": {
+    "serverBar": false,
+    "restart": false
+  }
+}

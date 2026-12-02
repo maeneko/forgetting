@@ -3,6 +3,7 @@
 // LICENSE file in the root directory of this source tree.
 import { useState, useEffect, useMemo } from 'react';
 import { apiFetch, genLabel, type NodeInfo } from '../../lib/shared';
+import { Dialog } from '../../components/ui';
 
 // «Серверы для всех»: один набор правок на все мастер-ключи (POST /ui/masterkeys/servers).
 // У каждого сервера — «у всех», «ни у кого» или «как есть» (если он стоит только у части ключей).
@@ -48,12 +49,6 @@ export default function BulkServersModal({ token, nodes, keys, defaults, onClose
         return () => { live = false; };
     }, [token, add, remove]);
 
-    useEffect(() => {
-        const h = (e: KeyboardEvent) => e.key === 'Escape' && onClose();
-        document.addEventListener('keydown', h);
-        return () => document.removeEventListener('keydown', h);
-    }, [onClose]);
-
     const apply = async () => {
         setBusy(true);
         try { const r = await apiFetch('POST', '/ui/masterkeys/servers', token, body); onDone(r.changed ?? 0); }
@@ -67,59 +62,57 @@ export default function BulkServersModal({ token, nodes, keys, defaults, onClose
     );
 
     return (
-        <div className="node-scrim" onClick={onClose}>
-            <div className="node-modal bs-modal" role="dialog" aria-modal="true" aria-label="Серверы для всех ключей" onClick={e => e.stopPropagation()}>
-                <h3 className="node-modal-title">Серверы для всех ключей</h3>
-                <p className="node-modal-hint">
-                    Применится ко всем мастер-ключам сразу ({total}). Пользователям ничего делать не нужно: приложение получит
-                    новый набор серверов при следующем обновлении подписки, ссылки и ключи остаются прежними.
-                </p>
-                <div className="bs-list">
-                    {nodes.map(n => {
-                        const c = count(n.id), partial = c > 0 && c < total;
-                        return (
-                            <div className="bs-row" key={n.id}>
-                                <span className={`chip chip--${n.online ? 'online' : 'offline'} server-pick-dot`} title={n.online ? 'В сети' : 'Нет связи'}>
-                                    <span className="chip-dot" />
+        <Dialog onClose={onClose} label="Серверы для всех ключей" className="bs-modal">
+            <h3 className="ui-dialog-title">Серверы для всех ключей</h3>
+            <p className="ui-dialog-hint">
+                Применится ко всем мастер-ключам сразу ({total}). Пользователям ничего делать не нужно: приложение получит
+                новый набор серверов при следующем обновлении подписки, ссылки и ключи остаются прежними.
+            </p>
+            <div className="bs-list">
+                {nodes.map(n => {
+                    const c = count(n.id), partial = c > 0 && c < total;
+                    return (
+                        <div className="bs-row" key={n.id}>
+                            <span className={`chip chip--${n.online ? 'online' : 'offline'} server-pick-dot`} title={n.online ? 'В сети' : 'Нет связи'}>
+                                <span className="chip-dot" />
+                            </span>
+                            <span className="bs-name">
+                                <span className="server-pick-name">{n.health?.server || n.name}</span>
+                                <span className="bs-sub">
+                                    {n.health?.ip && <code className="server-pick-ip">{n.health.ip}</code>}
+                                    {n.health?.gen && <span>{genLabel(n.health.gen)}</span>}
+                                    <span>сейчас у {c} из {total}</span>
                                 </span>
-                                <span className="bs-name">
-                                    <span className="server-pick-name">{n.health?.server || n.name}</span>
-                                    <span className="bs-sub">
-                                        {n.health?.ip && <code className="server-pick-ip">{n.health.ip}</code>}
-                                        {n.health?.gen && <span>{genLabel(n.health.gen)}</span>}
-                                        <span>сейчас у {c} из {total}</span>
-                                    </span>
-                                </span>
-                                <span className="bs-opts" role="group" aria-label={`Сервер ${n.name}`}>
-                                    {option(n.id, 'all', 'У всех')}
-                                    {partial && option(n.id, 'keep', 'Как есть')}
-                                    {option(n.id, 'none', 'Ни у кого')}
-                                </span>
-                            </div>
-                        );
-                    })}
-                </div>
-                <label className="bs-check">
-                    <input type="checkbox" checked={forNew} onChange={e => setForNew(e.target.checked)} />
-                    <span>Новым ключам — серверы «У всех»{all.length ? '' : ' (не выбрано ни одного — как раньше: все подключённые)'}</span>
-                </label>
-                {preview && (
-                    <p className="node-modal-hint">Изменится ключей: {preview.changed} из {preview.total}.</p>
-                )}
-                {preview?.hidden.map(h => (
-                    <p className="mk-notice" key={h.id}>
-                        Ключ API «{h.label}» перестанет видеть {h.keys} мастер-ключ(ей): у них появится сервер вне его области.
-                        Расширьте его область в «Настройках», на вкладке «API-ключи», если он ими управляет.
-                    </p>
-                ))}
-                {error && <p className="login-error">{error}</p>}
-                <div className="node-modal-actions">
-                    <button className="btn btn--text" onClick={onClose}>Отмена</button>
-                    <button className="btn btn--primary" disabled={busy || nothing || !!error} onClick={apply}>
-                        {busy ? 'Применяем…' : 'Применить'}
-                    </button>
-                </div>
+                            </span>
+                            <span className="bs-opts" role="group" aria-label={`Сервер ${n.name}`}>
+                                {option(n.id, 'all', 'У всех')}
+                                {partial && option(n.id, 'keep', 'Как есть')}
+                                {option(n.id, 'none', 'Ни у кого')}
+                            </span>
+                        </div>
+                    );
+                })}
             </div>
-        </div>
+            <label className="bs-check">
+                <input type="checkbox" checked={forNew} onChange={e => setForNew(e.target.checked)} />
+                <span>Новым ключам — серверы «У всех»{all.length ? '' : ' (не выбрано ни одного — как раньше: все подключённые)'}</span>
+            </label>
+            {preview && (
+                <p className="ui-dialog-hint">Изменится ключей: {preview.changed} из {preview.total}.</p>
+            )}
+            {preview?.hidden.map(h => (
+                <p className="mk-notice" key={h.id}>
+                    Ключ API «{h.label}» перестанет видеть {h.keys} мастер-ключ(ей): у них появится сервер вне его области.
+                    Расширьте его область в «Настройках», на вкладке «API-ключи», если он ими управляет.
+                </p>
+            ))}
+            {error && <p className="login-error">{error}</p>}
+            <div className="ui-dialog-actions">
+                <button className="btn btn--text" onClick={onClose}>Отмена</button>
+                <button className="btn btn--primary" disabled={busy || nothing || !!error} onClick={apply}>
+                    {busy ? 'Применяем…' : 'Применить'}
+                </button>
+            </div>
+        </Dialog>
     );
 }

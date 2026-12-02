@@ -413,6 +413,16 @@ func TestMTProtoFirewall(t *testing.T) {
 		}
 	})
 
+	t.Run("ufw inactive is open", func(t *testing.T) {
+		fakePath(t, "ufw")
+		fakeRunner(t, map[string]cmdResult{
+			"ufw status": {Stdout: "Status: inactive\n"},
+		})
+		if fw := s.mtprotoFirewallCheck(443); !fw.PortOpen || fw.Error != "" {
+			t.Fatalf("выключенный ufw не фильтрует, порт должен быть открыт: %+v", fw)
+		}
+	})
+
 	t.Run("ufw failure", func(t *testing.T) {
 		fakePath(t, "ufw")
 		fakeRunner(t, map[string]cmdResult{

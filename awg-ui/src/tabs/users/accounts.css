@@ -1,0 +1,133 @@
+/*
+Copyright (c) 2026 Ivan Vasilev
+This source code is licensed under the MIT license found in the
+LICENSE file in the root directory of this source tree.
+*/
+/* Вкладка «Пользователи» — две страницы под одной кнопкой меню: VPN-ключи и мастер-ключи.
+   Здесь только переключатель и обёртка; стили карточек и таблиц остаются в users.css
+   и masterkeys.css. Шаг 20px — тот же, что у .main: разделы не выглядят сдвинутыми. */
+
+.accounts {
+    display: flex;
+    flex-direction: column;
+    gap: 20px;
+    min-width: 0;
+}
+
+/* На десктопе капсула по содержимому и слева, а не растянута на всю ширину страницы */
+.accounts-head {
+    display: flex;
+    align-items: center;
+    min-width: 0;
+}
+
+/* ── Переключатель с едущей подложкой ──
+   Общий Segmented (components/ui) не трогаем: у него выбранный сегмент закрашивается
+   мгновенно. Здесь дорожка рисуется обёрткой, а белую пилюлю двигаем отдельным слоем:
+   она одна на оба сегмента, поэтому переход читается как скольжение, а не как вспышка.
+   Геометрию (сдвиг и ширину) кладёт JS в transform/width — сегменты разной ширины. */
+.accounts-seg {
+    position: relative;
+    display: inline-flex;
+    max-width: 100%;
+    padding: 3px;
+    border: 1px solid var(--outline-variant);
+    border-radius: var(--radius-pill);
+    background: var(--surface-sunken);
+}
+
+/* Внутренний Segmented (className="accounts-seg-ctl") — только раскладка:
+   фон, рамку и отступы взяла обёртка */
+.accounts-seg .accounts-seg-ctl {
+    position: relative;
+    z-index: 1;                 /* подписи и фокус — выше пилюли */
+    display: flex;
+    flex: 1 1 auto;
+    min-width: 0;
+    max-width: 100%;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    gap: 0;
+}
+/* Подложку рисует .accounts-pill, поэтому у выбранного сегмента остаются только цвет и нажим */
+.accounts-seg-ctl .ui-segment[aria-checked="true"] {
+    background: transparent;
+    box-shadow: none;
+}
+
+.accounts-pill {
+    position: absolute;
+    z-index: 0;
+    top: 3px;
+    bottom: 3px;
+    left: 0;
+    display: block;
+    border-radius: var(--radius-pill);
+    background: var(--surface-card);
+    box-shadow: var(--elevation-1);
+    pointer-events: none;
+    /* 200 ms — достаточно, чтобы глаз проследил за пилюлей, и мало, чтобы не ждать */
+    transition:
+        transform 200ms cubic-bezier(0.2, 0, 0, 1),
+        width 200ms cubic-bezier(0.2, 0, 0, 1),
+        opacity 120ms linear;
+}
+
+/* ── Смена раздела ──
+   Уходящий раздел коротко гаснет и уезжает вверх, новый въезжает снизу. Только прозрачность
+   и сдвиг: высота и ширина не анимируются, поэтому страница не дёргается и не появляется
+   горизонтальный скролл. В конце transform: none — position: fixed внутри (меню, диалоги)
+   снова считается от окна.
+   Переход на transition, а не на keyframes: если оператор вернётся на прежний раздел,
+   не дожидаясь конца ухода, подложка поедет назад с текущей прозрачности, а не мигнёт. */
+.accounts-body {
+    display: flex;
+    flex-direction: column;
+    gap: 20px;
+    min-width: 0;
+}
+
+.accounts-panel {
+    min-width: 0;
+    opacity: 1;
+    transform: none;
+    transition:
+        opacity 180ms cubic-bezier(0.2, 0, 0, 1),
+        transform 180ms cubic-bezier(0.2, 0, 0, 1);
+}
+/* Уход не в ноль, а в лёгкую дымку: между разделами не появляется пустое место,
+   подмена читается как кроссфейд. Длительность та же, что у входа, — ритм ровный. */
+.accounts-panel--out {
+    opacity: 0.15;
+    transform: translateY(-6px);
+    transition-duration: 110ms;
+}
+/* Появление при монтировании: стартовое состояние только для первого кадра.
+   Без reduce motion — там подмена мгновенная, стартовать с прозрачности незачем. */
+@media (prefers-reduced-motion: no-preference) {
+    @starting-style {
+        .accounts-panel { opacity: 0.15; transform: translateY(10px); }
+    }
+}
+
+/* Мобильный: капсула на всю ширину и два равных сегмента — обе подписи читаются,
+   горизонтального скролла нет. */
+@media (max-width: 599px) {
+    .accounts { gap: 16px; }
+    .accounts-body { gap: 16px; }
+    .accounts-head .accounts-seg { width: 100%; }
+    .accounts-seg-ctl .ui-segment {
+        flex: 1 1 0;
+        min-width: 0;
+        padding: 0 8px;
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .accounts-pill,
+    .accounts-panel,
+    .accounts-panel--out {
+        transition: none;
+    }
+}

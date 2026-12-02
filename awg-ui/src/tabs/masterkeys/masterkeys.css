@@ -459,7 +459,7 @@ LICENSE file in the root directory of this source tree.
 }
 
 /* «Серверы для всех» (BulkServersModal) */
-.bs-modal { max-width: 620px; }
+.node-modal.bs-modal, .ui-dialog.bs-modal { max-width: 620px; }
 .bs-list { display: flex; flex-direction: column; gap: 8px; }
 .bs-row {
     display: flex; align-items: center; gap: 10px;

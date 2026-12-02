@@ -41,7 +41,7 @@ func (s *Server) addUser(name string) (*userRow, error) {
 	if err != nil {
 		return nil, err
 	}
-	ip, err = s.nextIp(tx, cfg.Subnet)
+	ip, err = s.nextIp(tx, s.defaultSlotName(), cfg.Subnet)
 	if err == nil {
 		_, err = tx.Exec("INSERT INTO users (name, ip, pub_key, vpn_key, psk_key, key_gen) VALUES (?, ?, ?, ?, ?, ?)",
 			name, ip, keys.Public, "", keys.PSK, cfg.Gen)
@@ -194,27 +194,60 @@ type ipPsk struct {
 	PSK string `json:"psk_key"`
 }
 
-func (s *Server) assertPubKeyFree(q queryer, pub string) error {
+// assertPubKeyFree — ключ свободен в этом канале. Глобальной уникальности нет: тот же
+// pub_key на другом канале — другой пир. users — пиры awg1, поэтому на SEN они не мешают.
+// Серверные ключи всех каналов проверяются как раньше: пир не должен совпасть ни с одним
+// из них, иначе ломается рукопожатие.
+func (s *Server) assertPubKeyFree(q queryer, slot, pub string) error {
 	var n int
-	if err := q.QueryRow("SELECT COUNT(*) FROM peers WHERE pub_key = ?", pub).Scan(&n); err != nil {
+	if err := q.QueryRow("SELECT COUNT(*) FROM peers WHERE slot = ? AND pub_key = ?", s.ifaceFor(slot), pub).Scan(&n); err != nil {
 		return err
 	}
-	taken, err := s.userPubTaken(q, pub)
-	if err != nil {
-		return err
-	}
-	if n > 0 || taken {
+	if n > 0 {
 		return httpErr(409, "Публичный ключ уже используется")
 	}
-	if sp, err := s.getServerPublicKey(); err != nil {
-		return err
-	} else if pub == sp {
+	if s.ifaceFor(slot) == s.defaultSlotName() {
+		taken, err := s.userPubTaken(q, pub)
+		if err != nil {
+			return err
+		}
+		if taken {
+			return httpErr(409, "Публичный ключ уже используется")
+		}
+	}
+	if s.serverPubKeys()[pub] {
 		return httpErr(409, "Публичный ключ уже используется")
 	}
 	return nil
 }
 
-func (s *Server) addPeer(pub, owner string) (*ipPsk, error) {
+// serverPubKeys — публичные ключи всех каналов: пир не должен совпасть ни с одним
+// серверным ключом, иначе ломается рукопожатие выбранного канала. Читает только память
+// и файл: вызывается внутри SQLite-транзакции (соединение одно), где запрос в базу
+// заблокировал бы сам себя.
+func (s *Server) serverPubKeys() map[string]bool {
+	out := map[string]bool{}
+	if k, err := s.getServerPublicKey(); err == nil && k != "" {
+		out[k] = true
+	}
+	s.slotsMu.RLock()
+	for name, sl := range s.slots {
+		if name == s.defaultSlotName() {
+			continue
+		}
+		if sl.PubKey != "" {
+			out[sl.PubKey] = true
+		}
+	}
+	s.slotsMu.RUnlock()
+	return out
+}
+
+func (s *Server) addPeer(slot, pub, owner string) (*ipPsk, error) {
+	if _, ok := s.slotByName(slot); !ok {
+		return nil, httpErr(404, "Канал не найден")
+	}
+	slot = s.ifaceFor(slot)
 	if _, err := checkPubKey(pub); err != nil {
 		return nil, err
 	}
@@ -222,18 +255,19 @@ func (s *Server) addPeer(pub, owner string) (*ipPsk, error) {
 	if err != nil {
 		return nil, err
 	}
+	subnet := s.subnetFor(slot) // до Begin: slotByName может сходить в базу (одно соединение)
 	tx, err := s.db.Begin()
 	if err != nil {
 		return nil, err
 	}
 	var ip string
-	err = s.assertPubKeyFree(tx, pub)
+	err = s.assertPubKeyFree(tx, slot, pub)
 	if err == nil {
-		ip, err = s.nextIp(tx, s.cfg().Subnet)
+		ip, err = s.nextIp(tx, slot, subnet)
 	}
 	if err == nil {
-		_, err = tx.Exec("INSERT INTO peers (pub_key, ip, psk_key, owner, created_at) VALUES (?, ?, ?, ?, ?)",
-			pub, ip, psk, owner, time.Now().Unix())
+		_, err = tx.Exec("INSERT INTO peers (pub_key, ip, psk_key, owner, created_at, slot) VALUES (?, ?, ?, ?, ?, ?)",
+			pub, ip, psk, owner, time.Now().Unix(), slot)
 	}
 	if err != nil {
 		tx.Rollback()
@@ -242,23 +276,25 @@ func (s *Server) addPeer(pub, owner string) (*ipPsk, error) {
 	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
-	if r := s.setPeer(pub, psk, ip); !r.ok() {
-		s.db.Exec("DELETE FROM peers WHERE pub_key = ?", pub)
+	if r := s.setPeerFor(slot, pub, psk, ip); !r.ok() {
+		s.db.Exec("DELETE FROM peers WHERE slot = ? AND pub_key = ?", slot, pub)
 		return nil, fmt.Errorf("awg set failed: %s", r.Stderr)
 	}
-	if err := s.rebuildConf(); err != nil {
+	if err := s.rebuildConfFor(slot); err != nil {
 		return nil, err
 	}
-	s.log.Info("peer added", "owner", owner, "ip", ip)
+	s.log.Info("peer added", "slot", slot, "owner", owner, "ip", ip)
 	return &ipPsk{ip, psk}, nil
 }
 
-// replacePeer — смена ключа устройства: IP и PSK остаются, меняется только pub_key.
-func (s *Server) replacePeer(oldPub, newPub string) (*ipPsk, error) {
+// replacePeer — смена ключа устройства: IP, PSK и канал остаются, меняется только pub_key.
+// Ключ ищется и меняется в пределах канала: одноимённый пир другого канала не трогается.
+func (s *Server) replacePeer(slot, oldPub, newPub string) (*ipPsk, error) {
+	slot = s.ifaceFor(slot)
 	if _, err := checkPubKey(newPub); err != nil {
 		return nil, err
 	}
-	old, err := s.peerGet(oldPub)
+	old, err := s.peerGet(oldPub, slot)
 	if err != nil {
 		return nil, err
 	}
@@ -269,8 +305,8 @@ func (s *Server) replacePeer(oldPub, newPub string) (*ipPsk, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err = s.assertPubKeyFree(tx, newPub); err == nil {
-		_, err = tx.Exec("UPDATE peers SET pub_key = ? WHERE pub_key = ?", newPub, oldPub)
+	if err = s.assertPubKeyFree(tx, slot, newPub); err == nil {
+		_, err = tx.Exec("UPDATE peers SET pub_key = ? WHERE slot = ? AND pub_key = ?", newPub, slot, oldPub)
 	}
 	if err != nil {
 		tx.Rollback()
@@ -279,24 +315,24 @@ func (s *Server) replacePeer(oldPub, newPub string) (*ipPsk, error) {
 	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
-	if r := s.setPeer(newPub, old.PskKey, old.IP); !r.ok() {
-		s.db.Exec("UPDATE peers SET pub_key = ? WHERE pub_key = ?", oldPub, newPub)
+	if r := s.setPeerFor(old.Slot, newPub, old.PskKey, old.IP); !r.ok() {
+		s.db.Exec("UPDATE peers SET pub_key = ? WHERE slot = ? AND pub_key = ?", oldPub, slot, newPub)
 		return nil, fmt.Errorf("awg set failed: %s", r.Stderr)
 	}
 	// Старый ключ не снялся — пир остаётся «призраком» в ядре до аудита панели; смену ключа
 	// не откатываем: новый уже стоит, а клиент к этому моменту получил бы ошибку.
-	if !s.dropFromKernel(oldPub) {
-		s.log.Error("peer rekey: старый ключ остался в ядре", "owner", old.Owner)
+	if !s.dropFromKernelFor(old.Slot, oldPub) {
+		s.log.Error("peer rekey: старый ключ остался в ядре", "slot", old.Slot, "owner", old.Owner)
 	}
-	if err := s.rebuildConf(); err != nil {
+	if err := s.rebuildConfFor(old.Slot); err != nil {
 		return nil, err
 	}
-	s.log.Info("peer rekeyed", "owner", old.Owner, "ip", old.IP)
+	s.log.Info("peer rekeyed", "slot", old.Slot, "owner", old.Owner, "ip", old.IP)
 	return &ipPsk{old.IP, old.PskKey}, nil
 }
 
-func (s *Server) rotatePeerPSK(pub string) (*ipPsk, error) {
-	p, err := s.peerGet(pub)
+func (s *Server) rotatePeerPSK(slot, pub string) (*ipPsk, error) {
+	p, err := s.peerGet(pub, slot)
 	if err != nil {
 		return nil, err
 	}
@@ -307,37 +343,37 @@ func (s *Server) rotatePeerPSK(pub string) (*ipPsk, error) {
 	if err != nil {
 		return nil, err
 	}
-	if r := s.setPeer(pub, psk, p.IP); !r.ok() {
+	if r := s.setPeerFor(p.Slot, pub, psk, p.IP); !r.ok() {
 		return nil, fmt.Errorf("awg set failed: %s", r.Stderr)
 	}
-	if _, err := s.db.Exec("UPDATE peers SET psk_key = ? WHERE pub_key = ?", psk, pub); err != nil {
+	if _, err := s.db.Exec("UPDATE peers SET psk_key = ? WHERE slot = ? AND pub_key = ?", psk, p.Slot, pub); err != nil {
 		return nil, err
 	}
-	if err := s.rebuildConf(); err != nil {
+	if err := s.rebuildConfFor(p.Slot); err != nil {
 		return nil, err
 	}
-	s.log.Info("peer psk rotated", "owner", p.Owner)
+	s.log.Info("peer psk rotated", "slot", p.Slot, "owner", p.Owner)
 	return &ipPsk{p.IP, psk}, nil
 }
 
-func (s *Server) removePeer(pub string) error {
-	p, err := s.peerGet(pub)
+func (s *Server) removePeer(slot, pub string) error {
+	p, err := s.peerGet(pub, slot)
 	if err != nil {
 		return err
 	}
 	if p == nil {
 		return httpErr(404, "Пир не найден")
 	}
-	if !s.dropFromKernel(pub) {
+	if !s.dropFromKernelFor(p.Slot, pub) {
 		return errors.New("Не удалось снять пира с интерфейса")
 	}
-	if _, err := s.db.Exec("DELETE FROM peers WHERE pub_key = ?", pub); err != nil {
+	if _, err := s.db.Exec("DELETE FROM peers WHERE slot = ? AND pub_key = ?", p.Slot, pub); err != nil {
 		return err
 	}
-	if err := s.rebuildConf(); err != nil {
+	if err := s.rebuildConfFor(p.Slot); err != nil {
 		return err
 	}
-	s.log.Info("peer removed", "owner", p.Owner)
+	s.log.Info("peer removed", "slot", p.Slot, "owner", p.Owner)
 	return nil
 }
 
@@ -364,13 +400,17 @@ type syncResult struct {
 // списку, никогда по времени или неактивности: панель не на связи — ничего не происходит.
 // Пиры без области (owner «m1/d2», выданы до областей) панель забирает себе, только если их
 // ключ есть в её списке; остальные не трогаем — чьи они, уже не разобрать.
-func (s *Server) syncOwnedPeers(panel string, keep []string) (*syncResult, error) {
+//
+// Синхронизируется ровно один канал: пиры другого канала (даже с тем же panel) не
+// затрагиваются — панель может вести их отдельно.
+func (s *Server) syncOwnedPeers(slot, panel string, keep []string) (*syncResult, error) {
+	slotName := s.ifaceFor(slot)
 	want := map[string]bool{}
 	for _, k := range keep {
 		want[k] = true
 	}
 	prefix := panel + "/"
-	peers, err := s.peersAll()
+	peers, err := s.peersBySlot(slotName)
 	if err != nil {
 		return nil, err
 	}
@@ -380,21 +420,21 @@ func (s *Server) syncOwnedPeers(panel string, keep []string) (*syncResult, error
 		switch {
 		case strings.HasPrefix(p.Owner, prefix):
 			// Ядро первым: не снялся — строка остаётся, следующий sync попробует снова.
-			if !want[p.PubKey] && s.dropFromKernel(p.PubKey) {
-				if _, err := s.db.Exec("DELETE FROM peers WHERE pub_key = ?", p.PubKey); err != nil {
+			if !want[p.PubKey] && s.dropFromKernelFor(slotName, p.PubKey) {
+				if _, err := s.db.Exec("DELETE FROM peers WHERE slot = ? AND pub_key = ?", slotName, p.PubKey); err != nil {
 					return nil, err
 				}
 				removed = append(removed, p)
 			}
 		case reLegacyOwner.MatchString(p.Owner) && want[p.PubKey]:
-			if _, err := s.db.Exec("UPDATE peers SET owner = ? WHERE pub_key = ?", prefix+p.Owner, p.PubKey); err != nil {
+			if _, err := s.db.Exec("UPDATE peers SET owner = ? WHERE slot = ? AND pub_key = ?", prefix+p.Owner, slotName, p.PubKey); err != nil {
 				return nil, err
 			}
 			claimed++
 		}
 	}
 	if len(removed) > 0 || claimed > 0 {
-		if err := s.rebuildConf(); err != nil {
+		if err := s.rebuildConfFor(slotName); err != nil {
 			return nil, err
 		}
 	}
@@ -403,9 +443,9 @@ func (s *Server) syncOwnedPeers(panel string, keep []string) (*syncResult, error
 		for i, p := range removed {
 			owners[i] = p.Owner
 		}
-		s.log.Info("peers synced out", "panel", panel, "removed", owners)
+		s.log.Info("peers synced out", "slot", slotName, "panel", panel, "removed", owners)
 	}
-	all, err := s.peersAll()
+	all, err := s.peersBySlot(slotName)
 	if err != nil {
 		return nil, err
 	}

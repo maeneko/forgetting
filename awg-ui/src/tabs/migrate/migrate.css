@@ -5,6 +5,7 @@ LICENSE file in the root directory of this source tree.
 */
 /* Стили вкладки «Перенос». Общая дизайн-система — в App.css. */
 
+.mv-page { display: flex; flex-direction: column; gap: var(--space-5); min-width: 0; }
 .mv-box { display: flex; flex-direction: column; gap: 10px; background: var(--surface-container); border-radius: var(--shape-large); padding: 12px 16px; }
 .mv-title { margin: 0; font-size: var(--title-small-size); line-height: var(--title-small-line); font-weight: var(--weight-medium); }
 .mv-text { margin: 0; font-size: var(--body-medium-size); line-height: 1.5; }
@@ -19,7 +20,10 @@ LICENSE file in the root directory of this source tree.
     border-radius: var(--shape-large); padding: 10px 16px; margin: 0;
 }
 .mv-box .node-modal-cmd { background: var(--surface-bright); }
-@media (max-width: 599px) { .mv-row:not(.mv-row--end) { flex-direction: column; } }
 .mv-checks { display: flex; flex-direction: column; gap: 8px; }
 .mv-check { display: flex; align-items: baseline; gap: 10px; font-size: var(--body-medium-size); line-height: 1.5; }
 .mv-check .chip { flex-shrink: 0; }
+@media (max-width: 599px) {
+    .mv-page { gap: 12px; }
+    .mv-row:not(.mv-row--end) { flex-direction: column; }
+}

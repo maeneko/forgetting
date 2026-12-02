@@ -129,11 +129,13 @@ type peerStat struct {
 	Rx, Tx        float64
 }
 
-// getPeersData: `awg show awg1 dump`, колонки [0] pub, [4] handshake, [5] rx, [6] tx.
-func (s *Server) getPeersData() map[string]peerStat {
-	out, err := runShell("awg show " + s.iface + " dump")
+// getPeersData: `awg show <iface> dump`, колонки [0] pub, [4] handshake, [5] rx, [6] tx.
+func (s *Server) getPeersData() map[string]peerStat { return s.getPeersDataFor(s.defaultSlotName()) }
+
+func (s *Server) getPeersDataFor(slot string) map[string]peerStat {
+	out, err := runShell("awg show " + s.ifaceFor(slot) + " dump")
 	if err != nil {
-		s.log.Warn("getPeersData failed", "error", err)
+		s.log.Warn("getPeersData failed", "slot", s.ifaceFor(slot), "error", err)
 		return map[string]peerStat{}
 	}
 	res := map[string]peerStat{}
@@ -171,8 +173,10 @@ var (
 	rePubKey   = regexp.MustCompile(`public key:\s*(.+)`)
 )
 
-func (s *Server) interfaceStatus() ifStatus {
-	r := runCmd("awg", "show", s.iface)
+func (s *Server) interfaceStatus() ifStatus { return s.interfaceStatusFor(s.defaultSlotName()) }
+
+func (s *Server) interfaceStatusFor(slot string) ifStatus {
+	r := runCmd("awg", "show", s.ifaceFor(slot))
 	if !r.ok() {
 		return ifStatus{}
 	}
@@ -185,8 +189,9 @@ func (s *Server) interfaceStatus() ifStatus {
 }
 
 func (s *Server) ensureInterfaceUp() error {
-	if !s.interfaceStatus().Up {
-		return fmt.Errorf("Interface %s is not up. Run: awg-quick up %s", s.iface, s.iface)
+	name := s.defaultSlotName()
+	if !s.interfaceStatusFor(name).Up {
+		return fmt.Errorf("Interface %s is not up. Run: awg-quick up %s", name, name)
 	}
 	return nil
 }
@@ -213,7 +218,7 @@ func readVersions() (module, tools string) {
 
 // ───────── awg1.conf ─────────
 
-func (s *Server) confPath() string { return filepath.Join(s.confDir, s.iface+".conf") }
+func (s *Server) confPath() string { return s.confPathFor(s.defaultSlotName()) }
 
 func trimEndJS(s string) string { return strings.TrimRightFunc(s, unicode.IsSpace) }
 
@@ -221,30 +226,40 @@ func trimEndJS(s string) string { return strings.TrimRightFunc(s, unicode.IsSpac
 // Пиры устройств идут после users; без записей в peers вывод байт-в-байт прежний.
 // Заблокированные (лимит/срок, см. usage.go) пользователи в conf не попадают — именно
 // пересборка вынимает их из ядра при syncPeers.
-func (s *Server) rebuildConf() error {
-	users, err := s.db.Query("SELECT name, ip, pub_key, psk_key FROM users WHERE blocked_at IS NULL")
-	if err != nil {
-		return err
-	}
-	type pr struct{ label, ip, pub, psk string }
+//
+// Канал: для awg1 в conf идут users и пиры slot=awg1 (прежнее поведение байт в байт),
+// для SEN — только пиры своего канала. Чужой канал conf не трогает.
+func (s *Server) rebuildConf() error { return s.rebuildConfFor(s.defaultSlotName()) }
+
+type pr struct{ label, ip, pub, psk string }
+
+func (s *Server) rebuildConfFor(slot string) error {
+	name := s.ifaceFor(slot)
 	var all []pr
-	for users.Next() {
-		var n, ip, pub, psk string
-		if err := users.Scan(&n, &ip, &pub, &psk); err != nil {
-			users.Close()
+	if name == s.defaultSlotName() {
+		users, err := s.db.Query("SELECT name, ip, pub_key, psk_key FROM users WHERE blocked_at IS NULL")
+		if err != nil {
 			return err
 		}
-		all = append(all, pr{n, ip, pub, psk})
+		for users.Next() {
+			var n, ip, pub, psk string
+			if err := users.Scan(&n, &ip, &pub, &psk); err != nil {
+				users.Close()
+				return err
+			}
+			all = append(all, pr{n, ip, pub, psk})
+		}
+		users.Close()
 	}
-	users.Close()
-	devices, err := s.peersAll()
+	devices, err := s.peersBySlot(name)
 	if err != nil {
 		return err
 	}
-	if _, err := os.Stat(s.confPath()); err != nil {
+	confFile := s.confPathFor(name)
+	if _, err := os.Stat(confFile); err != nil {
 		return nil
 	}
-	raw, err := os.ReadFile(s.confPath())
+	raw, err := os.ReadFile(confFile)
 	if err != nil {
 		return err
 	}
@@ -256,16 +271,16 @@ func (s *Server) rebuildConf() error {
 		all = append(all, pr{label, d.IP, d.PubKey, d.PskKey})
 	}
 	iface := trimEndJS(pPeerSplit.Split(string(raw), 2)[0])
-	ka := s.cfg().Keepalive
+	ka := s.keepaliveFor(name)
 	blocks := make([]string, 0, len(all))
 	for _, u := range all {
 		blocks = append(blocks, "\n# "+u.label+"\n[Peer]\nPublicKey = "+u.pub+"\nPresharedKey = "+u.psk+
 			"\nAllowedIPs = "+u.ip+"/32\nPersistentKeepalive = "+ka)
 	}
-	if err := os.WriteFile(s.confPath(), []byte(iface+"\n"+strings.Join(blocks, "\n")+"\n"), 0o600); err != nil {
+	if err := os.WriteFile(confFile, []byte(iface+"\n"+strings.Join(blocks, "\n")+"\n"), 0o600); err != nil {
 		return err
 	}
-	s.log.Info("conf rebuilt", "peers", len(all))
+	s.log.Info("conf rebuilt", "slot", name, "peers", len(all))
 	return nil
 }
 
@@ -281,13 +296,15 @@ var reInterfaceLine = regexp.MustCompile(`^\s*\[Interface\]`)
 // обфускации — сервер поднимался с public-key=(none), и ВСЕ клиенты отваливались.
 // PrivateKey берём из server_private.key — та же идентичность, что в server_public.key
 // (его зашивают в vpn:// ключи) и в PostUp.
-func (s *Server) buildSyncConf() (string, error) {
-	privRaw, err := os.ReadFile(s.serverPrivKeyFile)
+func (s *Server) buildSyncConf() (string, error) { return s.buildSyncConfFor(s.defaultSlotName()) }
+
+func (s *Server) buildSyncConfFor(slot string) (string, error) {
+	privRaw, err := os.ReadFile(s.privKeyFileFor(slot))
 	if err != nil {
 		return "", err
 	}
 	priv := strings.TrimSpace(string(privRaw))
-	raw, err := os.ReadFile(s.confPath())
+	raw, err := os.ReadFile(s.confPathFor(slot))
 	if err != nil {
 		return "", err
 	}
@@ -315,11 +332,16 @@ func (s *Server) buildSyncConf() (string, error) {
 	return strings.Join(out, "\n"), nil
 }
 
-func (s *Server) syncPeers() error {
-	if err := s.rebuildConf(); err != nil {
+func (s *Server) syncPeers() error { return s.syncPeersFor(s.defaultSlotName()) }
+
+// syncPeersFor синхронизирует только один канал: пересобирает его conf и отдаёт его
+// `awg syncconf` на его интерфейсе. Другой канал не трогается.
+func (s *Server) syncPeersFor(slot string) error {
+	name := s.ifaceFor(slot)
+	if err := s.rebuildConfFor(name); err != nil {
 		return err
 	}
-	cfg, err := s.buildSyncConf()
+	cfg, err := s.buildSyncConfFor(name)
 	if err != nil {
 		return err
 	}
@@ -333,12 +355,16 @@ func (s *Server) syncPeers() error {
 		return err
 	}
 	f.Close()
-	if r := runCmd("awg", "syncconf", s.iface, f.Name()); !r.ok() {
-		s.log.Warn("syncPeers syncconf failed", "stderr", r.Stderr)
+	if r := runCmd("awg", "syncconf", s.ifaceFor(name), f.Name()); !r.ok() {
+		s.log.Warn("syncPeers syncconf failed", "slot", name, "stderr", r.Stderr)
 	}
 	var n int
-	s.db.QueryRow("SELECT COUNT(*) AS n FROM users").Scan(&n)
-	s.log.Info("peers synced", "count", n)
+	if name == s.defaultSlotName() {
+		s.db.QueryRow("SELECT COUNT(*) AS n FROM users").Scan(&n)
+	} else {
+		s.db.QueryRow("SELECT COUNT(*) AS n FROM peers WHERE slot = ?", name).Scan(&n)
+	}
+	s.log.Info("peers synced", "slot", name, "count", n)
 	return nil
 }
 
@@ -359,48 +385,65 @@ func (s *Server) reloadAwgParams() string {
 	return g
 }
 
-func (s *Server) restartAwg() error {
-	s.log.Info("AWG restart: down")
-	if r := runCmd("awg-quick", "down", s.iface); !r.ok() {
-		s.log.Warn("awg-quick down failed", "stderr", r.Stderr)
+func (s *Server) restartAwg() error { return s.restartAwgFor(s.defaultSlotName()) }
+
+func (s *Server) restartAwgFor(slot string) error {
+	name := s.ifaceFor(slot)
+	s.log.Info("AWG restart: down", "slot", name)
+	if r := runCmd("awg-quick", "down", name); !r.ok() {
+		s.log.Warn("awg-quick down failed", "slot", name, "stderr", r.Stderr)
 	}
-	s.log.Info("AWG restart: up")
-	if r := runCmd("awg-quick", "up", s.iface); !r.ok() {
+	s.log.Info("AWG restart: up", "slot", name)
+	if r := runCmd("awg-quick", "up", name); !r.ok() {
 		return fmt.Errorf("awg-quick up failed: %s", r.Stderr)
 	}
-	// Конфиг мог измениться, пока интерфейс лежал (переход на 3.1, ручная правка) —
-	// перечитываем ДО syncPeers: keepalive из CONFIG уходит в [Peer]-блоки.
-	gen := s.reloadAwgParams()
-	if err := s.syncPeers(); err != nil {
+	gen := ""
+	if name == s.defaultSlotName() {
+		// Конфиг мог измениться, пока интерфейс лежал (переход на 3.1, ручная правка) —
+		// перечитываем ДО syncPeers: keepalive из CONFIG уходит в [Peer]-блоки.
+		gen = s.reloadAwgParams()
+	}
+	if err := s.syncPeersFor(name); err != nil {
 		return err
 	}
-	go s.shaping.Apply() // tc-правила жили на интерфейсе, который мы только что пересоздали
+	go s.shaping.ApplyFor(name) // tc-правила жили на интерфейсе, который мы только что пересоздали
 	m, t := readVersions()
 	s.cfgMu.Lock()
 	s.c.AwgModule, s.c.AwgTools = m, t
 	s.cfgMu.Unlock()
-	s.log.Info("AWG restart: done", "module", m, "tools", t, "gen", gen)
+	s.log.Info("AWG restart: done", "slot", name, "module", m, "tools", t, "gen", gen)
 	return nil
 }
 
 func (s *Server) startInterface() (ifStatus, error) {
-	st := s.interfaceStatus()
-	if st.Up {
-		s.log.Info("AWG already up", "peers", st.Peers)
-		return st, nil
-	}
-	if r := runCmd("awg-quick", "up", s.iface); !r.ok() {
-		return ifStatus{}, fmt.Errorf("awg-quick up failed: %s", r.Stderr)
-	}
-	if err := s.syncPeers(); err != nil {
-		return ifStatus{}, err
-	}
-	go s.shaping.Apply()
-	return s.interfaceStatus(), nil
+	return s.startInterfaceFor(s.defaultSlotName())
 }
 
-// setPeer: PSK уходит во временный файл, а не в аргументы — иначе он виден в /proc/<pid>/cmdline.
+func (s *Server) startInterfaceFor(slot string) (ifStatus, error) {
+	name := s.ifaceFor(slot)
+	st := s.interfaceStatusFor(name)
+	if st.Up {
+		s.log.Info("AWG already up", "slot", name, "peers", st.Peers)
+		return st, nil
+	}
+	if r := runCmd("awg-quick", "up", name); !r.ok() {
+		return ifStatus{}, fmt.Errorf("awg-quick up failed: %s", r.Stderr)
+	}
+	if err := s.syncPeersFor(name); err != nil {
+		return ifStatus{}, err
+	}
+	// Шейпинг и торрент — per-slot: у каждого канала свои qdisc/ifb и nft-таблица.
+	go s.shaping.ApplyFor(name)
+	go s.torrent.ApplyFor(name)
+	return s.interfaceStatusFor(name), nil
+}
+
 func (s *Server) setPeer(pub, psk, ip string) cmdResult {
+	return s.setPeerFor(s.defaultSlotName(), pub, psk, ip)
+}
+
+// setPeerFor: PSK уходит во временный файл, а не в аргументы — иначе он виден в /proc/<pid>/cmdline.
+func (s *Server) setPeerFor(slot, pub, psk, ip string) cmdResult {
 	f, err := os.CreateTemp("", "awg_psk_*.tmp")
 	if err != nil {
 		return cmdResult{Stderr: err.Error(), Code: -1}
@@ -408,15 +451,17 @@ func (s *Server) setPeer(pub, psk, ip string) cmdResult {
 	defer os.Remove(f.Name())
 	f.WriteString(psk)
 	f.Close()
-	return runCmd("awg", "set", s.iface, "peer", pub,
+	return runCmd("awg", "set", s.ifaceFor(slot), "peer", pub,
 		"preshared-key", f.Name(),
 		"allowed-ips", ip+"/32",
-		"persistent-keepalive", s.cfg().Keepalive)
+		"persistent-keepalive", s.keepaliveFor(slot))
 }
 
 // kernelPeers — ключи пиров, стоящих в ядре (nil — не удалось спросить).
-func (s *Server) kernelPeers() map[string]bool {
-	r := runCmd("awg", "show", s.iface, "peers")
+func (s *Server) kernelPeers() map[string]bool { return s.kernelPeersFor(s.defaultSlotName()) }
+
+func (s *Server) kernelPeersFor(slot string) map[string]bool {
+	r := runCmd("awg", "show", s.ifaceFor(slot), "peers")
 	if !r.ok() {
 		return nil
 	}
@@ -433,14 +478,18 @@ func (s *Server) kernelPeers() map[string]bool {
 // всех вызывающих: сначала ядро, потом база — при отказе строка остаётся, и повторная
 // попытка (надгробие панели, следующий sync) найдёт пира.
 func (s *Server) dropFromKernel(pub string) bool {
-	r := runCmd("awg", "set", s.iface, "peer", pub, "remove")
+	return s.dropFromKernelFor(s.defaultSlotName(), pub)
+}
+
+func (s *Server) dropFromKernelFor(slot, pub string) bool {
+	r := runCmd("awg", "set", s.ifaceFor(slot), "peer", pub, "remove")
 	if r.ok() {
 		return true
 	}
-	if left := s.kernelPeers(); left != nil && !left[pub] {
+	if left := s.kernelPeersFor(slot); left != nil && !left[pub] {
 		return true // ответ странный, но пира уже нет
 	}
-	s.log.Error("peer remove from kernel failed", "pub", pub, "stderr", r.Stderr)
+	s.log.Error("peer remove from kernel failed", "slot", s.ifaceFor(slot), "pub", pub, "stderr", r.Stderr)
 	return false
 }
 

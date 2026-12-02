@@ -5,6 +5,7 @@ import { useEffect, useState } from 'react';
 import axios from 'axios';
 import { apiFetch, copyText, type NodeInfo } from '../lib/shared';
 import { IcoCopy } from './icons';
+import { Dialog } from './ui';
 
 interface Joined { id: number; name: string; join: string; expires_in: number }
 
@@ -37,66 +38,60 @@ export default function AddServerModal({ token, node, onClose, onChanged, showMs
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, []);
 
-    useEffect(() => {
-        const h = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
-        document.addEventListener('keydown', h);
-        return () => document.removeEventListener('keydown', h);
-    }, [onClose]);
-
     const command = result ? `awg-ctrl join '${result.join}'` : '';
 
     return (
-        <div className="node-scrim" onClick={onClose}>
-            <div className="node-modal" role="dialog" aria-modal="true" aria-label="Добавить сервер" onClick={e => e.stopPropagation()}>
-                <h3 className="node-modal-title">{node ? `Подключение: ${node.name}` : 'Добавить сервер'}</h3>
+        <Dialog onClose={onClose} labelledBy="add-server-title">
+            <h3 className="ui-dialog-title" id="add-server-title">
+                {node ? `Подключение: ${node.name}` : 'Добавить сервер'}
+            </h3>
 
-                {!node && !result && (
-                    <>
-                        <p className="node-modal-hint">
-                            Нода — обычный сервер с установленным Forgetting. Она сама подключится к этой панели,
-                            открывать на ней порты не нужно.
-                        </p>
-                        <input
-                            className="field"
-                            placeholder="Название сервера"
-                            value={name}
-                            maxLength={40}
-                            autoFocus
-                            onChange={e => setName(e.target.value)}
-                            onKeyDown={e => e.key === 'Enter' && name.trim() && !busy && create()}
-                        />
-                    </>
+            {!node && !result && (
+                <>
+                    <p className="ui-dialog-hint">
+                        Нода — обычный сервер с установленным Forgetting. Она сама подключится к этой панели,
+                        открывать на ней порты не нужно.
+                    </p>
+                    <input
+                        className="field"
+                        placeholder="Название сервера"
+                        value={name}
+                        maxLength={40}
+                        autoFocus
+                        onChange={e => setName(e.target.value)}
+                        onKeyDown={e => e.key === 'Enter' && name.trim() && !busy && create()}
+                    />
+                </>
+            )}
+
+            {result && (
+                <>
+                    <p className="ui-dialog-hint">
+                        Выполните на сервере «{result.name}» от root. Ссылка одноразовая и действует
+                        {' '}{Math.round(result.expires_in / 60)} мин.
+                    </p>
+                    <code className="node-modal-cmd">{command}</code>
+                    <p className="ui-dialog-hint">
+                        Канал шифруется TLS с проверкой отпечатка сертификата этой панели: подменить ноду
+                        или панель по дороге не выйдет.
+                    </p>
+                </>
+            )}
+
+            {error && <p className="login-error">{error}</p>}
+
+            <div className="ui-dialog-actions">
+                <button className="btn btn--text" onClick={onClose}>{result ? 'Готово' : 'Отмена'}</button>
+                {result ? (
+                    <button className="btn btn--tonal" onClick={() => copyText(command).then(() => showMsg('Команда скопирована'))}>
+                        <IcoCopy /> Скопировать
+                    </button>
+                ) : !node && (
+                    <button className="btn btn--primary" onClick={create} disabled={busy || !name.trim()}>
+                        Создать
+                    </button>
                 )}
-
-                {result && (
-                    <>
-                        <p className="node-modal-hint">
-                            Выполните на сервере «{result.name}» от root. Ссылка одноразовая и действует
-                            {' '}{Math.round(result.expires_in / 60)} мин.
-                        </p>
-                        <code className="node-modal-cmd">{command}</code>
-                        <p className="node-modal-hint">
-                            Канал шифруется TLS с проверкой отпечатка сертификата этой панели: подменить ноду
-                            или панель по дороге не выйдет.
-                        </p>
-                    </>
-                )}
-
-                {error && <p className="login-error">{error}</p>}
-
-                <div className="node-modal-actions">
-                    <button className="btn btn--text" onClick={onClose}>{result ? 'Готово' : 'Отмена'}</button>
-                    {result ? (
-                        <button className="btn btn--tonal" onClick={() => copyText(command).then(() => showMsg('Команда скопирована'))}>
-                            <IcoCopy /> Скопировать
-                        </button>
-                    ) : !node && (
-                        <button className="btn btn--primary" onClick={create} disabled={busy || !name.trim()}>
-                            Создать
-                        </button>
-                    )}
-                </div>
             </div>
-        </div>
+        </Dialog>
     );
 }

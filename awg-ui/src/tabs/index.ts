@@ -25,7 +25,7 @@ export interface TabChrome {
 export const TAB_GROUPS = [
     { id: 'main',   label: 'Основное' },
     { id: 'server', label: 'О сервере' },
-    { id: 'extra',  label: 'Доп' },
+    { id: 'extra',  label: 'Другие' },
 ] as const;
 export type TabGroupId = (typeof TAB_GROUPS)[number]['id'];
 
@@ -35,11 +35,13 @@ export type TabGroupId = (typeof TAB_GROUPS)[number]['id'];
 export interface TabMeta {
     id:      string;
     label:   string;
+    short?:  string;     // короткая подпись для нижней панели телефона (по умолчанию — label)
     icon:    string;     // имя иконки → ICONS
     group:   TabGroupId; // группа меню; без поля — 'main'
     order?:  number;     // порядок внутри группы (по возрастанию; без него — 0)
     hidden?: boolean;    // не показывать в меню; роут при этом живёт
     requires?: 'prometheus';   // вкладка в меню только при условии: 'prometheus' — встроенный Prometheus установлен
+    requiresMultiNetwork?: boolean; // вкладка только при MULTI_NETWORK=on (GET /ui/capabilities)
     chrome?: TabChrome;
 }
 
@@ -68,6 +70,12 @@ function toMeta(name: string, raw: unknown): TabMeta {
     if (m.order !== undefined && typeof m.order !== 'number') {
         throw new Error(`tabs/${name}/metadata.json: "order" должно быть числом`);
     }
+    if (m.short !== undefined && (typeof m.short !== 'string' || m.short.trim() === '')) {
+        throw new Error(`tabs/${name}/metadata.json: "short" должно быть непустой строкой`);
+    }
+    if (m.requiresMultiNetwork !== undefined && typeof m.requiresMultiNetwork !== 'boolean') {
+        throw new Error(`tabs/${name}/metadata.json: "requiresMultiNetwork" должно быть boolean`);
+    }
     if (m.chrome !== undefined && (typeof m.chrome !== 'object' || m.chrome === null)) {
         throw new Error(`tabs/${name}/metadata.json: "chrome" должно быть объектом`);
     }
@@ -81,11 +89,13 @@ function toMeta(name: string, raw: unknown): TabMeta {
     return {
         id:     str('id'),
         label:  str('label'),
+        short:  m.short as string | undefined,
         icon:   str('icon'),
         group:  group as TabGroupId,
         order:  m.order as number | undefined,
         hidden: m.hidden === true,
         requires: m.requires as 'prometheus' | undefined,
+        requiresMultiNetwork: m.requiresMultiNetwork === true,
         chrome: m.chrome as TabChrome | undefined,
     };
 }

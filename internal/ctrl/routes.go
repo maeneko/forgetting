@@ -84,6 +84,28 @@ func (s *Server) userResult(name string) (result, error) {
 	return ok(u)
 }
 
+// slotRequested — вызывающий явно выбрал канал (?slot= или slot в теле). Без этого
+// ответы /health и /awg/status|restart остаются прежними, без нового поля slot.
+func slotRequested(c *rctx) bool {
+	if _, ok := c.r.URL.Query()["slot"]; ok {
+		return true
+	}
+	if v, ok := c.obj().Get("slot"); ok && v != nil {
+		return true
+	}
+	return false
+}
+
+// ifStatusView — ответ /awg/status|start. Без явного slot — прежние поля, с ним —
+// ещё и slot, чтобы панель не перепутала каналы.
+func ifStatusView(slot string, st ifStatus, withSlot bool) ob {
+	out := ob{{"up", st.Up}, {"peers", st.Peers}, {"publicKey", st.PublicKey}}
+	if withSlot {
+		out = append(ob{{"slot", slot}}, out...)
+	}
+	return out
+}
+
 func (s *Server) routes() []route {
 	a := []func(*rctx) error{s.auth}
 	an := []func(*rctx) error{s.auth, validateName}
@@ -94,23 +116,128 @@ func (s *Server) routes() []route {
 
 	return []route{
 		R("GET", "/health", false, nil, func(c *rctx) (result, error) {
-			st := s.interfaceStatus()
+			// ?slot= — здоровье конкретного канала; без него awg1, как раньше. Остальные
+			// поля прежние, slot добавляется, чтобы было видно, о каком канале ответ.
+			slot, err := querySlot(c)
+			if err != nil {
+				return result{}, err
+			}
+			st := s.interfaceStatusFor(slot)
 			cfg := s.cfg()
 			status, word := 200, "ok"
 			awgSt := "ok"
 			if !st.Up {
 				status, word, awgSt = 503, "degraded", "down"
 			}
-			return result{status, ob{{"status", word}, {"server", cfg.ServerName}, {"ip", cfg.ServerIP}, {"gen", cfg.Gen},
-				{"awg", ob{{"status", awgSt}, {"peers", st.Peers}, {"module", cfg.AwgModule}, {"tools", cfg.AwgTools}}}}}, nil
+			out := ob{{"status", word}, {"server", cfg.ServerName}, {"ip", cfg.ServerIP},
+				{"gen", s.paramsFor(slot).Gen()},
+				{"awg", ob{{"status", awgSt}, {"peers", st.Peers}, {"module", cfg.AwgModule}, {"tools", cfg.AwgTools}}}}
+			if slotRequested(c) {
+				out = append(ob{{"slot", slot}}, out...)
+			}
+			return result{status, out}, nil
 		}),
 
 		R("GET", "/api/connlog", false, a, func(c *rctx) (result, error) {
-			v, err := s.connlog.list(queryInt(c, "limit"), queryInt(c, "before"), c.r.URL.Query().Get("q"))
+			slot, err := querySlot(c)
+			if err != nil {
+				return result{}, err
+			}
+			v, err := s.connlog.list(slot, queryInt(c, "limit"), queryInt(c, "before"), c.r.URL.Query().Get("q"))
 			if err != nil {
 				return result{}, err
 			}
 			return ok(v)
+		}),
+
+		R("GET", "/api/slots", false, a, func(c *rctx) (result, error) {
+			return ok(ob{{"slots", s.slotsView()}})
+		}),
+
+		// PUT создаёт sen-канал или меняет порт/подсеть существующего. awg1 создаётся
+		// установщиком; его порт/подсеть через API не меняются.
+		R("PUT", "/api/slots/:name", true, an, func(c *rctx) (result, error) {
+			o := c.obj()
+			kind := ""
+			if v, ok := o.Get("kind"); ok && v != nil {
+				k, isStr := v.(string)
+				if !isStr {
+					return result{}, httpErr(400, "kind: строка (sen)")
+				}
+				kind = k
+			}
+			port := 0
+			portSet := false
+			if v, ok := o.Get("listen_port"); ok && v != nil {
+				n := jsToNumber(v)
+				if math.IsNaN(n) || n != math.Trunc(n) || n < 0 || n > 65535 {
+					return result{}, httpErr(400, "listen_port: целое число от 0 до 65535 (0 — следующий свободный)")
+				}
+				port = int(n)
+				portSet = true
+			}
+			subnet := ""
+			if v, ok := o.Get("subnet"); ok && v != nil {
+				sub, isStr := v.(string)
+				if !isStr {
+					return result{}, httpErr(400, "subnet: строка, например 10.10")
+				}
+				subnet = sub
+			}
+			// Явный 0 — «выдай следующий свободный» (для SEN). Отсутствие поля и null —
+			// по-прежнему «не трогать порт»; awg1 отсечёт updateSlot своим 409.
+			if portSet && port == 0 {
+				port = s.nextFreePort()
+				if port == 0 {
+					return result{}, httpErr(409, "Свободных портов не осталось")
+				}
+			}
+			_, existedErr := s.slotFromDB(c.params["name"])
+			existed := existedErr == nil
+			sl, err := s.upsertSlot(c.params["name"], kind, port, subnet)
+			if err != nil {
+				return result{}, err
+			}
+			v, err := s.slotView(sl.Name)
+			if err != nil {
+				return result{}, err
+			}
+			if existed {
+				return ok(v)
+			}
+			return created(v)
+		}),
+
+		R("POST", "/api/slots/:name/up", true, an, func(c *rctx) (result, error) {
+			v, err := s.startSlot(c.params["name"])
+			if err != nil {
+				return result{}, err
+			}
+			return ok(v)
+		}),
+
+		// Структурная ротация SEN: новый приватный ключ канала, порт/подсеть/обфускация
+		// и I1 не меняются. Только down-канал без пиров; awg1 не трогаем.
+		R("POST", "/api/slots/:name/rotate-key", true, an, func(c *rctx) (result, error) {
+			sl, err := s.rotateSlotKey(c.params["name"])
+			if err != nil {
+				return result{}, err
+			}
+			return ok(ob{{"ok", true}, {"slot", sl.Name}, {"pub_key", sl.PubKey}})
+		}),
+
+		R("POST", "/api/slots/:name/down", true, an, func(c *rctx) (result, error) {
+			v, err := s.stopSlot(c.params["name"])
+			if err != nil {
+				return result{}, err
+			}
+			return ok(v)
+		}),
+
+		// Диагностика для панели: ядро/модуль/DKMS/ABI, каналы, адреса, handshake и
+		// transfer, DNS, MTU, публичный IP, проверки TCP/UDP. Без приватных ключей.
+		R("GET", "/api/diag", false, a, func(c *rctx) (result, error) {
+			return ok(s.diag())
 		}),
 
 		R("POST", "/api/users", true, an, func(c *rctx) (result, error) {
@@ -275,6 +402,10 @@ func (s *Server) routes() []route {
 		}),
 
 		R("POST", "/api/peers", true, a, func(c *rctx) (result, error) {
+			slot, err := requestSlot(c)
+			if err != nil {
+				return result{}, err
+			}
 			owner, isStr := c.obj().Get2("owner").(string)
 			if !isStr || !reOwner.MatchString(owner) {
 				return result{}, httpErr(400, "Неверный owner")
@@ -283,7 +414,7 @@ func (s *Server) routes() []route {
 			if err != nil {
 				return result{}, err
 			}
-			r, err := s.addPeer(pub, owner)
+			r, err := s.addPeer(slot, pub, owner)
 			if err != nil {
 				return result{}, err
 			}
@@ -291,9 +422,13 @@ func (s *Server) routes() []route {
 		}),
 
 		R("GET", "/api/peers", true, a, func(c *rctx) (result, error) {
-			torrent := s.torrent.SeenSet()
-			stats := s.getPeersData()
-			peers, err := s.peersAll()
+			slot, err := querySlot(c)
+			if err != nil {
+				return result{}, err
+			}
+			torrent := s.torrent.SeenSetFor(slot)
+			stats := s.getPeersDataFor(slot)
+			peers, err := s.peersBySlot(s.ifaceFor(slot))
 			if err != nil {
 				return result{}, err
 			}
@@ -301,8 +436,8 @@ func (s *Server) routes() []route {
 			for _, p := range peers {
 				ps := stats[p.PubKey]
 				list = append(list, ob{{"pub_key", p.PubKey}, {"ip", p.IP}, {"psk_key", p.PskKey}, {"owner", p.Owner},
-					{"online", ps.Online}, {"lastHandshake", ps.LastHandshake}, {"rx", ps.Rx}, {"tx", ps.Tx},
-					{"priority", s.shaping.PriorityOf(p.IP)}, {"torrent", torrent[p.IP]}})
+					{"slot", p.Slot}, {"online", ps.Online}, {"lastHandshake", ps.LastHandshake}, {"rx", ps.Rx}, {"tx", ps.Tx},
+					{"priority", s.shaping.PriorityOfSlot(slot, p.IP)}, {"torrent", torrent[p.IP]}})
 			}
 			return ok(ob{{"peers", list}})
 		}),
@@ -310,11 +445,15 @@ func (s *Server) routes() []route {
 		// Пиры, которые стоят в ядре, но неизвестны awg-ctrl (нет ни в users, ни в peers): снять
 		// их после сбоя `awg set … remove` некому. Только чтение — панель сама решает, что делать.
 		R("GET", "/api/audit", true, a, func(c *rctx) (result, error) {
-			r := runCmd("awg", "show", s.iface, "dump")
+			slot, err := querySlot(c)
+			if err != nil {
+				return result{}, err
+			}
+			r := runCmd("awg", "show", s.ifaceFor(slot), "dump")
 			if !r.ok() {
 				return result{}, httpErr(503, "awg show не ответил")
 			}
-			known, err := s.knownPubKeys()
+			known, err := s.knownPubKeys(slot)
 			if err != nil {
 				return result{}, err
 			}
@@ -342,6 +481,10 @@ func (s *Server) routes() []route {
 		// пир, который успел появиться в users/peers, не трогаем. Строк в базе у «призраков»
 		// нет — снимается только ядро.
 		R("POST", "/api/audit/clean", true, a, func(c *rctx) (result, error) {
+			slot, err := requestSlot(c)
+			if err != nil {
+				return result{}, err
+			}
 			arr, isArr := c.obj().Get2("pub_keys").([]any)
 			if !isArr || len(arr) > syncMax {
 				return result{}, httpErr(400, "Неверный список ключей")
@@ -352,35 +495,39 @@ func (s *Server) routes() []route {
 			}
 			removed, skipped := []string{}, []string{}
 			for _, k := range keys {
-				known, err := s.isKnownPub(k)
+				known, err := s.isKnownPub(slot, k)
 				if err != nil {
 					return result{}, err
 				}
 				skip := known
 				if !skip {
-					sp, err := s.getServerPublicKey()
+					sp, err := s.serverPublicKeyFor(slot)
 					if err != nil {
 						return result{}, err
 					}
-					kp := s.kernelPeers()
+					kp := s.kernelPeersFor(slot)
 					skip = k == sp || kp == nil || !kp[k]
 				}
 				if skip {
 					skipped = append(skipped, k)
-				} else if s.dropFromKernel(k) {
+				} else if s.dropFromKernelFor(slot, k) {
 					removed = append(removed, k)
 				} else {
 					skipped = append(skipped, k)
 				}
 			}
 			if len(removed) > 0 {
-				s.log.Warn("ghost peers removed from kernel", "count", len(removed), "removed", removed)
+				s.log.Warn("ghost peers removed from kernel", "slot", s.ifaceFor(slot), "count", len(removed), "removed", removed)
 			}
 			return ok(ob{{"removed", removed}, {"skipped", skipped}})
 		}),
 
 		// Должен стоять ДО PUT /api/peers/:pub — иначе тот примет «sync» за ключ.
 		R("PUT", "/api/peers/sync", true, a, func(c *rctx) (result, error) {
+			slot, err := requestSlot(c)
+			if err != nil {
+				return result{}, err
+			}
 			owner, isStr := c.obj().Get2("owner").(string)
 			if !isStr || !rePanelID.MatchString(owner) {
 				return result{}, httpErr(400, "Неверный owner")
@@ -393,7 +540,7 @@ func (s *Server) routes() []route {
 			if err != nil {
 				return result{}, err
 			}
-			r, err := s.syncOwnedPeers(owner, keep)
+			r, err := s.syncOwnedPeers(slot, owner, keep)
 			if err != nil {
 				return result{}, err
 			}
@@ -401,15 +548,22 @@ func (s *Server) routes() []route {
 		}),
 
 		R("PUT", "/api/peers/:pub", true, a, func(c *rctx) (result, error) {
+			slot, err := requestSlot(c)
+			if err != nil {
+				return result{}, err
+			}
 			oldPub, err := pubKeyFromParam(c.params["pub"])
 			if err != nil {
+				return result{}, err
+			}
+			if _, err := peerInSlot(c, oldPub, slot); err != nil {
 				return result{}, err
 			}
 			newPub, err := checkPubKeyAny(c.obj().Get2("pub_key"))
 			if err != nil {
 				return result{}, err
 			}
-			r, err := s.replacePeer(oldPub, newPub)
+			r, err := s.replacePeer(slot, oldPub, newPub)
 			if err != nil {
 				return result{}, err
 			}
@@ -417,11 +571,18 @@ func (s *Server) routes() []route {
 		}),
 
 		R("POST", "/api/peers/:pub/psk", true, a, func(c *rctx) (result, error) {
+			slot, err := requestSlot(c)
+			if err != nil {
+				return result{}, err
+			}
 			pub, err := pubKeyFromParam(c.params["pub"])
 			if err != nil {
 				return result{}, err
 			}
-			r, err := s.rotatePeerPSK(pub)
+			if _, err := peerInSlot(c, pub, slot); err != nil {
+				return result{}, err
+			}
+			r, err := s.rotatePeerPSK(slot, pub)
 			if err != nil {
 				return result{}, err
 			}
@@ -429,11 +590,18 @@ func (s *Server) routes() []route {
 		}),
 
 		R("DELETE", "/api/peers/:pub", true, a, func(c *rctx) (result, error) {
+			slot, err := requestSlot(c)
+			if err != nil {
+				return result{}, err
+			}
 			pub, err := pubKeyFromParam(c.params["pub"])
 			if err != nil {
 				return result{}, err
 			}
-			if err := s.removePeer(pub); err != nil {
+			if _, err := peerInSlot(c, pub, slot); err != nil {
+				return result{}, err
+			}
+			if err := s.removePeer(slot, pub); err != nil {
 				return result{}, err
 			}
 			return ok(ob{{"success", true}})
@@ -441,20 +609,49 @@ func (s *Server) routes() []route {
 
 		// Общая часть клиентского конфига для подписки. Ключи obfuscation — именами .conf;
 		// пустые (I2–I5, весь 3.x-блок на 2.0) не выводятся, как и в самом conf.
+		// Верхние поля — копия awg1 для старых клиентов; slots[] — настройки каждого канала.
 		R("GET", "/api/profile", true, a, func(c *rctx) (result, error) {
 			sp, err := s.getServerPublicKey()
 			if err != nil {
 				return result{}, err
 			}
 			cfg := s.cfg()
+			slots := []any{}
+			for _, name := range s.slotNames() {
+				sl, ok := s.slotByName(name)
+				if !ok {
+					continue
+				}
+				pub, err := s.serverPublicKeyFor(name)
+				if err != nil {
+					pub = ""
+				}
+				p := s.paramsFor(name)
+				port := s.listenPortFor(name)
+				st := s.interfaceStatusFor(name)
+				slots = append(slots, ob{
+					{"name", sl.Name}, {"kind", sl.Kind}, {"endpoint", cfg.ClientIP + ":" + strconv.Itoa(port)},
+					{"server_pub", pub}, {"gen", p.Gen()}, {"dns", []string{cfg.DNS1, cfg.DNS2}},
+					{"keepalive", s.keepaliveFor(name)}, {"mtu", s.mtuFor(name)}, {"awg", profileAwg(p)},
+					{"subnet", sl.Subnet}, {"listen_port", port}, {"up", st.Up},
+				})
+			}
 			return ok(ob{{"name", cfg.ServerName}, {"endpoint", cfg.ClientIP + ":" + strconv.Itoa(cfg.ClientPort)},
 				{"server_pub", sp}, {"gen", cfg.Gen}, {"dns", []string{cfg.DNS1, cfg.DNS2}},
-				{"keepalive", cfg.Keepalive}, {"mtu", cfg.MTU}, {"awg", profileAwg(cfg.Params)}})
+				{"keepalive", cfg.Keepalive}, {"mtu", cfg.MTU}, {"awg", profileAwg(cfg.Params)},
+				{"slots", slots}})
 		}),
 
 		// Маскировка первого пакета (I1): посмотреть и сменить. Путь под /api/ — его пропускает
 		// awg-agent нод. Интерфейс не трогается: I1 нужен только клиентам (см. i1.go).
-		R("GET", "/api/masking", false, a, func(c *rctx) (result, error) { return ok(maskingInfo(s.cfg().Params.I1)) }),
+		// ?slot= (или slot в теле POST) выбирает канал; по умолчанию awg1.
+		R("GET", "/api/masking", false, a, func(c *rctx) (result, error) {
+			slot, err := querySlot(c)
+			if err != nil {
+				return result{}, err
+			}
+			return ok(maskingInfo(s.paramsFor(slot).I1))
+		}),
 
 		// Telegram MTProto-прокси (mtg). GET — статус; POST {port, host?} — поднять/сменить
 		// порт (host — FakeTLS-домен, без него берётся сохранённый); POST /rotate — новый
@@ -528,13 +725,27 @@ func (s *Server) routes() []route {
 			return ok(st)
 		}),
 
-		R("POST", "/api/masking", true, a, func(c *rctx) (result, error) { return ok(maskingInfo(s.regenI1())) }),
-
-		R("POST", "/awg/restart", true, a, func(c *rctx) (result, error) {
-			if err := s.restartAwg(); err != nil {
+		R("POST", "/api/masking", true, a, func(c *rctx) (result, error) {
+			slot, err := requestSlot(c)
+			if err != nil {
 				return result{}, err
 			}
-			return ok(ob{{"success", true}})
+			return ok(maskingInfo(s.regenI1For(slot)))
+		}),
+
+		R("POST", "/awg/restart", true, a, func(c *rctx) (result, error) {
+			slot, err := requestSlot(c)
+			if err != nil {
+				return result{}, err
+			}
+			if err := s.restartAwgFor(slot); err != nil {
+				return result{}, err
+			}
+			out := ob{{"success", true}}
+			if slotRequested(c) {
+				out = append(out, kv{"slot", slot})
+			}
+			return ok(out)
 		}),
 
 		// Перевод сервера с 2.0 на 3.1 — включая перевыпуск всех vpn:// ключей. Ошибку отдаём
@@ -556,9 +767,19 @@ func (s *Server) routes() []route {
 
 		// Деление канала между устройствами. Путь под /api/ — иначе awg-agent на ноде его не
 		// пропустит (и без PATCH: агент отвечает на него 400).
-		R("GET", "/api/shaping", false, a, func(c *rctx) (result, error) { return ok(s.shaping.Status()) }),
+		R("GET", "/api/shaping", false, a, func(c *rctx) (result, error) {
+			slot, err := querySlot(c)
+			if err != nil {
+				return result{}, err
+			}
+			return ok(s.shaping.StatusFor(slot))
+		}),
 
 		R("PUT", "/api/shaping", false, a, func(c *rctx) (result, error) {
+			slot, err := querySlot(c)
+			if err != nil {
+				return result{}, err
+			}
 			b := c.obj()
 			enabled, e1 := b.Get2("enabled").(bool)
 			auto, e2 := b.Get2("auto").(bool)
@@ -584,25 +805,37 @@ func (s *Server) routes() []route {
 				return result{}, httpErr(400, "Для включения укажите ширину канала в обе стороны")
 			}
 			// tc/nft/модуль не нашлись или ядро отказало: оператору нужна причина, а не 500.
+			// Настройка общая, применяется к каждому каналу со своими правилами.
 			if err := s.shaping.Update(ShapingSettings{Enabled: enabled, DownMbit: down, UpMbit: up, Auto: auto}); err != nil {
 				return result{}, httpErr(500, err.Error())
 			}
-			return ok(s.shaping.Status())
+			return ok(s.shaping.StatusFor(slot))
 		}),
 
 		// Блокировка BitTorrent. Тоже под /api/ и через PUT — чтобы проходила через awg-agent на ноде.
-		R("GET", "/api/torrent", false, a, func(c *rctx) (result, error) { return ok(s.torrent.Status()) }),
+		R("GET", "/api/torrent", false, a, func(c *rctx) (result, error) {
+			slot, err := querySlot(c)
+			if err != nil {
+				return result{}, err
+			}
+			return ok(s.torrent.StatusFor(slot))
+		}),
 
 		R("PUT", "/api/torrent", false, a, func(c *rctx) (result, error) {
+			slot, err := querySlot(c)
+			if err != nil {
+				return result{}, err
+			}
 			enabled, isBool := c.obj().Get2("enabled").(bool)
 			if !isBool {
 				return result{}, httpErr(400, "enabled должен быть true/false")
 			}
 			// nft не нашёлся или ядро отказало: оператору нужна причина, а не 500.
+			// Тумблер общий, но таблица у каждого канала своя и со своим iifname.
 			if err := s.torrent.Update(TorrentSettings{Enabled: enabled}); err != nil {
 				return result{}, httpErr(500, err.Error())
 			}
-			return ok(s.torrent.Status())
+			return ok(s.torrent.StatusFor(slot))
 		}),
 
 		R("GET", "/api/metrics", false, a, func(c *rctx) (result, error) {
@@ -627,14 +860,24 @@ func (s *Server) routes() []route {
 		}),
 		R("GET", "/api/monitor/job", false, a, func(c *rctx) (result, error) { return ok(s.monitorView()) }),
 
-		R("GET", "/awg/status", true, a, func(c *rctx) (result, error) { return ok(s.interfaceStatus()) }),
-
-		R("POST", "/awg/start", true, a, func(c *rctx) (result, error) {
-			st, err := s.startInterface()
+		R("GET", "/awg/status", true, a, func(c *rctx) (result, error) {
+			slot, err := querySlot(c)
 			if err != nil {
 				return result{}, err
 			}
-			return ok(st)
+			return ok(ifStatusView(slot, s.interfaceStatusFor(slot), slotRequested(c)))
+		}),
+
+		R("POST", "/awg/start", true, a, func(c *rctx) (result, error) {
+			slot, err := requestSlot(c)
+			if err != nil {
+				return result{}, err
+			}
+			st, err := s.startInterfaceFor(slot)
+			if err != nil {
+				return result{}, err
+			}
+			return ok(ifStatusView(slot, st, slotRequested(c)))
 		}),
 	}
 }

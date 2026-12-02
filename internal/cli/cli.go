@@ -5,6 +5,7 @@ package cli
 
 import (
 	"bufio"
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -19,6 +20,8 @@ import (
 
 	"github.com/maeneko/forgetting/internal/envfile"
 	"github.com/maeneko/forgetting/internal/jsjson"
+	"github.com/maeneko/forgetting/internal/tui"
+	tuisvc "github.com/maeneko/forgetting/internal/tui/service"
 )
 
 // ── Цвета ───────────────────────────────────────────────────────────────────
@@ -29,7 +32,6 @@ const (
 	cDim   = "\x1b[2m"
 	cGreen = "\x1b[32m"
 	cGrey  = "\x1b[90m"
-	cBlue  = "\x1b[34m"
 )
 
 func bold(s string) string  { return cBold + s + cReset }
@@ -493,16 +495,12 @@ func strOr(v any, def string) string {
 	return def
 }
 
-func (c *CLI) serviceLine(name string, menu bool) string {
+func (c *CLI) serviceLine(name string) string {
 	running := c.isRunning(name)
 	dot, info := grey("○"), grey("stopped")
 	if running {
 		dot = green("●")
-		if menu {
-			info = green("running") + dim(fmt.Sprintf("  pid %d", c.readPid(name)))
-		} else {
-			info = green("running") + fmt.Sprintf("  pid %d", c.readPid(name))
-		}
+		info = green("running") + fmt.Sprintf("  pid %d", c.readPid(name))
 	}
 	return fmt.Sprintf("  %s %-12s %s", dot, c.svc[name].label, info)
 }
@@ -527,7 +525,7 @@ func panelURL() string {
 func (c *CLI) status() {
 	fmt.Println()
 	for _, n := range c.all {
-		fmt.Println(c.serviceLine(n, false))
+		fmt.Println(c.serviceLine(n))
 	}
 	if contains(c.all, "ui") {
 		if u := panelURL(); u != "" {
@@ -788,16 +786,25 @@ func (c *CLI) confirmYes(q string) bool {
 
 // ── Точка входа ─────────────────────────────────────────────────────────────
 
-const usage = "Usage: cli <start|stop|restart|status|credentials [user|pass]|join <awgjoin://…|awgrelay://…> [--no-panel]|unjoin|rehome <хост[:порт]>|endpoint [<хост:порт>|off]|peers [drop <область>]|monitor <install|status|remove>|migrate <export [файл]|import <файл>|cancel>|update|reinstall|uninstall|panel [path new|off|<путь>]|log [seen] [поиск] [-n N]|metrics [token|revoke]|hub [legacy on|off|auto]|check>"
+const usage = "Usage: cli <start|stop|restart|status|credentials [user|pass]|join <awgjoin://…|awgrelay://…> [--no-panel]|unjoin|rehome <хост[:порт]>|endpoint [<хост:порт>|off]|slots [...|--json]|rotate [...|--json]|migrate-sen [...|--json]|peers [drop <область>]|monitor <install|status|remove>|migrate <export [файл]|import <файл>|cancel>|update|reinstall|uninstall|panel [path new|off|<путь>]|log [seen] [поиск] [-n N]|metrics [token|revoke]|hub [legacy on|off|auto]|check>"
 
 // Commands — команды оператора; main передаёт сюда всё, что не роль сервиса.
-var Commands = []string{"start", "stop", "restart", "status", "credentials", "join", "unjoin", "rehome", "endpoint", "peers", "monitor", "migrate", "update", "reinstall", "uninstall", "panel", "log", "metrics", "hub", "check"}
+var Commands = []string{"start", "stop", "restart", "status", "credentials", "join", "unjoin", "rehome", "endpoint", "slots", "rotate", "migrate-sen", "peers", "monitor", "migrate", "update", "reinstall", "uninstall", "panel", "log", "metrics", "hub", "check"}
 
-// Main выполняет команду CLI (args — без имени бинарника). Пусто — интерактивное меню.
+// Main выполняет команду CLI (args — без имени бинарника). Пусто — TUI.
 func Main(args []string) {
 	c := New()
 	if len(args) == 0 {
-		c.interactiveMenu()
+		opts := tui.Options{
+			Installer: func(action string) error {
+				c.runInstaller(action, false)
+				return nil
+			},
+		}
+		if err := tui.Run(context.Background(), tuisvc.NewLocal(), opts); err != nil {
+			errorf("  TUI: %v", err)
+			os.Exit(1)
+		}
 		return
 	}
 	arg := func(i int) (string, bool) {
@@ -841,6 +848,12 @@ func Main(args []string) {
 		c.rehome(sub, hasSub)
 	case "endpoint":
 		c.endpointCmd(sub, hasSub, args[1:])
+	case "slots":
+		c.slotsCmd(args[1:])
+	case "rotate":
+		c.rotateCmd(args[1:])
+	case "migrate-sen":
+		c.migrateSENCmd(args[1:])
 	case "migrate":
 		c.migrateCmd(sub, a2, hasA2)
 	case "peers":

@@ -1,0 +1,360 @@
+/*
+Copyright (c) 2026 Ivan Vasilev
+This source code is licensed under the MIT license found in the
+LICENSE file in the root directory of this source tree.
+*/
+/* Примитивы интерфейса: слоистые поверхности, крупные скругления, воздух, tonal-чипы.
+   Пиксельные размеры SenAWG не копируются — только логика: поверхность, тон, статус словом. */
+
+/* ───── Диалог ─────
+   Десктоп — по центру, максимум 560px; телефон — нижний лист на всю ширину с safe-area. */
+.ui-scrim {
+    position: fixed;
+    inset: 0;
+    z-index: 450;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: var(--space-4);
+    padding-top: calc(var(--space-4) + var(--safe-top));
+    padding-bottom: calc(var(--space-4) + var(--safe-bottom));
+    background: var(--scrim);
+    animation: ui-fade-in var(--motion-base) var(--ease-standard);
+}
+.ui-dialog {
+    position: relative;
+    width: 100%;
+    max-width: 560px;
+    max-height: calc(100dvh - var(--space-8) - var(--safe-top) - var(--safe-bottom));
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-4);
+    padding: var(--space-6);
+    background: var(--surface-sheet);
+    border-radius: var(--radius-card);
+    box-shadow: var(--elevation-3);
+    animation: ui-dialog-in var(--motion-base) var(--ease-emphasized-decelerate);
+}
+.ui-dialog > * { flex-shrink: 0; }
+.ui-dialog:focus { outline: none; }
+.ui-dialog-title {
+    margin: 0;
+    font-size: var(--headline-small-size);
+    line-height: var(--headline-small-line);
+    font-weight: var(--weight-regular);
+    color: var(--on-surface);
+    overflow-wrap: anywhere;
+}
+.ui-dialog-text {
+    margin: 0;
+    font-size: var(--body-medium-size);
+    line-height: var(--body-medium-line);
+    color: var(--on-surface-variant);
+}
+.ui-dialog-hint {
+    margin: 0;
+    font-size: var(--body-small-size);
+    line-height: var(--body-small-line);
+    color: var(--neutral-text);
+}
+.ui-dialog-actions {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: var(--space-2);
+    margin-top: var(--space-1);
+}
+
+@media (max-width: 599px) {
+    .ui-scrim { padding: 0; align-items: flex-end; }
+    .ui-dialog {
+        width: 100%;
+        max-width: none;
+        max-height: calc(100dvh - var(--safe-top) - var(--space-4));
+        border-radius: var(--radius-card) var(--radius-card) 0 0;
+        padding: var(--space-2) var(--space-4) calc(var(--space-5) + var(--safe-bottom));
+        gap: var(--space-3);
+        animation-name: ui-sheet-up;
+    }
+    /* Ручка листа: подсказывает, что окно прижато к низу. */
+    .ui-dialog::before {
+        content: '';
+        flex-shrink: 0;
+        width: 32px;
+        height: 4px;
+        margin: 0 auto var(--space-1);
+        border-radius: var(--radius-pill);
+        background: var(--outline);
+    }
+    .ui-dialog-actions .btn { flex: 1 1 auto; }
+}
+
+/* ───── Нижний лист ───── */
+.ui-sheet-scrim { align-items: flex-end; padding: 0; }
+.ui-sheet {
+    width: 100%;
+    max-width: 560px;
+    max-height: calc(100dvh - var(--safe-top) - var(--space-4));
+    display: flex;
+    flex-direction: column;
+    background: var(--surface-sheet);
+    border-radius: var(--radius-card) var(--radius-card) 0 0;
+    box-shadow: var(--elevation-3);
+    padding-bottom: var(--safe-bottom);
+    animation: ui-sheet-up var(--motion-base) var(--ease-emphasized-decelerate);
+}
+.ui-sheet:focus { outline: none; }
+.ui-sheet-handle {
+    flex-shrink: 0;
+    width: 32px;
+    height: 4px;
+    margin: var(--space-3) auto var(--space-1);
+    border-radius: var(--radius-pill);
+    background: var(--outline);
+}
+.ui-sheet-head {
+    flex-shrink: 0;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-3);
+    padding: var(--space-1) var(--space-3) var(--space-2) var(--space-6);
+}
+.ui-sheet-title {
+    margin: 0;
+    font-size: var(--title-medium-size);
+    line-height: var(--title-medium-line);
+    font-weight: var(--weight-medium);
+    color: var(--on-surface);
+}
+/* Тач-цель закрытия листа — 44×44, даже если мышь. */
+.ui-sheet-head .btn-icon { width: 44px; height: 44px; }
+.ui-sheet-body {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-1);
+    padding: var(--space-1) var(--space-3) var(--space-4);
+}
+.ui-sheet-foot {
+    flex-shrink: 0;
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-2);
+    padding: var(--space-3) var(--space-4) var(--space-4);
+    border-top: 1px solid var(--outline-variant);
+}
+@media (min-width: 600px) {
+    .ui-sheet { border-radius: var(--radius-card); margin-bottom: var(--space-4); }
+}
+
+/* ───── Карточка ───── */
+.ui-card {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-3);
+    padding: var(--space-5);
+    background: var(--surface-card);
+    border: 1px solid var(--outline-variant);
+    border-radius: var(--radius-card);
+    min-width: 0;
+}
+.ui-card--sunken { background: var(--surface-sunken); border-color: transparent; }
+.ui-card--accent { background: var(--primary-container); color: var(--on-primary-container); border-color: transparent; }
+.ui-card-head {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: var(--space-3);
+}
+.ui-card-titles { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.ui-card-title {
+    font-size: var(--title-small-size);
+    line-height: var(--title-small-line);
+    font-weight: var(--weight-medium);
+    color: var(--on-surface);
+    overflow-wrap: anywhere;
+}
+.ui-card-hint {
+    font-size: var(--body-small-size);
+    line-height: var(--body-small-line);
+    color: var(--neutral-text);
+}
+.ui-card-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+
+/* ───── Чип ───── */
+.ui-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    max-width: 100%;
+    padding: 4px 10px;
+    border-radius: var(--radius-pill);
+    font-size: var(--body-small-size);
+    line-height: var(--body-small-line);
+    font-weight: var(--weight-regular);
+    white-space: nowrap;
+}
+.ui-chip--neutral { background: var(--neutral-bg); color: var(--neutral-text); }
+.ui-chip--success { background: var(--success-bg); color: var(--success-text); }
+.ui-chip--warning { background: var(--tertiary-container); color: var(--on-tertiary-container); }
+.ui-chip--error   { background: var(--error-container); color: var(--on-error-container); }
+.ui-chip--accent  { background: var(--primary-container); color: var(--on-primary-container); }
+.ui-chip-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    flex-shrink: 0;
+    background: currentColor;
+}
+.ui-chip--neutral .ui-chip-dot { background: var(--neutral-dot); }
+.ui-chip--success .ui-chip-dot { background: var(--success-dot); }
+.ui-chip--warning .ui-chip-dot { background: var(--warn-dot); }
+.ui-chip--error   .ui-chip-dot { background: var(--error-dot); }
+.ui-chip--accent  .ui-chip-dot { background: var(--primary); }
+
+/* ───── Статус: точка + слово, цвет не единственный носитель ───── */
+.ui-status {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    font-size: var(--body-small-size);
+    line-height: var(--body-small-line);
+    color: var(--on-surface-variant);
+    white-space: nowrap;
+}
+.ui-status-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    flex-shrink: 0;
+    background: var(--status-neutral);
+    box-shadow: 0 0 0 3px var(--neutral-bg);
+}
+.ui-status[data-status="online"] .ui-status-dot { background: var(--status-success); box-shadow: 0 0 0 3px var(--success-bg); }
+.ui-status[data-status="warning"] .ui-status-dot { background: var(--status-warning); box-shadow: 0 0 0 3px var(--tertiary-container); }
+.ui-status[data-status="error"] .ui-status-dot { background: var(--status-error); box-shadow: 0 0 0 3px var(--error-container); }
+.ui-status-label { overflow: hidden; text-overflow: ellipsis; }
+
+/* ───── Сегменты ───── */
+.ui-segmented {
+    display: inline-flex;
+    max-width: 100%;
+    padding: 3px;
+    border-radius: var(--radius-pill);
+    background: var(--surface-sunken);
+    border: 1px solid var(--outline-variant);
+    gap: 2px;
+}
+.ui-segment {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    min-height: 36px;
+    padding: 0 14px;
+    border: 0;
+    border-radius: var(--radius-pill);
+    background: transparent;
+    font-family: var(--font);
+    font-size: var(--label-large-size);
+    line-height: var(--label-large-line);
+    font-weight: var(--weight-medium);
+    color: var(--on-surface-variant);
+    white-space: nowrap;
+    cursor: pointer;
+    transition: background var(--motion-fast) var(--ease-standard), color var(--motion-fast) var(--ease-standard);
+}
+.ui-segment[aria-checked="true"] {
+    background: var(--surface-card);
+    color: var(--on-surface);
+    box-shadow: var(--elevation-1);
+}
+.ui-segment:disabled { color: var(--disabled-content); cursor: default; }
+@media (pointer: coarse) { .ui-segment { min-height: 44px; } }
+
+/* ───── Скелетон ───── */
+.ui-skeleton {
+    display: block;
+    min-height: 12px;
+    border-radius: var(--radius-inner);
+    background: var(--surface-sunken);
+    animation: ui-pulse 1.4s var(--ease-standard) infinite;
+}
+@media (prefers-reduced-motion: reduce) { .ui-skeleton { animation: none; } }
+
+/* ───── Пара «подпись — значение» ───── */
+.ui-kv { display: flex; flex-direction: column; gap: var(--space-2); margin: 0; }
+.ui-kv-row {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: var(--space-4);
+    padding: var(--space-2) 0;
+    border-top: 1px solid var(--outline-variant);
+}
+.ui-kv-row:first-child { border-top: 0; }
+.ui-kv dt { font-size: var(--body-small-size); line-height: var(--body-small-line); color: var(--neutral-text); }
+.ui-kv dd { margin: 0; font-size: var(--body-medium-size); line-height: var(--body-medium-line); color: var(--on-surface); text-align: right; overflow-wrap: anywhere; }
+.ui-kv dd.ui-mono { font-family: var(--mono); font-size: var(--body-small-size); line-height: var(--body-small-line); }
+
+/* ───── Пустое состояние ───── */
+.ui-empty {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: var(--space-2);
+    padding: var(--space-10) var(--space-4);
+    text-align: center;
+}
+.ui-empty-icon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 44px;
+    height: 44px;
+    border-radius: 50%;
+    background: var(--surface-sunken);
+    color: var(--on-surface-variant);
+}
+.ui-empty-title {
+    margin: 0;
+    font-size: var(--title-small-size);
+    line-height: var(--title-small-line);
+    font-weight: var(--weight-medium);
+    color: var(--on-surface);
+}
+.ui-empty-text {
+    margin: 0;
+    max-width: 44ch;
+    font-size: var(--body-small-size);
+    line-height: var(--body-small-line);
+    color: var(--neutral-text);
+}
+.ui-empty-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: var(--space-2); margin-top: var(--space-1); }
+
+/* ───── Панель инструментов ───── */
+.ui-toolbar { gap: var(--space-2); }
+
+/* ───── Анимации ───── */
+@keyframes ui-fade-in { from { opacity: 0; } to { opacity: 1; } }
+@keyframes ui-dialog-in {
+    from { opacity: 0; transform: translateY(8px) scale(.98); }
+    to   { opacity: 1; transform: none; }
+}
+@keyframes ui-sheet-up {
+    from { opacity: 0; transform: translateY(24px); }
+    to   { opacity: 1; transform: none; }
+}
+@keyframes ui-pulse { 50% { opacity: .55; } }
+
+@media (prefers-reduced-motion: reduce) {
+    .ui-scrim, .ui-dialog, .ui-sheet { animation: none; }
+}

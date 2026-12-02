@@ -15,10 +15,12 @@ package ui
 // состоянию, как только до него можно достучаться (сразу при действии, при подключении ноды
 // и раз в минуту).
 //
-// Каждый проход заканчивается сведением пиров панели (PUT /api/peers/sync): awg-ctrl получает
-// полный список ключей, которые этой панели нужны на сервере, и снимает из её области всё
-// остальное. Область — id панели в owner пира («<panel>/m1/d2»): у ноды может быть своя панель
-// на том же awg-ctrl, чужих не трогаем. Удаляем только по такому списку, никогда по времени.
+// Каждый проход заканчивается сведением пиров панели по каждому каналу (PUT /api/peers/sync
+// со slot): awg-ctrl получает полный список ключей, которые этой панели нужны на этом канале,
+// и снимает из её области всё остальное. Область — id панели в owner пира («<panel>/m1/d2»):
+// у ноды может быть своя панель на том же awg-ctrl, чужих не трогаем. Удаляем только по
+// такому списку, никогда по времени. Каналы не смешиваются: ключ, нужный на sen0, не
+// удерживается на awg1 и наоборот.
 
 import (
 	"crypto/ed25519"
@@ -29,10 +31,13 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -137,21 +142,23 @@ type deviceRow struct {
 }
 
 type linkRow struct {
-	DeviceID   int64
-	ServerID   int
-	PeerPub    sql.NullString
-	IP         sql.NullString
-	PSK        sql.NullString
-	PSKPending int64
-	DevPub     string // linksToFix
-	MasterID   int64  // linksToFix
+	DeviceID     int64
+	ServerID     int
+	Slot         string
+	PeerPub      sql.NullString
+	IP           sql.NullString
+	PSK          sql.NullString
+	PSKPending   int64
+	EntrypointID sql.NullInt64 // точка входа канала (device_peers.entrypoint_id); NULL — из профиля
+	DevPub       string        // linksToFix
+	MasterID     int64         // linksToFix
 }
 
 const (
 	masterCols = "m.id, m.uuid, m.label, m.secret, m.device_limit, m.server_id, m.created_at, m.revoked_at, " +
 		"m.expires_at, m.traffic_limit_bytes, m.used_rx, m.used_tx, m.blocked_at, m.blocked_reason"
 	deviceCols = "id, master_id, device_id, device_name, platform, pub_key, auth_pub, created_at, last_seen, rekey_requested, version"
-	linkCols   = "device_id, server_id, peer_pub, ip, psk, psk_pending"
+	linkCols   = "device_id, server_id, slot, peer_pub, ip, psk, psk_pending, entrypoint_id"
 )
 
 // Причины блокировки мастер-ключа (master_keys.blocked_reason). expired и traffic — расчётные:
@@ -327,6 +334,15 @@ func newSub(a *App) (*Sub, error) {
 
 func (s *Sub) initSchema() error {
 	db := s.a.db
+	// Версия схемы: база новее панели — ошибка, иначе этот бинарник молча испортил бы
+	// незнакомые ему данные. 0 — база до 0.6 (ни sub_meta, ни версии ещё нет).
+	ver, err := s.schemaVersion()
+	if err != nil {
+		return err
+	}
+	if ver > schemaCurrent {
+		return fmt.Errorf("ui.db: схема v%d новее панели (v%d) — обновите панель или восстановите копию базы", ver, schemaCurrent)
+	}
 	if _, err := db.Exec(fmt.Sprintf(`
         CREATE TABLE IF NOT EXISTS master_keys (
             id           INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -373,17 +389,25 @@ func (s *Sub) initSchema() error {
             server_id INTEGER NOT NULL,
             PRIMARY KEY (master_id, server_id)
         );
-        -- Пир устройства на сервере. peer_pub — ключ, который сейчас стоит на сервере
-        -- (NULL — ещё не добавлен); расходится с devices.pub_key после смены ключа, пока
-        -- сервер не догнали. ip/psk — как их выдал awg-ctrl этого сервера.
+        -- Пир устройства на канале (slot) сервера. peer_pub — ключ, который сейчас стоит на
+        -- сервере (NULL — ещё не добавлен); расходится с devices.pub_key после смены ключа,
+        -- пока сервер не догнали. ip/psk — как их выдал awg-ctrl этого сервера. На одном
+        -- сервере у устройства по пиру на канал; state — active | draining (drain_until — до
+        -- какого времени канал ещё принимает трафик).
         CREATE TABLE IF NOT EXISTS device_peers (
             device_id   INTEGER NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
             server_id   INTEGER NOT NULL,
+            slot        TEXT    NOT NULL DEFAULT 'awg1',
+            state       TEXT    NOT NULL DEFAULT 'active',
+            drain_until INTEGER,
             peer_pub    TEXT,
             ip          TEXT,
             psk         TEXT,
             psk_pending INTEGER NOT NULL DEFAULT 0,
-            PRIMARY KEY (device_id, server_id)
+            -- Точка входа, по которой клиент канала ходит на сервер (entrypoints.id); NULL —
+            -- адрес берётся из профиля. Привязку ставит setPeerEntrypoint, upsert её не трогает.
+            entrypoint_id INTEGER,
+            PRIMARY KEY (device_id, server_id, slot)
         );
         -- Пиры, которые надо удалить с сервера, когда до него дотянемся.
         CREATE TABLE IF NOT EXISTS peer_tombstones (
@@ -414,6 +438,22 @@ func (s *Sub) initSchema() error {
         );
     `, defaultLimit)); err != nil {
 		return err
+	}
+	// Таблицы 0.6 (каналы, точки входа, переносы, обслуживание, ротация).
+	if _, err := db.Exec(networksSchema); err != nil {
+		return err
+	}
+	// Индексы device_peers: на старой таблице (до миграции) их ещё нельзя создать — колонки
+	// slot нет. Миграция создаст их сама после перестройки.
+	if ver >= schemaCurrent {
+		if _, err := db.Exec(devicePeersIndexes); err != nil {
+			return err
+		}
+		// rotation_runs_active_server появился позже v7: база уже на этой версии,
+		// migrateSchema не запустится, поэтому дубли закрываются и индекс создаётся здесь.
+		if err := rotationActiveServerIndex(db); err != nil {
+			return err
+		}
 	}
 	// Версия клиента — необязательное поле, добавленное позже.
 	if !hasColumn(db, "devices", "version") {
@@ -449,14 +489,22 @@ func (s *Sub) initSchema() error {
 			}
 		}
 	}
+	// Миграция схемы до 0.6 — до запросов ниже, которым нужны slot/state в device_peers.
+	// Повторный запуск безопасен: версия уже 6 — не делаем ничего.
+	if ver < schemaCurrent {
+		if err := s.migrateSchema(); err != nil {
+			return err
+		}
+	}
 	// Перенос со времени одного сервера (см. sub.ts).
 	if _, err := db.Exec(`
         INSERT OR IGNORE INTO master_servers (master_id, server_id)
             SELECT id, server_id FROM master_keys
             WHERE revoked_at IS NULL AND id NOT IN (SELECT master_id FROM master_servers);
-        INSERT OR IGNORE INTO device_peers (device_id, server_id, peer_pub)
-            SELECT d.id, m.server_id, d.pub_key FROM devices d JOIN master_keys m ON m.id = d.master_id
-            WHERE d.id NOT IN (SELECT device_id FROM device_peers);
+        INSERT OR IGNORE INTO device_peers (device_id, server_id, slot, peer_pub)
+            SELECT d.id, m.server_id, 'awg1', d.pub_key FROM devices d JOIN master_keys m ON m.id = d.master_id
+            WHERE NOT EXISTS (SELECT 1 FROM device_peers l
+                              WHERE l.device_id = d.id AND l.server_id = m.server_id AND l.slot = 'awg1');
     `); err != nil {
 		return err
 	}
@@ -512,8 +560,10 @@ func (s *Sub) deviceCount(q queryer, masterID int64) int64 {
 	return n
 }
 
+// linksOf — все пиры устройства, по серверам и каналам. Удаление устройства должно снять
+// пиры со всех каналов, поэтому фильтра по активному здесь нет.
 func (s *Sub) linksOf(q queryer, deviceID int64) []*linkRow {
-	rows, err := q.Query("SELECT "+linkCols+" FROM device_peers WHERE device_id = ? ORDER BY server_id", deviceID)
+	rows, err := q.Query("SELECT "+linkCols+" FROM device_peers WHERE device_id = ? ORDER BY server_id, slot", deviceID)
 	if err != nil {
 		return nil
 	}
@@ -521,7 +571,26 @@ func (s *Sub) linksOf(q queryer, deviceID int64) []*linkRow {
 	var out []*linkRow
 	for rows.Next() {
 		l := &linkRow{}
-		if rows.Scan(&l.DeviceID, &l.ServerID, &l.PeerPub, &l.IP, &l.PSK, &l.PSKPending) == nil {
+		if rows.Scan(&l.DeviceID, &l.ServerID, &l.Slot, &l.PeerPub, &l.IP, &l.PSK, &l.PSKPending, &l.EntrypointID) == nil {
+			out = append(out, l)
+		}
+	}
+	return out
+}
+
+// linksActive — пиры устройства только на активном канале каждого сервера: из них собирается
+// конфиг и ведётся сведение, чтобы каналы не смешивались.
+func (s *Sub) linksActive(q queryer, deviceID int64) []*linkRow {
+	rows, err := q.Query("SELECT "+linkCols+" FROM device_peers l WHERE l.device_id = ? AND "+activeSlotCond("l")+
+		" ORDER BY l.server_id", deviceID)
+	if err != nil {
+		return nil
+	}
+	defer rows.Close()
+	var out []*linkRow
+	for rows.Next() {
+		l := &linkRow{}
+		if rows.Scan(&l.DeviceID, &l.ServerID, &l.Slot, &l.PeerPub, &l.IP, &l.PSK, &l.PSKPending, &l.EntrypointID) == nil {
 			out = append(out, l)
 		}
 	}
@@ -548,9 +617,12 @@ func strs(q queryer, query string, args ...any) []string {
 	return out
 }
 
-func (s *Sub) linkSet(q queryer, peerPub, ip, psk any, pending int64, deviceID int64, serverID int) {
-	q.Exec("UPDATE device_peers SET peer_pub = ?, ip = ?, psk = ?, psk_pending = ? WHERE device_id = ? AND server_id = ?",
-		peerPub, ip, psk, pending, deviceID, serverID)
+func (s *Sub) linkSet(q queryer, peerPub, ip, psk any, pending int64, deviceID int64, serverID int, slot string) {
+	if slot == "" {
+		slot = slotDefault
+	}
+	q.Exec("UPDATE device_peers SET peer_pub = ?, ip = ?, psk = ?, psk_pending = ? WHERE device_id = ? AND server_id = ? AND slot = ?",
+		peerPub, ip, psk, pending, deviceID, serverID, slot)
 }
 
 func (s *Sub) tombCount(id int) int64 {
@@ -571,13 +643,20 @@ func masterAllowed(alias string) string {
 // keepOf — что панели нужно на сервере: текущий ключ каждого устройства и ключ, который там
 // стоит сейчас (расходится с текущим, пока смена ключа не догнала сервер). Устройства
 // заблокированных и просроченных ключей сюда не входят — sync снимает их пиры с сервера.
+//
+// draining-пиры старого канала входят в keep независимо от активного слота: перенос SEN
+// переключает active_slot сразу, а старый пир должен дожить до подтверждения нового ключа
+// (cleanup снимает его сам). Иначе sync удалил бы его раньше времени.
 func (s *Sub) keepOf(id int) []string {
 	t := now()
 	return strs(s.a.db, `
             SELECT d.pub_key AS pub FROM device_peers l JOIN devices d ON d.id = l.device_id
-            WHERE l.server_id = ? AND `+masterAllowed("d")+`
+            WHERE l.server_id = ? AND `+activeSlotCond("l")+` AND `+masterAllowed("d")+`
             UNION SELECT l.peer_pub FROM device_peers l JOIN devices d ON d.id = l.device_id
-            WHERE l.server_id = ? AND l.peer_pub IS NOT NULL AND `+masterAllowed("d"), id, t, id, t)
+            WHERE l.server_id = ? AND l.peer_pub IS NOT NULL AND `+activeSlotCond("l")+` AND `+masterAllowed("d")+`
+            UNION SELECT l.peer_pub FROM device_peers l JOIN devices d ON d.id = l.device_id
+            WHERE l.server_id = ? AND l.peer_pub IS NOT NULL AND l.state = '`+peerDraining+`' AND `+masterAllowed("d"),
+		id, t, id, t, id, t)
 }
 
 func ok2xx(st int) bool { return st >= 200 && st < 300 }
@@ -608,7 +687,14 @@ func (s *Sub) refreshProfile(id int, ctrl Ctrl) (bool, error) {
 	if _, isStr := field(r.Data, "endpoint").(string); !ok2xx(r.Status) || !isStr {
 		return false, nil
 	}
-	js := string(jsjson.MustMarshal(r.Data))
+	prof, ok := r.Data.(jsjson.Object)
+	if !ok {
+		return false, nil
+	}
+	// active_slot/slots[] — наши служебные поля, awg-ctrl о них не знает: без них каждый
+	// ответ сервера стирал бы выбранный канал. Верхние поля профиля — копия активного.
+	active, slots := s.profileSlots(int64(id))
+	js := string(jsjson.MustMarshal(withSlots(prof, active, slots)))
 	var cur string
 	if s.a.db.QueryRow("SELECT profile FROM server_profiles WHERE server_id = ?", id).Scan(&cur) != nil || cur != js {
 		s.a.db.Exec("INSERT INTO server_profiles (server_id, profile, updated_at) VALUES (?, ?, ?) ON CONFLICT(server_id) DO UPDATE SET profile = excluded.profile, updated_at = excluded.updated_at", id, js, now())
@@ -668,34 +754,38 @@ func (s *Sub) reconcileNow(id int) (err error) {
 	}
 
 	// Список пиров сервера — лениво, только если понадобится (409, потерянный ip/psk).
-	var listed map[string]jsjson.Object
-	onServer := func(pub string) (*peerInfo, error) {
-		if listed == nil {
-			r, err := ctrl("GET", "/api/peers", nil)
+	// Кеш по каналу: на разных слотах у сервера разные пиры, и один список на сервер
+	// смешал бы awg1 с sen0.
+	listed := map[string]map[string]jsjson.Object{}
+	onServer := func(pub, slot string) (*peerInfo, error) {
+		if listed[slot] == nil {
+			r, err := ctrl("GET", "/api/peers?slot="+url.QueryEscape(slot), nil)
 			if err != nil {
 				return nil, err
 			}
 			if !ok2xx(r.Status) {
-				return nil, fmt.Errorf("peers %d", r.Status)
+				return nil, fmt.Errorf("peers %s: %d", slot, r.Status)
 			}
-			listed = map[string]jsjson.Object{}
+			listed[slot] = map[string]jsjson.Object{}
 			for _, p := range arr(field(r.Data, "peers")) {
 				if o, ok := p.(jsjson.Object); ok {
 					if k, ok := o.Get2("pub_key").(string); ok {
-						listed[k] = o
+						listed[slot][k] = o
 					}
 				}
 			}
 		}
-		if p, ok := listed[pub]; ok {
+		if p, ok := listed[slot][pub]; ok {
 			return &peerInfo{p.Get2("ip"), p.Get2("psk_key")}, nil
 		}
 		return nil, nil
 	}
 	asPeer := func(d any) *peerInfo { return &peerInfo{field(d, "ip"), field(d, "psk_key")} }
 
+	// Надгробие не хранит канал (схему в этой задаче не меняем): удаляем с awg1, как и
+	// раньше, но теперь явно, чтобы не зависеть от умолчания ctrl.
 	for _, pub := range strs(s.a.db, "SELECT pub_key FROM peer_tombstones WHERE server_id = ?", id) {
-		r, err := ctrl("DELETE", "/api/peers/"+pubParam(pub), nil)
+		r, err := ctrl("DELETE", "/api/peers/"+pubParam(pub)+"?slot="+url.QueryEscape(slotDefault), nil)
 		if err != nil {
 			return err
 		}
@@ -707,9 +797,9 @@ func (s *Sub) reconcileNow(id int) (err error) {
 	}
 
 	rows, err := s.a.db.Query(`
-            SELECT l.device_id, l.server_id, l.peer_pub, l.ip, l.psk, l.psk_pending, d.pub_key AS dev_pub, d.master_id
+            SELECT l.device_id, l.server_id, l.slot, l.peer_pub, l.ip, l.psk, l.psk_pending, d.pub_key AS dev_pub, d.master_id
             FROM device_peers l JOIN devices d ON d.id = l.device_id
-            WHERE l.server_id = ? AND (l.peer_pub IS NULL OR l.peer_pub <> d.pub_key
+            WHERE l.server_id = ? AND `+activeSlotCond("l")+` AND (l.peer_pub IS NULL OR l.peer_pub <> d.pub_key
                                        OR l.ip IS NULL OR l.psk IS NULL OR l.psk_pending = 1)`, id)
 	if err != nil {
 		return err
@@ -717,7 +807,7 @@ func (s *Sub) reconcileNow(id int) (err error) {
 	var fix []*linkRow
 	for rows.Next() {
 		l := &linkRow{}
-		if rows.Scan(&l.DeviceID, &l.ServerID, &l.PeerPub, &l.IP, &l.PSK, &l.PSKPending, &l.DevPub, &l.MasterID) == nil {
+		if rows.Scan(&l.DeviceID, &l.ServerID, &l.Slot, &l.PeerPub, &l.IP, &l.PSK, &l.PSKPending, &l.DevPub, &l.MasterID) == nil {
 			fix = append(fix, l)
 		}
 	}
@@ -727,7 +817,7 @@ func (s *Sub) reconcileNow(id int) (err error) {
 	for _, l := range fix {
 		// nil — не вышло, попробуем в следующий проход; errGone — связь пропала, проход прекращаем.
 		add := func() (*peerInfo, error) {
-			r, err := ctrl("POST", "/api/peers", jsjson.Object{{Key: "pub_key", Val: l.DevPub},
+			r, err := ctrl("POST", "/api/peers", jsjson.Object{{Key: "slot", Val: l.Slot}, {Key: "pub_key", Val: l.DevPub},
 				{Key: "owner", Val: fmt.Sprintf("%s/m%d/d%d", s.panelID, l.MasterID, l.DeviceID)}})
 			if err != nil {
 				return nil, err
@@ -736,7 +826,7 @@ func (s *Sub) reconcileNow(id int) (err error) {
 			case ok2xx(r.Status):
 				return asPeer(r.Data), nil
 			case r.Status == 409: // уже добавлен, но ответ потерялся
-				return onServer(l.DevPub)
+				return onServer(l.DevPub, l.Slot)
 			case gone(r.Status):
 				return nil, errGone
 			}
@@ -750,7 +840,8 @@ func (s *Sub) reconcileNow(id int) (err error) {
 			peer, perr = add()
 		case l.PeerPub.String != l.DevPub:
 			// Ключ сменили, пока сервер был недоступен: тот же IP и PSK, новый ключ.
-			r, err := ctrl("PUT", "/api/peers/"+pubParam(l.PeerPub.String), jsjson.Object{{Key: "pub_key", Val: l.DevPub}})
+			r, err := ctrl("PUT", "/api/peers/"+pubParam(l.PeerPub.String)+"?slot="+url.QueryEscape(l.Slot),
+				jsjson.Object{{Key: "pub_key", Val: l.DevPub}})
 			if err != nil {
 				return err
 			}
@@ -760,13 +851,13 @@ func (s *Sub) reconcileNow(id int) (err error) {
 			case r.Status == 404: // старого пира на сервере уже нет
 				peer, perr = add()
 			case r.Status == 409:
-				peer, perr = onServer(l.DevPub)
+				peer, perr = onServer(l.DevPub, l.Slot)
 			case gone(r.Status):
 				perr = errGone
 			}
 		default:
 			// ip/psk не знаем или пир пропал с сервера
-			if peer, perr = onServer(l.DevPub); perr == nil && peer == nil {
+			if peer, perr = onServer(l.DevPub, l.Slot); perr == nil && peer == nil {
 				peer, perr = add()
 			}
 		}
@@ -781,7 +872,7 @@ func (s *Sub) reconcileNow(id int) (err error) {
 		}
 		var pend int64
 		if l.PSKPending == 1 {
-			r, err := ctrl("POST", "/api/peers/"+pubParam(l.DevPub)+"/psk", nil)
+			r, err := ctrl("POST", "/api/peers/"+pubParam(l.DevPub)+"/psk?slot="+url.QueryEscape(l.Slot), nil)
 			if err != nil {
 				return err
 			}
@@ -794,62 +885,25 @@ func (s *Sub) reconcileNow(id int) (err error) {
 				pend = 1 // пир на месте, PSK сменим позже
 			}
 		}
-		s.linkSet(s.a.db, l.DevPub, peer.ip, peer.psk, pend, l.DeviceID, id)
+		s.linkSet(s.a.db, l.DevPub, peer.ip, peer.psk, pend, l.DeviceID, id, l.Slot)
 	}
 	return s.syncPeers(id, ctrl)
 }
 
-// syncPeers — сведение пиров панели на сервере, в конце прохода и под его блокировкой.
+// syncPeers — сведение пиров панели по каждому каналу сервера, в конце прохода и под его
+// блокировкой. Каждый канал получает только свой keep: иначе sync sen0 снял бы пиры awg1
+// (и наоборот), а после switch — target-пиры раньше подтверждения ключа.
 func (s *Sub) syncPeers(id int, ctrl Ctrl) error {
-	keep := []any{}
-	for _, k := range s.keepOf(id) {
-		keep = append(keep, k)
-	}
-	r, err := ctrl("PUT", "/api/peers/sync", jsjson.Object{{Key: "owner", Val: s.panelID}, {Key: "keep", Val: keep}})
-	if err != nil {
-		return err
-	}
-	if ok2xx(r.Status) {
-		// Самолечение: ключ считается стоящим, а его нет — забываем и ставим заново следующим проходом.
-		// Заблокированные ключи не трогаем: их пиры сняты намеренно, а ip/psk в device_peers —
-		// последний известный конфиг, который клиент ещё увидит вместе с причиной блокировки.
-		present := map[string]bool{}
-		for _, p := range arr(field(r.Data, "present")) {
-			if ps, ok := p.(string); ok {
-				present[ps] = true
-			}
-		}
-		rows, err := s.a.db.Query(`
-            SELECT l.device_id, l.peer_pub FROM device_peers l JOIN devices d ON d.id = l.device_id
-            WHERE l.server_id = ? AND l.peer_pub = d.pub_key AND `+masterAllowed("d"), id, now())
+	lost := false
+	for _, slot := range s.syncSlots(id) {
+		slotLost, err := s.syncPeersSlot(id, ctrl, slot)
 		if err != nil {
 			return err
 		}
-		type settled struct {
-			dev int64
-			pub string
-		}
-		var all []settled
-		for rows.Next() {
-			var x settled
-			if rows.Scan(&x.dev, &x.pub) == nil {
-				all = append(all, x)
-			}
-		}
-		rows.Close()
-		lost := 0
-		for _, x := range all {
-			if present[x.pub] {
-				continue
-			}
-			s.linkSet(s.a.db, nil, nil, nil, 0, x.dev, id)
-			lost++
-		}
-		if lost > 0 {
-			go s.reconcile(id)
-		}
-	} else if r.Status != 400 && r.Status != 413 {
-		return nil // 400/413 — awg-ctrl старше sync: чистим, как раньше, одними надгробиями
+		lost = lost || slotLost
+	}
+	if lost {
+		go s.reconcile(id)
 	}
 	if s.tombCount(id) > 0 {
 		return nil
@@ -857,6 +911,106 @@ func (s *Sub) syncPeers(id int, ctrl Ctrl) error {
 	s.a.db.Exec("DELETE FROM master_servers WHERE server_id = ? AND master_id IN (SELECT id FROM master_keys WHERE revoked_at IS NOT NULL)", id)
 	s.a.db.Exec("DELETE FROM master_keys WHERE revoked_at IS NOT NULL AND id NOT IN (SELECT master_id FROM master_servers)")
 	return nil
+}
+
+// syncSlots — каналы, которые надо свести: активный, каналы из профиля и каналы, где уже
+// есть строки device_peers (профиль 0.5 не знал slots[] и видел только awg1).
+func (s *Sub) syncSlots(id int) []string {
+	seen := map[string]bool{}
+	var out []string
+	add := func(slot string) {
+		if slot == "" {
+			slot = slotDefault
+		}
+		if !seen[slot] {
+			seen[slot] = true
+			out = append(out, slot)
+		}
+	}
+	add(s.activeSlot(int64(id)))
+	_, slots := s.profileSlots(int64(id))
+	for _, slot := range slots {
+		add(slot)
+	}
+	for _, slot := range strs(s.a.db, "SELECT DISTINCT slot FROM device_peers WHERE server_id = ? ORDER BY slot", id) {
+		add(slot)
+	}
+	return out
+}
+
+// syncPeersSlot — один PUT /api/peers/sync для канала. Самолечение сверяет present только
+// этого канала: ключ, стоящий на awg1, не должен считаться потерянным на sen0. lost —
+// были забыты ключи, которых нет на канале (нужен ещё один проход).
+func (s *Sub) syncPeersSlot(id int, ctrl Ctrl, slot string) (lost bool, err error) {
+	slot, err = normSlot(slot)
+	if err != nil {
+		return false, err
+	}
+	keep := []any{}
+	for _, k := range s.keepOfSlot(id, slot) {
+		keep = append(keep, k)
+	}
+	r, err := ctrl("PUT", "/api/peers/sync", jsjson.Object{
+		{Key: "slot", Val: slot}, {Key: "owner", Val: s.panelID}, {Key: "keep", Val: keep},
+	})
+	if err != nil {
+		return false, err
+	}
+	if !ok2xx(r.Status) {
+		return false, nil // 400/413 — awg-ctrl старше sync: чистим, как раньше, одними надгробиями
+	}
+	// Самолечение: ключ считается стоящим, а его нет — забываем и ставим заново следующим проходом.
+	// Заблокированные ключи не трогаем: их пиры сняты намеренно, а ip/psk в device_peers —
+	// последний известный конфиг, который клиент ещё увидит вместе с причиной блокировки.
+	present := map[string]bool{}
+	for _, p := range arr(field(r.Data, "present")) {
+		if ps, ok := p.(string); ok {
+			present[ps] = true
+		}
+	}
+	rows, err := s.a.db.Query(`
+        SELECT l.device_id, l.peer_pub FROM device_peers l JOIN devices d ON d.id = l.device_id
+        WHERE l.server_id = ? AND l.slot = ? AND l.peer_pub = d.pub_key AND `+masterAllowed("d"), id, slot, now())
+	if err != nil {
+		return false, err
+	}
+	type settled struct {
+		dev int64
+		pub string
+	}
+	var all []settled
+	for rows.Next() {
+		var x settled
+		if rows.Scan(&x.dev, &x.pub) == nil {
+			all = append(all, x)
+		}
+	}
+	rows.Close()
+	for _, x := range all {
+		if present[x.pub] {
+			continue
+		}
+		s.linkSet(s.a.db, nil, nil, nil, 0, x.dev, id, slot)
+		lost = true
+	}
+	return lost, nil
+}
+
+// keepOfSlot — то, что нужно панели на одном канале: текущий ключ устройств и ключ, который
+// там стоит сейчас. Только active/draining: строки других состояний (и чужие каналы) в
+// sync этого канала не попадают.
+func (s *Sub) keepOfSlot(id int, slot string) []string {
+	slot, err := normSlot(slot)
+	if err != nil {
+		return nil
+	}
+	t := now()
+	return strs(s.a.db, `
+            SELECT d.pub_key AS pub FROM device_peers l JOIN devices d ON d.id = l.device_id
+            WHERE l.server_id = ? AND l.slot = ? AND l.state IN (?, ?) AND `+masterAllowed("d")+`
+            UNION SELECT l.peer_pub FROM device_peers l JOIN devices d ON d.id = l.device_id
+            WHERE l.server_id = ? AND l.slot = ? AND l.state IN (?, ?) AND l.peer_pub IS NOT NULL AND `+masterAllowed("d"),
+		id, slot, peerActive, peerDraining, t, id, slot, peerActive, peerDraining, t)
 }
 
 // forgetDevice — устройство удаляется: его пиров — в список на удаление, строку — из реестра.
@@ -918,33 +1072,123 @@ func (s *Sub) subHost(c *Ctx) string {
 	return strings.TrimSuffix(strings.TrimPrefix(c.hostname(), "["), "]")
 }
 
+// slotProfile — объект канала из slots[] по имени; nil — канала в профиле нет или он
+// записан одной строкой без настроек.
+func slotProfile(prof jsjson.Object, slot string) jsjson.Object {
+	if prof == nil || slot == "" {
+		return nil
+	}
+	for _, item := range arr(prof.Get2("slots")) {
+		obj, ok := item.(jsjson.Object)
+		if !ok {
+			continue
+		}
+		if name, _ := obj.Get2("name").(string); name == slot {
+			return obj
+		}
+	}
+	return nil
+}
+
+// endpointFor — адрес, который клиент канала получает в конфиге. Привязанная точка входа
+// (published|draining) важнее профиля на любом канале, включая awg1: без этого endpoint-
+// ротация на awg1 считалась бы успешной, не меняя конфиг. retired/пропавшая точка не
+// используется — warnf и откат на профиль. Дальше awg1 берёт верхний endpoint (так конфиг
+// старых серверов остаётся байт в байт), а затем endpoint канала из slots[]; прочие каналы —
+// наоборот: slots[slot].endpoint, затем верхний.
+func (s *Sub) endpointFor(prof jsjson.Object, l *linkRow) string {
+	if prof == nil || l == nil {
+		return ""
+	}
+	if l.EntrypointID.Valid {
+		if e := s.entrypoint(l.EntrypointID.Int64); e != nil {
+			if e.State == entrypointPublished || e.State == entrypointDraining {
+				return net.JoinHostPort(e.Host, strconv.Itoa(int(e.Port)))
+			}
+			warnf("sub: точка входа #%d канала %s выведена из работы — беру адрес канала", e.ID, l.Slot)
+		} else {
+			warnf("sub: точка входа #%d канала %s не найдена — беру адрес канала", l.EntrypointID.Int64, l.Slot)
+		}
+	}
+	top, _ := prof.Get2("endpoint").(string)
+	var slotEP string
+	if sp := slotProfile(prof, l.Slot); sp != nil {
+		slotEP, _ = sp.Get2("endpoint").(string)
+	}
+	if l.Slot == slotDefault {
+		if top != "" {
+			return top
+		}
+		return slotEP
+	}
+	if slotEP != "" {
+		return slotEP
+	}
+	return top
+}
+
+// configServer — сервер в конфиге устройства. nil — сервер пропустить: профиля нет или у
+// пира ещё не известны ключ/ip/psk. Порядок полей фиксирован: от него зависит rev, а по rev
+// клиент решает, пересоздавать ли туннель.
+func (s *Sub) configServer(prof jsjson.Object, l *linkRow) jsjson.Object {
+	if l == nil || prof == nil || !l.PeerPub.Valid || !l.IP.Valid || l.IP.String == "" ||
+		!l.PSK.Valid || l.PSK.String == "" {
+		return nil
+	}
+	// Поле, которого в профиле нет, JSON.stringify опустил бы (undefined) — опускаем и мы:
+	// от этого зависит rev.
+	e := jsjson.Object{{Key: "id", Val: l.ServerID}}
+	// Настройки канала: у awg1 верхние поля профиля (он и есть профиль), у остальных —
+	// объект slots[] с откатом на верхние.
+	from := func(k string) (any, bool) {
+		if l.Slot != slotDefault {
+			if sp := slotProfile(prof, l.Slot); sp != nil {
+				if v, ok := sp.Get(k); ok {
+					return v, true
+				}
+			}
+		}
+		return prof.Get(k)
+	}
+	pf := func(k string) {
+		if v, ok := prof.Get(k); ok {
+			e = append(e, jsjson.KV{Key: k, Val: v})
+		}
+	}
+	pf("name")
+	// endpoint: разрешённый адрес канала; если разрешить не удалось (в профиле null или не
+	// строка) — прежнее значение профиля, как отдавал старый бинарник.
+	if ep := s.endpointFor(prof, l); ep != "" {
+		e = append(e, jsjson.KV{Key: "endpoint", Val: ep})
+	} else if v, ok := prof.Get("endpoint"); ok {
+		e = append(e, jsjson.KV{Key: "endpoint", Val: v})
+	}
+	if v, ok := from("server_pub"); ok {
+		e = append(e, jsjson.KV{Key: "server_pub", Val: v})
+	}
+	e = append(e, jsjson.KV{Key: "psk", Val: l.PSK.String}, jsjson.KV{Key: "address", Val: l.IP.String + "/32"})
+	for _, k := range []string{"dns", "keepalive", "mtu", "gen", "awg"} {
+		if v, ok := from(k); ok {
+			e = append(e, jsjson.KV{Key: k, Val: v})
+		}
+	}
+	return e
+}
+
 // buildConfig — в servers[] только серверы, где уже стоит текущий ключ устройства и известны
 // ip/psk. rev меняется при любом изменении; клиент по нему решает, трогать ли туннель.
 // Ограничения ключа (срок, лимит, блокировка) — top-level: серверы остаются на месте, клиент
 // узнаёт причину отказа вместо 502 unavailable (его он считает временным).
 func (s *Sub) buildConfig(dev *deviceRow, c *Ctx) jsjson.Object {
 	list := []any{}
-	for _, l := range s.linksOf(s.a.db, dev.ID) {
+	for _, l := range s.linksActive(s.a.db, dev.ID) {
 		prof := s.storedProfile(l.ServerID)
-		if prof == nil || !l.PeerPub.Valid || l.PeerPub.String != dev.PubKey || !l.IP.Valid || l.IP.String == "" || !l.PSK.Valid || l.PSK.String == "" {
+		if prof == nil || !l.PeerPub.Valid || l.PeerPub.String != dev.PubKey {
 			continue
 		}
-		// Поле, которого в профиле нет, JSON.stringify опустил бы (undefined) — опускаем и мы:
-		// от этого зависит rev.
-		e := jsjson.Object{{Key: "id", Val: l.ServerID}}
-		pf := func(k string) {
-			if v, ok := prof.Get(k); ok {
-				e = append(e, jsjson.KV{Key: k, Val: v})
-			}
+		if e := s.configServer(prof, l); e != nil {
+			list = append(list, e)
 		}
-		pf("name")
-		pf("endpoint")
-		pf("server_pub")
-		e = append(e, jsjson.KV{Key: "psk", Val: l.PSK.String}, jsjson.KV{Key: "address", Val: l.IP.String + "/32"})
-		for _, k := range []string{"dns", "keepalive", "mtu", "gen", "awg"} {
-			pf(k)
-		}
-		list = append(list, e)
 	}
 	cfg := jsjson.Object{
 		{Key: "rekey", Val: dev.RekeyRequested == 1},
@@ -1246,7 +1490,9 @@ func (s *Sub) register(c *Ctx) error {
 		}
 		rowID, _ = res.LastInsertId()
 		for _, sid := range serverIDs {
-			if _, err := tx.Exec("INSERT OR IGNORE INTO device_peers (device_id, server_id) VALUES (?, ?)", rowID, sid); err != nil {
+			// Новый пир — на активном канале сервера, а не всегда на awg1.
+			if _, err := tx.Exec("INSERT OR IGNORE INTO device_peers (device_id, server_id, slot) VALUES (?, ?, ?)",
+				rowID, sid, s.activeSlotQ(tx, int64(sid))); err != nil {
 				return err
 			}
 		}

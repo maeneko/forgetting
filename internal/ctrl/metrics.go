@@ -24,6 +24,7 @@ type metricsCache struct {
 }
 
 type metricsPeer struct {
+	Slot     string  `json:"slot"`
 	Kind     string  `json:"kind"`
 	Name     string  `json:"name"`
 	IP       string  `json:"ip"`
@@ -32,6 +33,19 @@ type metricsPeer struct {
 	Tx       float64 `json:"tx"`
 	Priority string  `json:"priority"`
 	Torrent  bool    `json:"torrent"`
+}
+
+type metricsSlot struct {
+	Slot  string `json:"slot"`
+	Kind  string `json:"kind"`
+	Up    bool   `json:"up"`
+	Peers struct {
+		Total  int `json:"total"`
+		Online int `json:"online"`
+	} `json:"peers"`
+	RxBytes float64   `json:"rx_bytes"`
+	TxBytes float64   `json:"tx_bytes"`
+	Link    linkStats `json:"link"`
 }
 
 type metricsHost struct {
@@ -69,10 +83,13 @@ type metricsBody struct {
 	Torrent TorrentStatus `json:"torrent"`
 	Host    *metricsHost  `json:"host"`
 	List    []metricsPeer `json:"list"`
+	Slots   []metricsSlot `json:"slots"`
 }
 
-func (s *Server) linkCounter(name string) float64 {
-	b, err := os.ReadFile("/sys/class/net/" + s.iface + "/statistics/" + name)
+func (s *Server) linkCounter(name string) float64 { return s.linkCounterFor(s.defaultSlotName(), name) }
+
+func (s *Server) linkCounterFor(slot, name string) float64 {
+	b, err := os.ReadFile("/sys/class/net/" + s.ifaceFor(slot) + "/statistics/" + name)
 	if err != nil {
 		return 0
 	}
@@ -124,46 +141,77 @@ func readHost() *metricsHost {
 }
 
 func (s *Server) collectMetrics() (*metricsBody, error) {
-	st := s.interfaceStatus()
-	stats := map[string]peerStat{}
-	if st.Up {
-		stats = s.getPeersData()
+	// По каналу: таблицы torrent у awg1 и SEN раздельные, смешивать метки нельзя.
+	torrentBySlot := map[string]map[string]bool{}
+	for _, name := range s.slotNames() {
+		torrentBySlot[name] = s.torrent.SeenSetFor(name) // до запросов к базе
 	}
-	torrent := s.torrent.SeenSet() // до запроса: внутри цикла по строкам — ни базы, ни nft
+
+	type userM struct{ name, ip, pub string }
+	users := []userM{}
 	rows, err := s.db.Query("SELECT name, ip, pub_key FROM users WHERE vpn_key != ''")
 	if err != nil {
 		return nil, err
 	}
-	b := &metricsBody{Up: st.Up, Gen: s.cfg().Gen, List: []metricsPeer{}}
 	for rows.Next() {
-		var n, ip, pub string
-		if err := rows.Scan(&n, &ip, &pub); err != nil {
+		var u userM
+		if err := rows.Scan(&u.name, &u.ip, &u.pub); err != nil {
 			rows.Close()
 			return nil, err
 		}
-		ps := stats[pub]
-		b.List = append(b.List, metricsPeer{"user", n, ip, ps.Online, orZero(ps.Rx), orZero(ps.Tx), s.shaping.PriorityOf(ip), torrent[ip]})
+		users = append(users, u)
 	}
 	rows.Close()
-	devs, err := s.peersAll()
-	if err != nil {
-		return nil, err
-	}
-	for _, p := range devs {
-		ps := stats[p.PubKey]
-		b.List = append(b.List, metricsPeer{"device", "", p.IP, ps.Online, orZero(ps.Rx), orZero(ps.Tx), s.shaping.PriorityOf(p.IP), torrent[p.IP]})
-	}
-	b.Peers.Total = st.Peers
-	for _, ps := range stats {
-		if ps.Online {
-			b.Peers.Online++
+
+	b := &metricsBody{Gen: s.cfg().Gen, List: []metricsPeer{}, Slots: []metricsSlot{}}
+	for _, name := range s.slotNames() {
+		sl, ok := s.slotByName(name)
+		if !ok {
+			continue
 		}
-		b.RxBytes += orZero(ps.Rx)
-		b.TxBytes += orZero(ps.Tx)
-	}
-	b.Link = linkStats{
-		s.linkCounter("rx_bytes"), s.linkCounter("tx_bytes"), s.linkCounter("rx_packets"), s.linkCounter("tx_packets"),
-		s.linkCounter("rx_dropped"), s.linkCounter("tx_dropped"), s.linkCounter("rx_errors"), s.linkCounter("tx_errors"),
+		st := s.interfaceStatusFor(name)
+		stats := map[string]peerStat{}
+		if st.Up {
+			stats = s.getPeersDataFor(name)
+		}
+		ms := metricsSlot{Slot: name, Kind: sl.Kind, Up: st.Up}
+		torrent := torrentBySlot[name]
+		// users живут только на awg1; SEN — свои пиры.
+		if name == s.defaultSlotName() {
+			for _, u := range users {
+				ps := stats[u.pub]
+				b.List = append(b.List, metricsPeer{name, "user", u.name, u.ip, ps.Online,
+					orZero(ps.Rx), orZero(ps.Tx), s.shaping.PriorityOfSlot(name, u.ip), torrent[u.ip]})
+			}
+		}
+		devs, err := s.peersBySlot(name)
+		if err != nil {
+			return nil, err
+		}
+		for _, p := range devs {
+			ps := stats[p.PubKey]
+			b.List = append(b.List, metricsPeer{name, "device", "", p.IP, ps.Online,
+				orZero(ps.Rx), orZero(ps.Tx), s.shaping.PriorityOfSlot(name, p.IP), torrent[p.IP]})
+		}
+		ms.Peers.Total = st.Peers
+		for _, ps := range stats {
+			if ps.Online {
+				ms.Peers.Online++
+			}
+			ms.RxBytes += orZero(ps.Rx)
+			ms.TxBytes += orZero(ps.Tx)
+		}
+		ms.Link = linkStats{
+			s.linkCounterFor(name, "rx_bytes"), s.linkCounterFor(name, "tx_bytes"),
+			s.linkCounterFor(name, "rx_packets"), s.linkCounterFor(name, "tx_packets"),
+			s.linkCounterFor(name, "rx_dropped"), s.linkCounterFor(name, "tx_dropped"),
+			s.linkCounterFor(name, "rx_errors"), s.linkCounterFor(name, "tx_errors"),
+		}
+		b.Slots = append(b.Slots, ms)
+		// Верхние поля — по-прежнему awg1: имена существующих серий не меняются.
+		if name == s.defaultSlotName() {
+			b.Up, b.Peers, b.RxBytes, b.TxBytes, b.Link = ms.Up, ms.Peers, ms.RxBytes, ms.TxBytes, ms.Link
+		}
 	}
 	b.Shaping = s.shaping.Status()
 	b.Torrent = s.torrent.Status()

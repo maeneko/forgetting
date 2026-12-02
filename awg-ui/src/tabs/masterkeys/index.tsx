@@ -13,6 +13,7 @@ import { IcoPlus, IcoTrash, IcoCopy, IcoQR, IcoKey, IcoRefresh, IcoSettings, Ico
 import ServerPicker, { serverName } from '../../components/ServerPicker';
 import PriorityChip from '../../components/PriorityChip';
 import TorrentChip from '../../components/TorrentChip';
+import { Dialog } from '../../components/ui';
 import BulkServersModal from './BulkServersModal';
 import './masterkeys.css';
 import '../users/load-state.css';
@@ -167,7 +168,6 @@ export default function MasterKeysPage({ token, showMsg }: PageProps) {
     const [saving, setSaving]   = useState(false);
     const savingRef             = useRef(false);
     const openerRef             = useRef<HTMLElement | null>(null);
-    const modalRef              = useRef<HTMLDivElement>(null);
     // Меню «⋮» ключа или устройства. position: fixed по кнопке: .table-card прокручивается вбок
     // и обрезал бы меню у нижних строк. full — в меню ключа и «Скопировать ссылку» (в таблице;
     // в карточке на телефоне ссылка — отдельной кнопкой).
@@ -372,43 +372,6 @@ export default function MasterKeysPage({ token, showMsg }: PageProps) {
         try { await fn(); showMsg(ok); await load(); }
         catch (e) { setMkErr({ general: errText(e) }); }
     }, [showMsg, load]);
-
-    // Фокус-трап, Escape, клик по подложке и блокировка прокрутки страницы под модалкой.
-    useEffect(() => {
-        if (tools === null) return;
-        const opener = openerRef.current;
-        const main = document.querySelector<HTMLElement>('.main');
-        const prevMain = main?.style.overflow ?? '';
-        const prevBody = document.body.style.overflow;
-        if (main) main.style.overflow = 'hidden';
-        document.body.style.overflow = 'hidden';
-        const focusables = () => [...(modalRef.current?.querySelectorAll<HTMLElement>(
-            'button:not([disabled]), input:not([disabled]), select:not([disabled]), [href], [tabindex]:not([tabindex="-1"])') ?? [])]
-            .filter(el => el.offsetParent !== null);
-        modalRef.current?.focus();
-        const onKey = (e: KeyboardEvent) => {
-            if (e.key === 'Escape') {
-                e.preventDefault();
-                if (!savingRef.current) closeSettings();
-                return;
-            }
-            if (e.key !== 'Tab') return;
-            const list = focusables();
-            if (!list.length) return;
-            const first = list[0], last = list[list.length - 1];
-            const active = document.activeElement as HTMLElement | null;
-            const inside = active ? modalRef.current?.contains(active) : false;
-            if (!e.shiftKey && (!inside || active === last)) { e.preventDefault(); first.focus(); }
-            else if (e.shiftKey && (!inside || active === first)) { e.preventDefault(); last.focus(); }
-        };
-        document.addEventListener('keydown', onKey);
-        return () => {
-            document.removeEventListener('keydown', onKey);
-            if (main) main.style.overflow = prevMain;
-            document.body.style.overflow = prevBody;
-            requestAnimationFrame(() => opener?.focus?.());
-        };
-    }, [tools, closeSettings]);
 
     useEffect(() => { if (token) load(); }, [token, load]);
 
@@ -1072,43 +1035,53 @@ export default function MasterKeysPage({ token, showMsg }: PageProps) {
                 const k = keys.find(x => x.id === tools);
                 if (!k) return null;
                 return (
-                    <div className="node-scrim mk-scrim" onClick={e => { if (e.target === e.currentTarget) closeSettings(); }}>
-                        <div className="node-modal mk-modal" role="dialog" aria-modal="true" aria-labelledby="mk-modal-title"
-                            ref={modalRef} tabIndex={-1} onClick={e => e.stopPropagation()}>
-                            <header className="mk-modal-head">
-                                <h2 className="mk-modal-title" id="mk-modal-title">Настройки: {k.label}</h2>
-                                <button className="btn-icon mk-modal-x" aria-label="Закрыть" onClick={closeSettings}><IcoClose /></button>
-                            </header>
-                            <div className="mk-modal-body">{settingsBody(k)}</div>
-                            <footer className="mk-modal-foot">
-                                {mkErr.general && !mkErr.date && !mkErr.amount && (
-                                    <p className="mk-lim-err mk-modal-err" role="alert">{mkErr.general}</p>
-                                )}
-                                <div className="mk-modal-actions">
-                                    <button className="btn btn--text" onClick={closeSettings}>Отмена</button>
-                                    <button className="btn btn--primary" onClick={() => saveSettings(k)} disabled={saving}>
-                                        {saving ? 'Сохранение…' : 'Сохранить'}
-                                    </button>
-                                </div>
-                            </footer>
-                        </div>
-                    </div>
+                    <Dialog
+                        onClose={closeSettings}
+                        labelledBy="mk-modal-title"
+                        className="node-modal mk-modal"
+                        scrimClassName="node-scrim mk-scrim"
+                        bare
+                        closeOnEscape={!saving}
+                        closeOnScrim={!saving}
+                        returnFocusTo={openerRef.current}
+                    >
+                        <header className="mk-modal-head">
+                            <h2 className="mk-modal-title" id="mk-modal-title">Настройки: {k.label}</h2>
+                            <button className="btn-icon mk-modal-x" aria-label="Закрыть" onClick={closeSettings}><IcoClose /></button>
+                        </header>
+                        <div className="mk-modal-body">{settingsBody(k)}</div>
+                        <footer className="mk-modal-foot">
+                            {mkErr.general && !mkErr.date && !mkErr.amount && (
+                                <p className="mk-lim-err mk-modal-err" role="alert">{mkErr.general}</p>
+                            )}
+                            <div className="mk-modal-actions">
+                                <button className="btn btn--text" onClick={closeSettings}>Отмена</button>
+                                <button className="btn btn--primary" onClick={() => saveSettings(k)} disabled={saving}>
+                                    {saving ? 'Сохранение…' : 'Сохранить'}
+                                </button>
+                            </div>
+                        </footer>
+                    </Dialog>
                 );
             })()}
 
             {modal && (
-                <div className="qr-backdrop" onClick={() => setModal(null)}>
-                    <div className="qr-card" onClick={e => e.stopPropagation()}>
-                        <p className="qr-name">{modal.label}</p>
-                        <img className="qr-img" src={modal.dataUrl} alt="QR" title="Нажми чтобы скопировать sen:// ссылку"
-                            onClick={async () => { await copyText(modal.link); showMsg('Ссылка скопирована'); }} />
-                        <p className="qr-hint">Отсканируй в SenAWG · нажми на QR чтобы скопировать{modal.tls ? '' : ' · без TLS'}</p>
-                        <div className="qr-actions">
-                            <button className="btn btn--text" onClick={() => setModal(null)}>Закрыть</button>
-                            <button className="btn btn--primary" onClick={async () => { await copyText(modal.link); showMsg('Ссылка скопирована'); }}><IcoCopy /> Скопировать</button>
-                        </div>
+                <Dialog
+                    onClose={() => setModal(null)}
+                    bare
+                    className="qr-card"
+                    scrimClassName="qr-backdrop"
+                    label={`QR-код ${modal.label}`}
+                >
+                    <p className="qr-name">{modal.label}</p>
+                    <img className="qr-img" src={modal.dataUrl} alt="QR" title="Нажми чтобы скопировать sen:// ссылку"
+                        onClick={async () => { await copyText(modal.link); showMsg('Ссылка скопирована'); }} />
+                    <p className="qr-hint">Отсканируй в SenAWG · нажми на QR чтобы скопировать{modal.tls ? '' : ' · без TLS'}</p>
+                    <div className="qr-actions">
+                        <button className="btn btn--text" onClick={() => setModal(null)}>Закрыть</button>
+                        <button className="btn btn--primary" onClick={async () => { await copyText(modal.link); showMsg('Ссылка скопирована'); }}><IcoCopy /> Скопировать</button>
                     </div>
-                </div>
+                </Dialog>
             )}
         </>
     );

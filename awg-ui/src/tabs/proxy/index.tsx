@@ -6,6 +6,7 @@ import axios from 'axios';
 import { apiFetch, copyText, type PageProps, type MTProtoStatus } from '../../lib/shared';
 import { qrDataUrl } from '../../lib/qr';
 import { IcoPlus, IcoPower, IcoQR, IcoTrash, IcoCopy, IcoShield, IcoTelegram } from '../../components/icons';
+import { Dialog } from '../../components/ui';
 import './proxy.css';
 
 // Поля свежего awg-ctrl. Старый бэкенд их не отдаёт, поэтому все необязательные:
@@ -160,7 +161,8 @@ export default function ProxyPage({ token, showMsg }: PageProps) {
     const linkReason = link ? '' : (mst?.link_reason
         ?? (running ? '' : mst?.binary ? 'прокси остановлен' : 'нужен бинарник mtg'));
     const fw = mst?.firewall;
-    const fwWarn = !!fw && (fw.backend === 'none' || fw.port_open === false);
+    // backend 'none' — фаервола нет, порт открыт по умолчанию. Предупреждать не о чем.
+    const fwWarn = !!fw && fw.port_open === false;
     const changed = !!mst && (portN !== mst.port || host.trim() !== (mst.host ?? ''));
 
     const state: StateView | null = !mst ? null
@@ -503,23 +505,26 @@ export default function ProxyPage({ token, showMsg }: PageProps) {
             )}
 
             {qr && (
-                <div className="qr-backdrop" onClick={() => setQr(null)}>
-                    <div className="qr-card proxy-qr-dialog" role="dialog" aria-modal="true"
-                        aria-labelledby="proxy-qr-title" onClick={e => e.stopPropagation()}>
-                        <p className="qr-name" id="proxy-qr-title">Telegram-прокси</p>
-                        <button className="proxy-qr-shot" onClick={() => copyLink(qr.link)}
-                            aria-label="Скопировать ссылку на прокси">
-                            <img className="qr-img" src={qr.dataUrl} alt="" />
+                <Dialog
+                    onClose={() => setQr(null)}
+                    bare
+                    className="qr-card proxy-qr-dialog"
+                    scrimClassName="qr-backdrop"
+                    labelledBy="proxy-qr-title"
+                >
+                    <p className="qr-name" id="proxy-qr-title">Telegram-прокси</p>
+                    <button className="proxy-qr-shot" onClick={() => copyLink(qr.link)}
+                        aria-label="Скопировать ссылку на прокси">
+                        <img className="qr-img" src={qr.dataUrl} alt="" />
+                    </button>
+                    <p className="qr-hint">Отсканируйте в Telegram. Нажмите на код, чтобы скопировать ссылку.</p>
+                    <div className="qr-actions">
+                        <button className="btn btn--text" onClick={() => setQr(null)}>Закрыть</button>
+                        <button className="btn btn--tonal" onClick={() => copyLink(qr.link)}>
+                            <IcoCopy /> Скопировать ссылку
                         </button>
-                        <p className="qr-hint">Отсканируйте в Telegram. Нажмите на код, чтобы скопировать ссылку.</p>
-                        <div className="qr-actions">
-                            <button className="btn btn--text" onClick={() => setQr(null)}>Закрыть</button>
-                            <button className="btn btn--tonal" onClick={() => copyLink(qr.link)}>
-                                <IcoCopy /> Скопировать ссылку
-                            </button>
-                        </div>
                     </div>
-                </div>
+                </Dialog>
             )}
         </div>
     );

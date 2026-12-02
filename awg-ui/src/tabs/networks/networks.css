@@ -1,0 +1,587 @@
+/*
+Copyright (c) 2026 Ivan Vasilev
+This source code is licensed under the MIT license found in the
+LICENSE file in the root directory of this source tree.
+*/
+/* Стили вкладки «Сети»: колонка серверов слева, каналы и их содержимое справа.
+   Общая дизайн-система — в App.css, примитивы — components/ui/ui.css.
+   Плотные таблицы на десктопе (общий .table-card сам прячется уже на 840px),
+   на телефоне — карточки; горизонтального скролла нет нигде. */
+
+/* ── Пояснение и панель над списком ────────────────────────────────────────── */
+.net-page {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-5);
+    min-width: 0;
+}
+.net-intro {
+    margin: 0;
+    max-width: 78ch;
+    font-size: var(--body-medium-size); line-height: var(--body-medium-line);
+    color: var(--on-surface-variant);
+}
+
+.net-toolbar { justify-content: space-between; }
+.net-summary {
+    margin: 0;
+    font-size: var(--body-small-size); line-height: var(--body-small-line);
+    color: var(--neutral-text);
+}
+
+/* ── Сетка: серверы слева, детали справа ───────────────────────────────────── */
+.net {
+    display: grid;
+    grid-template-columns: minmax(220px, 300px) minmax(0, 1fr);
+    gap: var(--space-4);
+    align-items: start;
+    min-width: 0;
+}
+
+.net-h {
+    margin: 0;
+    font-size: var(--title-small-size); line-height: var(--title-small-line);
+    font-weight: var(--weight-medium);
+    color: var(--on-surface);
+}
+.net-note {
+    font-size: var(--body-small-size); line-height: var(--body-small-line);
+    color: var(--neutral-text);
+}
+.net-mono { font-family: var(--mono); font-size: inherit; font-weight: inherit; }
+
+/* ── Колонка серверов ──────────────────────────────────────────────────────── */
+.net-side {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-2);
+    min-width: 0;
+}
+.net-side-head {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: var(--space-2);
+    padding: 0 var(--space-1);
+}
+.net-servers {
+    list-style: none;
+    margin: 0; padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-1);
+}
+.net-server {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-1);
+    width: 100%;
+    min-height: 44px;
+    padding: var(--space-3);
+    text-align: left;
+    font-family: var(--font);
+    color: var(--on-surface);
+    background: var(--surface-card);
+    border: 1px solid var(--outline-variant);
+    border-radius: var(--radius-inner);
+    cursor: pointer;
+    transition: background var(--motion-fast) var(--ease-standard),
+                border-color var(--motion-fast) var(--ease-standard);
+}
+.net-server:hover { border-color: var(--outline); }
+.net-server:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+/* Выбранный сервер: заливка роли, а не полоска сбоку. */
+.net-server.is-on {
+    background: var(--primary-container);
+    color: var(--on-primary-container);
+    border-color: transparent;
+}
+.net-server-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-2);
+    min-width: 0;
+}
+.net-server-name {
+    font-size: var(--title-small-size); line-height: var(--title-small-line);
+    font-weight: var(--weight-medium);
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.net-server-meta {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 4px var(--space-2);
+    font-size: var(--body-small-size); line-height: var(--body-small-line);
+    color: var(--neutral-text);
+}
+.net-server.is-on .net-server-meta { color: var(--on-primary-container); }
+.net-server-meta b { font-family: var(--mono); font-weight: var(--weight-regular); }
+/* Очередь переносов — тёплый tertiary прямо в строке меты: заметно, но не спорит с точкой связи. */
+.net-queue { color: var(--on-tertiary-container); }
+
+/* ── Детали сервера ────────────────────────────────────────────────────────── */
+.net-detail {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-4);
+    min-width: 0;
+}
+.net-back { display: none; align-self: flex-start; }
+
+.net-head {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: var(--space-3);
+    padding: var(--space-4) var(--space-5);
+    background: var(--surface-card);
+    border: 1px solid var(--outline-variant);
+    border-radius: var(--radius-card);
+}
+.net-head-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.net-title {
+    margin: 0;
+    font-size: var(--title-medium-size); line-height: var(--title-medium-line);
+    font-weight: var(--weight-medium);
+    color: var(--on-surface);
+    overflow-wrap: anywhere;
+}
+.net-sub {
+    margin: 0;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    font-size: var(--body-small-size); line-height: var(--body-small-line);
+    color: var(--neutral-text);
+}
+.net-sub > span + span::before {
+    content: '·';
+    margin: 0 6px;
+    color: var(--neutral-dot);
+}
+
+.net-warn {
+    margin: 0;
+    padding: 10px 16px;
+    border-radius: var(--shape-large);
+    background: var(--tertiary-container);
+    color: var(--on-tertiary-container);
+    font-size: var(--body-medium-size); line-height: var(--body-medium-line);
+}
+
+/* ── Разделы ───────────────────────────────────────────────────────────────── */
+.net-block { display: flex; flex-direction: column; gap: var(--space-2); min-width: 0; }
+.net-block-head {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: var(--space-1) var(--space-3);
+}
+
+/* ── Каналы ────────────────────────────────────────────────────────────────── */
+.net-slots {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(208px, 1fr));
+    gap: var(--space-2);
+}
+.net-slot {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-1);
+    min-height: 96px;
+    padding: var(--space-4);
+    text-align: left;
+    font-family: var(--font);
+    color: var(--on-surface);
+    background: var(--surface-card);
+    border: 1px solid var(--outline-variant);
+    border-radius: var(--radius-inner);
+    cursor: pointer;
+    transition: background var(--motion-fast) var(--ease-standard),
+                border-color var(--motion-fast) var(--ease-standard);
+}
+.net-slot:hover { border-color: var(--outline); }
+.net-slot:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+/* Выбранный канал: рамка роли и имя цветом. Фон не заливаем — акцентный чип
+   «активный» того же тона иначе слился бы с карточкой. */
+.net-slot.is-on { border-color: var(--primary); }
+.net-slot.is-on .net-slot-name { color: var(--primary); }
+.net-slot-head {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+    min-width: 0;
+}
+.net-slot-name {
+    font-family: var(--mono);
+    font-size: var(--title-small-size); line-height: var(--title-small-line);
+    font-weight: var(--weight-medium);
+}
+.net-slot-check { margin-left: auto; display: inline-flex; color: var(--primary); }
+.net-slot-line {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 2px var(--space-3);
+    font-size: var(--body-small-size); line-height: var(--body-small-line);
+    color: var(--neutral-text);
+}
+.net-slot-line b { font-family: var(--mono); font-weight: var(--weight-regular); }
+
+/* ── Карточки на узком экране (вместо таблиц) ──────────────────────────────── */
+.net-cards {
+    list-style: none;
+    margin: 0; padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-2);
+}
+.net-only-narrow { display: flex; }
+/* Таблицы прячет сам .table-card (App.css, 840px): на той же границе убираем карточки-дубли. */
+@media (min-width: 840px) { .net-only-narrow { display: none; } }
+.net-row {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+    padding: var(--space-3) var(--space-4);
+    background: var(--surface-card);
+    border: 1px solid var(--outline-variant);
+    border-radius: var(--radius-inner);
+}
+.net-row-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-2);
+    flex-wrap: wrap;
+}
+.net-row-sub {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0 6px;
+    font-size: var(--body-small-size); line-height: var(--body-small-line);
+    color: var(--neutral-text);
+    overflow-wrap: anywhere;
+}
+
+/* ── Таблицы ───────────────────────────────────────────────────────────────── */
+.net-table td { vertical-align: top; }
+.net-table .td-mono { white-space: nowrap; }
+.net-addr {
+    display: block;
+    font-family: var(--mono);
+    font-size: var(--body-small-size); line-height: var(--body-small-line);
+    overflow-wrap: anywhere;
+}
+.net-cell-sub {
+    display: block;
+    font-size: var(--body-small-size); line-height: var(--body-small-line);
+    color: var(--neutral-text);
+    overflow-wrap: anywhere;
+}
+
+/* Пары «подпись — значение» в карточке настроек: на широкой колонке не разъезжаются
+   на пол-экрана — читаются как один список. */
+.net-config .ui-kv { max-width: 560px; }
+
+/* ── Загрузка ──────────────────────────────────────────────────────────────── */
+.net-sk-rows { display: flex; flex-direction: column; gap: var(--space-2); }
+.net-sk-card {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-2);
+    padding: var(--space-4);
+    background: var(--surface-card);
+    border: 1px solid var(--outline-variant);
+    border-radius: var(--radius-inner);
+}
+.net-sr {
+    position: absolute;
+    width: 1px; height: 1px;
+    padding: 0; margin: -1px;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+    white-space: nowrap;
+    border: 0;
+}
+
+/* ── Ошибки ────────────────────────────────────────────────────────────────── */
+.net-error {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: var(--space-2);
+    max-width: 640px;
+    padding: var(--space-5);
+    background: var(--error-container);
+    color: var(--on-error-container);
+    border-radius: var(--radius-card);
+}
+.net-error-title {
+    margin: 0;
+    font-size: var(--title-small-size); line-height: var(--title-small-line);
+    font-weight: var(--weight-medium);
+}
+.net-error-text {
+    margin: 0;
+    font-size: var(--body-medium-size); line-height: var(--body-medium-line);
+}
+/* Действие на розовой поверхности — нейтральная заливка, а не второй пастельный тон. */
+.net-error .btn {
+    margin-top: var(--space-1);
+    background: var(--surface-card);
+    color: var(--on-surface);
+}
+
+.net-inline-error {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: var(--space-2);
+    max-width: 720px;
+    padding: 6px 8px 6px 16px;
+    border-radius: var(--shape-large);
+    background: var(--error-container);
+    color: var(--on-error-container);
+    font-size: var(--body-small-size); line-height: var(--body-small-line);
+}
+.net-inline-text { flex: 1 1 220px; min-width: 0; }
+
+/* ── Действие в шапке блока ────────────────────────────────────────────────── */
+.net-block-tools {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: var(--space-2);
+    min-width: 0;
+}
+/* Кнопка и причина, почему она недоступна, — одним блоком: причина не сливается с «3 канала». */
+.net-action {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+    gap: 2px;
+    min-width: 0;
+}
+.net-action-hint {
+    font-size: var(--body-small-size); line-height: var(--body-small-line);
+    color: var(--neutral-text);
+    text-align: right;
+}
+
+/* ── Точки входа: добавление и действия строки ─────────────────────────────── */
+/* Кнопка в шапке секции — 44 px: не теряется среди подписей и удобна пальцем. */
+.net-ep-add { height: 44px; }
+.net-ep-add-m { display: none; }
+/* Колонка действий — по содержимому: таблица не разъезжается от подписей. */
+.net-ep-cell { width: 1%; white-space: nowrap; }
+.net-ep-th { text-align: right; }
+/* Адрес рвётся по хосту, но номер порта остаётся целым: «:5182 / 0» нечитаем.
+   Колонка адреса не сжимается до одного символа: обычный хост с портом — в одну строку. */
+.net-table th.net-ep-addr, .net-table td.net-ep-addr { min-width: 200px; }
+.net-host { overflow-wrap: anywhere; }
+.net-port { white-space: nowrap; }
+.net-ep-actions {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 2px;
+}
+.net-ep-act { width: 32px; height: 32px; }
+.net-ep-act:focus-visible { outline: 2px solid var(--primary); outline-offset: 1px; }
+.net-ep-act:disabled { opacity: .4; cursor: default; }
+/* В карточке действия идут под текстом и слева, как остальные строки. */
+.net-row .net-ep-actions { justify-content: flex-start; margin-top: 2px; }
+@media (pointer: coarse) { .net-ep-act { width: 44px; height: 44px; } }
+
+/* ── Форма точки входа ─────────────────────────────────────────────────────── */
+.net-form { display: flex; flex-direction: column; gap: var(--space-3); min-width: 0; }
+.net-form-grid {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    align-items: start;
+    gap: var(--space-3);
+    min-width: 0;
+}
+.net-form-row { display: flex; align-items: flex-start; gap: var(--space-3); min-width: 0; }
+.net-form-row .net-field-grow { flex: 1 1 auto; min-width: 0; }
+.net-form-row .net-field-port { flex: 0 0 120px; }
+/* «Вид» — сегменты по содержимому: три подписи шире половины колонки диалога. */
+.net-form-row .net-field-kind { flex: 0 0 auto; max-width: 100%; }
+.net-field-narrow { max-width: 160px; }
+.net-field-err {
+    font-size: var(--body-small-size); line-height: var(--body-small-line);
+    color: var(--error);
+    overflow-wrap: anywhere;
+}
+.net-field-hint {
+    font-size: var(--body-small-size); line-height: var(--body-small-line);
+    color: var(--neutral-text);
+}
+/* Заметка — многострочное поле: та же рамка, но не «капсула» и с местом под текст. */
+.net-textarea {
+    height: auto;
+    min-height: 76px;
+    padding: 10px 16px;
+    border-radius: var(--shape-large);
+    line-height: var(--body-medium-line);
+    resize: vertical;
+}
+
+/* ── Перенос SEN: задание, прогресс, переносы ─────────────────────────────── */
+.net-progress-wrap { display: flex; flex-direction: column; gap: 6px; }
+.net-progress {
+    display: flex;
+    height: 8px;
+    border-radius: var(--radius-pill);
+    background: var(--surface-sunken);
+    overflow: hidden;
+}
+.net-progress-done {
+    background: var(--primary);
+    transition: width var(--motion-base) var(--ease-standard);
+}
+.net-progress-fail { background: var(--error-dot); }
+.net-fail-text { color: var(--error); }
+
+/* Карточка задания: Card даёт поверхность, здесь — только причина и подвал. */
+.net-job { min-width: 0; }
+.net-job-reason {
+    margin: 0;
+    padding: 8px 12px;
+    border-radius: var(--shape-medium);
+    background: var(--surface-sunken);
+    color: var(--on-surface-variant);
+    font-size: var(--body-small-size); line-height: var(--body-small-line);
+    overflow-wrap: anywhere;
+}
+.net-job-reason.is-error {
+    background: var(--error-container);
+    color: var(--on-error-container);
+}
+.net-job-foot {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-2);
+    margin-top: var(--space-1);
+}
+
+/* История заданий — компактные строки, без раскрытия. */
+.net-history { display: flex; flex-direction: column; gap: var(--space-2); }
+.net-jobs {
+    list-style: none;
+    margin: 0; padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-1);
+}
+.net-job-row {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+    padding: var(--space-3) var(--space-4);
+    background: var(--surface-card);
+    border: 1px solid var(--outline-variant);
+    border-radius: var(--radius-inner);
+}
+.net-job-row-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: var(--space-2);
+}
+.net-move-error {
+    font-size: var(--body-small-size); line-height: var(--body-small-line);
+    color: var(--error);
+    overflow-wrap: anywhere;
+}
+
+/* ── Диалог переноса ───────────────────────────────────────────────────────── */
+.net-dialog-note {
+    margin: 0;
+    font-size: var(--body-small-size); line-height: var(--body-small-line);
+    color: var(--neutral-text);
+}
+.net-field { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+/* Сегменты по содержимому: в колонке они иначе растягиваются на всю ширину диалога. */
+.net-field .ui-segmented { align-self: flex-start; }
+.net-field-label {
+    font-size: var(--body-small-size); line-height: var(--body-small-line);
+    color: var(--neutral-text);
+}
+.net-field-static {
+    font-size: var(--title-small-size); line-height: var(--title-small-line);
+    color: var(--on-surface);
+}
+.net-check {
+    display: flex;
+    align-items: flex-start;
+    gap: var(--space-3);
+    padding: var(--space-3) var(--space-4);
+    background: var(--surface-sunken);
+    border: 1px solid var(--outline-variant);
+    border-radius: var(--radius-inner);
+    cursor: pointer;
+}
+/* Сам чекбокс маленький, тач-цель — вся подпись. */
+.net-check input {
+    width: 18px; height: 18px;
+    margin: 3px 0 0;
+    accent-color: var(--primary);
+    flex-shrink: 0;
+}
+.net-check-text {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    font-size: var(--body-medium-size); line-height: var(--body-medium-line);
+    color: var(--on-surface);
+}
+.net-check-hint {
+    font-size: var(--body-small-size); line-height: var(--body-small-line);
+    color: var(--neutral-text);
+}
+/* Задание уже создано: цель и режим зафиксированы, повторяем только запуск. */
+.net-check.is-locked { cursor: default; }
+.net-check.is-locked input { opacity: .6; }
+.net-form-error {
+    margin: 0;
+    font-size: var(--body-small-size); line-height: var(--body-small-line);
+    color: var(--error);
+    overflow-wrap: anywhere;
+}
+
+/* ── Телефон: список и детали — два экрана, как мастер-детейл ──────────────── */
+@media (max-width: 599px) {
+    .net-page { gap: var(--space-3); }
+    /* Открыли сервер — пояснение больше не нужно: оно занимало бы пол-экрана.
+       Панель обновления остаётся на списке, в деталях данные и так идут каждые 30 с. */
+    .net-page[data-picked="1"] .net-intro,
+    .net-page[data-picked="1"] .net-toolbar { display: none; }
+    .net { display: block; }
+    .net[data-picked="1"] .net-side { display: none; }
+    .net:not([data-picked="1"]) .net-detail { display: none; }
+    .net-back { display: inline-flex; }
+    .net-slots { grid-template-columns: minmax(0, 1fr); }
+    .net-head { padding: var(--space-4); }
+    /* Кнопки задания — в строку на всю ширину: 44 px и без обрезания подписи. */
+    .net-job-foot .btn { flex: 1 1 auto; }
+    .net-action { align-items: flex-start; }
+    .net-action-hint { text-align: left; }
+    /* Точки входа: добавление — внизу секции на всю ширину, действия — иконки 44 px. */
+    .net-ep-add { display: none; }
+    .net-ep-add-m { display: inline-flex; }
+    .net-ep-actions { justify-content: flex-start; gap: var(--space-1); margin-top: 2px; }
+    .net-ep-act { width: 44px; height: 44px; }
+    .net-form-grid { grid-template-columns: minmax(0, 1fr); }
+    .net-form-row { flex-direction: column; align-items: stretch; }
+    .net-form-row .net-field-port { flex: none; width: 100%; }
+    .net-field-narrow { max-width: none; }
+}

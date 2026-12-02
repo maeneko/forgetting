@@ -8,6 +8,7 @@ import {
     type RelayInfo, type RelayBindInput, type RelayJoinResult, type NodeInfo, type PageProps,
 } from '../../lib/shared';
 import { IcoPlus, IcoRefresh, IcoTrash, IcoCopy, IcoClose, IcoSettings, IcoRelay } from '../../components/icons';
+import { Dialog } from '../../components/ui';
 import './relays.css';
 
 // Виды привязок — те же, что в бэке (internal/ui/relays.go): vpn идёт UDP к VPN-порту
@@ -209,24 +210,22 @@ function RelayModal({ title, onClose, children, footer }: {
     footer:   React.ReactNode;
 }) {
     const titleId = useId();
-    useEffect(() => {
-        const h = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
-        document.addEventListener('keydown', h);
-        return () => document.removeEventListener('keydown', h);
-    }, [onClose]);
 
     return (
-        <div className="node-scrim relay-scrim" onClick={onClose}>
-            <div className="node-modal relay-modal" role="dialog" aria-modal="true" aria-labelledby={titleId}
-                onClick={e => e.stopPropagation()}>
-                <header className="relay-modal-head">
-                    <h3 className="node-modal-title relay-modal-title" id={titleId}>{title}</h3>
-                    <button className="btn-icon relay-modal-x" aria-label="Закрыть" onClick={onClose}><IcoClose /></button>
-                </header>
-                <div className="relay-modal-body">{children}</div>
-                <div className="node-modal-actions relay-modal-foot">{footer}</div>
-            </div>
-        </div>
+        <Dialog
+            onClose={onClose}
+            labelledBy={titleId}
+            className="node-modal relay-modal"
+            scrimClassName="node-scrim relay-scrim"
+            bare
+        >
+            <header className="relay-modal-head">
+                <h3 className="node-modal-title relay-modal-title" id={titleId}>{title}</h3>
+                <button className="btn-icon relay-modal-x" aria-label="Закрыть" onClick={onClose}><IcoClose /></button>
+            </header>
+            <div className="relay-modal-body">{children}</div>
+            <div className="node-modal-actions relay-modal-foot">{footer}</div>
+        </Dialog>
     );
 }
 

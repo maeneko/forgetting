@@ -29,8 +29,8 @@
   <section class="hero">
     <h1>Линейка <span>0.6.x</span> — Stable Beta</h1>
     <p>
-      2 декабря 2026. Агент вынесен в отдельный сервис, установщик проверяет модуль ядра,
-      в панели появились настройки вкладок и правки интерфейса.
+      2 декабря 2026. Две сети с резервными каналами, ротация по расписанию, TUI вместо
+      меню, объединённые «Пользователи» и проверка модуля ядра при обновлении.
     </p>
   </section>
 
@@ -44,7 +44,7 @@
     </div>
     <ul>
       <li><span class="dot ok"></span><span>В «Настройки → Вкладки» можно скрыть «Журнал», «Релеи», «Мониторинг» и «Прокси»</span></li>
-      <li><span class="dot"></span><span>Вкладки «Пользователи», «Мастер-ключи» и «Настройки» отключить нельзя</span></li>
+      <li><span class="dot"></span><span>Вкладки «Пользователи» и «Настройки» отключить нельзя</span></li>
       <li><span class="dot"></span><span>Настройка общая для панели: применяется сразу и запоминается</span></li>
     </ul>
     <div class="rel-tags"><span class="chip">настройки</span><span class="chip">ui</span></div>
@@ -87,13 +87,64 @@
     <div class="rel-tags"><span class="chip">ui</span></div>
   </div>
 
+  <div class="card">
+    <div class="rel-head">
+      <span class="badge tonal">Сети и резервные каналы</span>
+    </div>
+    <ul>
+      <li><span class="dot ok"></span><span><code>awg1</code> — только <code>vpn://</code>; <code>sen0</code> и <code>sen1</code> — <code>sen://</code></span></li>
+      <li><span class="dot"></span><span><code>sen0</code> — стартовый активный канал, <code>sen1</code> — резервный: свой ключ, порт, подсеть и параметры</span></li>
+      <li><span class="dot"></span><span>Старые SEN-пиры переезжают с <code>awg1</code> через <code>rekey</code>; ссылки <code>sen://</code> не меняются</span></li>
+      <li><span class="dot"></span><span>Установщик открывает порт и маршрут SEN (<code>SEN_NETWORK</code>, <code>SEN_PORT</code>, <code>SEN_SUBNET</code>), интерфейс создаёт <code>awg-ctrl</code></span></li>
+    </ul>
+    <div class="rel-tags"><span class="chip">сети</span><span class="chip">sen</span></div>
+  </div>
+
+  <div class="card">
+    <div class="rel-head">
+      <span class="badge tonal">Ротация по расписанию</span>
+    </div>
+    <ul>
+      <li><span class="dot ok"></span><span>Политика на сервер или канал; пресеты <code>safe</code>, <code>full</code> и <code>custom</code></span></li>
+      <li><span class="dot"></span><span>Интервал 2,5–5 дней, случайное окно, дни и часы, когорты — по умолчанию три запуска</span></li>
+      <li><span class="dot"></span><span><code>i1</code>, <code>endpoint</code>, <code>psk</code> и <code>device_key</code> — на активном канале; точка входа назначается на устройство</span></li>
+      <li><span class="dot"></span><span>Структурные компоненты — только на резервном SEN-канале: подготовка, переключение, дренаж 24 часа и уборка</span></li>
+      <li><span class="dot"></span><span>Пауза, пропуск, прерывание и откат после переключения; история запусков</span></li>
+    </ul>
+    <div class="rel-tags"><span class="chip">ротация</span><span class="chip">sen</span></div>
+  </div>
+
+  <div class="card">
+    <div class="rel-head">
+      <span class="badge tonal">TUI вместо меню</span>
+    </div>
+    <ul>
+      <li><span class="dot ok"></span><span><code>awg-ctrl</code> без аргументов открывает полноценный TUI: обзор, каналы, ротация, перенос, журнал, панель, обслуживание</span></li>
+      <li><span class="dot"></span><span>Обновление, переустановка и удаление — из «Обслуживания», без выхода в отдельное меню</span></li>
+      <li><span class="dot"></span><span>Субкоманды CLI остаются для автоматизации</span></li>
+    </ul>
+    <div class="rel-tags"><span class="chip">tui</span><span class="chip">cli</span></div>
+  </div>
+
+  <div class="card">
+    <div class="rel-head">
+      <span class="badge tonal">Пользователи: VPN и мастер-ключи</span>
+    </div>
+    <ul>
+      <li><span class="dot ok"></span><span>Один пункт «Пользователи» и переключатель «VPN-ключи» / «Мастер-ключи»</span></li>
+      <li><span class="dot"></span><span>Выбранная капсула едет плавно, содержимое меняется без скачка высоты</span></li>
+      <li><span class="dot"></span><span>Отдельного пункта «Мастер-ключи» в меню больше нет; в «Настройках → Вкладки» — только «Пользователи» и «Настройки»</span></li>
+    </ul>
+    <div class="rel-tags"><span class="chip">ui</span><span class="chip">пользователи</span></div>
+  </div>
+
   <div class="neighbors">
     <a class="btn text state-layer" href="0.5.html">← 0.5.x</a>
     <a class="btn tonal state-layer" href="index.html">К обзору ↑</a>
   </div>
 
   <footer>
-    Собрано из истории git · 44 коммита · 30 октября — 2 декабря 2026 · 33 тега
+    Собрано из истории git · 45 коммитов · 30 октября — 2 декабря 2026 · 33 тега
   </footer>
 </main>
 

@@ -11,6 +11,47 @@ import (
 
 var reOwner = regexp.MustCompile(`^[\w/.-]{0,64}$`)
 
+// querySlot — необязательный ?slot=; пусто — awg1. Неизвестный канал — 404, чтобы
+// панель не приняла опечатку за пустой канал.
+func querySlot(c *rctx) (string, error) {
+	v := c.r.URL.Query().Get("slot")
+	if v == "" {
+		v = slotAwg1
+	}
+	if _, ok := c.s.slotByName(v); !ok {
+		return "", httpErr(404, "Канал не найден")
+	}
+	return v, nil
+}
+
+// requestSlot — slot из тела (если есть), иначе из ?slot=; по умолчанию awg1.
+func requestSlot(c *rctx) (string, error) {
+	if v, ok := c.obj().Get("slot"); ok && v != nil {
+		name, isStr := v.(string)
+		if !isStr || name == "" {
+			return "", httpErr(400, "slot: имя канала")
+		}
+		if _, exists := c.s.slotByName(name); !exists {
+			return "", httpErr(404, "Канал не найден")
+		}
+		return name, nil
+	}
+	return querySlot(c)
+}
+
+// peerInSlot — пир именно этого канала. pub_key уникален в пределах канала, поэтому
+// одноимённый пир другого канала — не тот же пир: для ?slot=sen0 он даёт 404.
+func peerInSlot(c *rctx, pub, slot string) (*peerRow, error) {
+	p, err := c.s.peerGet(pub, slot)
+	if err != nil {
+		return nil, err
+	}
+	if p == nil {
+		return nil, httpErr(404, "Пир не найден")
+	}
+	return p, nil
+}
+
 // checkPubKeyAny — checkPubKey для значения из JSON (не строка → тот же 400).
 func checkPubKeyAny(v any) (string, error) {
 	k, ok := v.(string)
@@ -50,19 +91,21 @@ func jsToNumber(v any) float64 {
 	return math.NaN()
 }
 
-func (s *Server) knownPubKeys() (map[string]bool, error) {
+func (s *Server) knownPubKeys(slot string) (map[string]bool, error) {
 	known := map[string]bool{}
-	rows, err := s.db.Query("SELECT pub_key FROM users")
-	if err != nil {
-		return nil, err
+	if s.ifaceFor(slot) == s.defaultSlotName() {
+		rows, err := s.db.Query("SELECT pub_key FROM users")
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			var k string
+			rows.Scan(&k)
+			known[k] = true
+		}
+		rows.Close()
 	}
-	for rows.Next() {
-		var k string
-		rows.Scan(&k)
-		known[k] = true
-	}
-	rows.Close()
-	peers, err := s.peersAll()
+	peers, err := s.peersBySlot(s.ifaceFor(slot))
 	if err != nil {
 		return nil, err
 	}
@@ -72,9 +115,17 @@ func (s *Server) knownPubKeys() (map[string]bool, error) {
 	return known, nil
 }
 
-func (s *Server) isKnownPub(k string) (bool, error) {
-	if p, err := s.peerGet(k); err != nil || p != nil {
-		return p != nil, err
+func (s *Server) isKnownPub(slot, k string) (bool, error) {
+	p, err := s.peerGet(k, slot)
+	if err != nil {
+		return false, err
+	}
+	if p != nil {
+		return true, nil
+	}
+	// users — пиры awg1: на SEN-канале их ключи пирами не являются.
+	if s.ifaceFor(slot) != s.defaultSlotName() {
+		return false, nil
 	}
 	var n int
 	if err := s.db.QueryRow("SELECT COUNT(*) FROM users WHERE pub_key = ?", k).Scan(&n); err != nil {

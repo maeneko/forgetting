@@ -6,14 +6,16 @@ import {
     fetchEnabledTabs, saveEnabledTabs, announceTabs, OPTIONAL_TAB_IDS,
     type OptionalTabId,
 } from '../../../lib/shared';
-import { IcoUsers, IcoKey, IcoGear, IcoHistory, IcoRelay, IcoPulse, IcoTelegram } from '../../../components/icons';
+import { IcoUsers, IcoGear, IcoHistory, IcoRelay, IcoPulse, IcoTelegram } from '../../../components/icons';
 import './tabs.css';
 
 // Раздел «Настройки → Вкладки»: какие вкладки показывать в меню панели.
-// «Пользователи», «Мастер-ключи» и «Настройки» — база, она есть всегда; здесь строки-напоминания
-// с тихой пометкой «Всегда» (не «мёртвый» тумблер). «Журнал», «Релеи», «Монитор» и «Прокси» —
-// дополнительный функционал: выключенная вкладка исчезает и из сайдбара, и из мобильного
-// меню (App читает тот же список). Список общий для всех операторов и живёт на сервере (GET/PUT /ui/tabs).
+// «Пользователи» и «Настройки» — база, они есть всегда; здесь строки-напоминания
+// с тихой пометкой «Всегда» (не «мёртвый» тумблер). Мастер-ключи отдельной строки не имеют:
+// это второй раздел внутри «Пользователей», рядом с VPN-ключами. «Журнал», «Релеи», «Монитор»
+// и «Прокси» — дополнительный функционал: выключенная вкладка исчезает и из сайдбара, и из
+// мобильного меню (App читает тот же список). Список общий для всех операторов и живёт на
+// сервере (GET/PUT /ui/tabs).
 //
 // Переключатель срабатывает сразу (оптимистично): меню перестраивается, не дожидаясь ответа.
 // Не сохранилось — возвращаем как было и показываем одну тихую строку с «Повторить»; удачное
@@ -26,7 +28,6 @@ interface OptRow { id: OptionalTabId; name: string; hint: string; Icon: () => JS
 // а порядок — тот, в котором оператор их знает.
 const BASE: BaseRow[] = [
     { id: 'users',      name: 'Пользователи', Icon: IcoUsers },
-    { id: 'masterkeys', name: 'Мастер-ключи', Icon: IcoKey },
     { id: 'settings',   name: 'Настройки',    Icon: IcoGear },
 ];
 const OPTIONAL: OptRow[] = [
@@ -145,6 +146,7 @@ export default function TabsSection({ token }: { token: string }) {
         <div className="tabs-body">
             <p className="st-hint st-lead tabs-lead">
                 Базовые разделы показываются всегда, дополнительные можно выключить.
+                Внутри «Пользователей» — VPN-ключи и мастер-ключи.
             </p>
 
             <section className="st-section tabs-group" aria-labelledby="tabs-base">

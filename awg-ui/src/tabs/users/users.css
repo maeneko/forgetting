@@ -183,7 +183,7 @@ LICENSE file in the root directory of this source tree.
 .lim-none { font-size: var(--body-small-size); line-height: var(--body-small-line); color: var(--neutral-dot); }
 
 /* Диалог: две строки полей, состояние доступа, быстрые действия */
-.lim-dialog { max-width: 440px; }
+.node-modal.lim-dialog, .ui-dialog.lim-dialog { max-width: 440px; }
 .lim-field { display: flex; flex-direction: column; gap: 6px; }
 .lim-label { font-size: var(--title-small-size); line-height: var(--title-small-line); font-weight: var(--weight-medium); color: var(--on-surface); }
 .lim-traffic { display: flex; gap: 8px; }
@@ -447,4 +447,91 @@ LICENSE file in the root directory of this source tree.
 }
 @media (prefers-reduced-motion: reduce) {
     .dt-pop, .dt-sheet-scrim { animation: none; }
+}
+
+/* ── FAB «Создать пользователя» ──
+   Создание ушло из тулбара: поле имени осталось (Enter создаёт), а кнопка висит в правом
+   нижнем углу поверх контента. Одна и та же кнопка на всех ширинах: на узком экране
+   остаётся только «+», подпись прячется — 56 px достаточно для тач-цели.
+   z-index 220: выше нижней навигации (200), но ниже диалогов (450) — модалка всегда сверху. */
+.users-fab {
+    position: fixed;
+    right: 24px;
+    bottom: 24px;
+    z-index: 220;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    min-width: 56px;
+    height: 56px;
+    padding: 0 20px;
+    border: 0;
+    border-radius: var(--shape-full);
+    background: var(--primary);
+    color: var(--on-primary);
+    font-family: var(--font);
+    font-size: var(--label-large-size);
+    line-height: var(--label-large-line);
+    font-weight: var(--weight-medium);
+    white-space: nowrap;
+    cursor: pointer;
+    box-shadow: var(--elevation-3);
+    -webkit-tap-highlight-color: transparent;
+    transition:
+        transform var(--motion-fast) var(--ease-standard),
+        background var(--motion-fast) var(--ease-standard),
+        box-shadow var(--motion-fast) var(--ease-standard);
+    animation: users-fab-in 180ms var(--ease-standard) both;
+}
+.users-fab:has(> svg:first-child) { padding-left: 16px; }
+@media (hover: hover) {
+    .users-fab:hover:not(:disabled) { background: color-mix(in srgb, var(--primary) 88%, var(--on-primary)); }
+}
+.users-fab:active:not(:disabled) { transform: scale(0.96); }
+/* Нет VPN на этом сервере — кнопка недоступна, тень снята: она не кликается */
+.users-fab:disabled {
+    background: var(--disabled-container);
+    color: var(--disabled-content);
+    box-shadow: none;
+    cursor: default;
+}
+
+/* Спиннер вместо «+», пока идёт POST /api/users: повторный клик заблокирован */
+.users-fab-spin {
+    width: 18px;
+    height: 18px;
+    border-radius: 50%;
+    border: 2px solid color-mix(in srgb, currentColor 30%, transparent);
+    border-top-color: currentColor;
+    animation: users-fab-spin 0.7s linear infinite;
+}
+@keyframes users-fab-in {
+    from { opacity: 0; transform: translateY(8px) scale(0.96); }
+    to   { opacity: 1; transform: none; }
+}
+@keyframes users-fab-spin {
+    to { transform: rotate(360deg); }
+}
+
+/* Место под кнопкой: последняя строка таблицы и кнопки действий в карточке остаются видны.
+   Пустой блок в потоке страницы — проще, чем padding у фрагмента списка. */
+.users-fab-pad { flex: none; height: 64px; }
+
+@media (max-width: 599px) {
+    /* Над нижней навигацией (64 px) с запасом под safe-area, справа — тоже с учётом выреза */
+    .users-fab {
+        right: calc(16px + var(--safe-right));
+        bottom: calc(76px + var(--safe-bottom));
+        width: 56px;
+        padding: 0;
+    }
+    .users-fab-text { display: none; }
+    .users-fab-pad { height: 60px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .users-fab { animation: none; transition: none; }
+    .users-fab:active:not(:disabled) { transform: none; }
+    .users-fab-spin { animation-duration: 2.4s; }
 }

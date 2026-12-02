@@ -1,0 +1,12 @@
+{
+  "id": "networks",
+  "label": "Сети",
+  "short": "Сети",
+  "icon": "shield",
+  "group": "extra",
+  "order": 0.5,
+  "requiresMultiNetwork": true,
+  "chrome": {
+    "restart": false
+  }
+}

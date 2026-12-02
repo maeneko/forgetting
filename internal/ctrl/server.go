@@ -61,6 +61,13 @@ type Server struct {
 	cfgMu sync.RWMutex
 	c     Config
 
+	// Каналы (slots): awg1 — существующий vpn-канал, sen* — дополнительные. Карта
+	// загружается при старте; имя канала совпадает с именем интерфейса.
+	slotsMu   sync.RWMutex
+	slots     map[string]*Slot
+	slotOrder []string
+	keyGenFn  func() (priv, pub string, err error) // подменяется в тестах
+
 	shaping *Shaping
 	torrent *Torrent
 	connlog *ConnLog
@@ -151,6 +158,12 @@ func New() (*Server, error) {
 		return nil, err
 	}
 	s.db = db
+	if err := s.loadSlots(); err != nil {
+		return nil, err
+	}
+	if err := s.ensureSlotDefaults(); err != nil {
+		return nil, err
+	}
 
 	// Адрес/порт/имя: БД, затем env, затем (для адреса) маршрут по умолчанию. Как в Node,
 	// запасной адрес вычисляется всегда, даже если в БД уже есть значение.
@@ -194,6 +207,11 @@ func New() (*Server, error) {
 		s.log.Info("CLIENT_ENDPOINT", "host", ch, "port", cport)
 	}
 	s.log.Info("awg params loaded from conf", "Jc", params.Jc, "H1", params.H1, "gen", gen)
+	for _, name := range s.slotNames() {
+		if name != s.defaultSlotName() {
+			s.ensureI1For(name)
+		}
+	}
 	s.shaping = newShaping(s)
 	s.torrent = newTorrent(s)
 	s.connlog = newConnLog(s)
@@ -221,11 +239,26 @@ func (s *Server) Run() error {
 	if err := s.syncPeers(); err != nil {
 		return err
 	}
+	// SEN-каналы, помеченные up, поднимаем сами: systemd управляет только awg1.
+	// Их отказ не валит awg-ctrl — health-gate опирается на awg1.
+	for _, name := range s.slotNames() {
+		if name == s.defaultSlotName() {
+			continue
+		}
+		sl, ok := s.slotByName(name)
+		if !ok || sl.State != "up" {
+			continue
+		}
+		if _, err := s.startInterfaceFor(name); err != nil {
+			s.log.Warn("slot start failed", "slot", name, "error", err)
+		}
+	}
 	// Обязательно и на старте: при загрузке интерфейс поднимает systemd (ExecStartPre),
-	// ни один из путей awg-quick up внутри awg-ctrl тогда не срабатывает.
+	// ни один из путей awg-quick up внутри awg-ctrl тогда не срабатывает. Apply обходит
+	// все каналы: у каждого свои qdisc/ifb и nft-таблицы.
 	go s.shaping.Apply()
 	s.shaping.Start()
-	go s.torrent.Apply() // nft-таблицы после перезагрузки нет — ставим заново
+	go s.torrent.Apply() // nft-таблиц после перезагрузки нет — ставим заново по каналам
 	s.connlog.Start()
 	s.usage.Start() // учёт трафика и проверка лимитов, тот же шаг 30 с
 	return <-errc

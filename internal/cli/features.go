@@ -541,25 +541,3 @@ func (c *CLI) checkCmd() {
 	}
 	fmt.Print("\n  " + dim("Фаервол хостера (панель провайдера) отсюда не виден — открыты ли там лишние порты, проверьте сами.") + "\n\n")
 }
-
-// panelMenu — пункт меню: адрес панели и смена секретного пути.
-func (c *CLI) panelMenu() {
-	if !c.hasPanel() {
-		fmt.Println("  Панели на этой машине нет — это нода")
-		return
-	}
-	c.showPanel()
-	fmt.Println("    1) Новый случайный путь   2) Свой путь   3) Без пути   Enter — назад")
-	switch strings.TrimSpace(c.ask("  › ")) {
-	case "1":
-		c.setPanelPath("new")
-	case "2":
-		if p := strings.TrimSpace(c.ask("  Путь (8–64 символа A–Z a–z 0–9 _ -): ")); p != "" {
-			c.setPanelPath(p)
-		}
-	case "3":
-		if c.confirmYes("  Без пути сканер снова узнает панель по странице логина. Убрать путь?") {
-			c.setPanelPath("off")
-		}
-	}
-}

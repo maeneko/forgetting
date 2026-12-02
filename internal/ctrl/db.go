@@ -4,6 +4,8 @@ import (
 	"database/sql"
 	"fmt"
 	"net/url"
+	"strconv"
+	"time"
 
 	_ "modernc.org/sqlite"
 )
@@ -37,6 +39,7 @@ type peerRow struct {
 	PskKey    string
 	Owner     string
 	CreatedAt int64
+	Slot      string
 }
 
 func openDB(path string) (*sql.DB, error) {
@@ -119,16 +122,34 @@ func initSchema(db *sql.DB) error {
             key   TEXT PRIMARY KEY,
             value TEXT NOT NULL
         )`,
+		// Каналы (слоты): awg1 — существующий vpn-канал, sen0/sen1 — дополнительные
+		// sen-каналы со своими портами, подсетями и ключами. Идентичность канала — его имя
+		// (= имя интерфейса), поэтому отдельного id нет.
+		`CREATE TABLE IF NOT EXISTS slots (
+            name          TEXT PRIMARY KEY,
+            kind          TEXT NOT NULL,
+            listen_port   INTEGER NOT NULL DEFAULT 0,
+            subnet        TEXT NOT NULL,
+            priv_key_file TEXT NOT NULL DEFAULT '',
+            pub_key       TEXT NOT NULL DEFAULT '',
+            state         TEXT NOT NULL DEFAULT 'down',
+            created_at    INTEGER NOT NULL
+        )`,
 		// Пиры устройств sen://: приватного ключа здесь нет и быть не может.
+		// slot — канал, на котором стоит пир; у старых баз колонка появляется ниже.
+		// Ключ уникален в пределах канала: один и тот же pub_key может стоять на awg1
+		// и на sen0 (это разные пиры разных интерфейсов).
 		`CREATE TABLE IF NOT EXISTS peers (
-            pub_key    TEXT PRIMARY KEY,
+            pub_key    TEXT NOT NULL,
             ip         TEXT NOT NULL UNIQUE,
             psk_key    TEXT NOT NULL,
             owner      TEXT NOT NULL DEFAULT '',
-            created_at INTEGER NOT NULL
+            created_at INTEGER NOT NULL,
+            slot       TEXT NOT NULL DEFAULT 'awg1',
+            PRIMARY KEY (slot, pub_key)
         )`,
 		// Журнал VPN-подключений (connlog.go). name/owner/ip — на момент события: пользователя
-		// могут удалить, а запись о нём остаётся.
+		// могут удалить, а запись о нём остаётся. slot — канал события.
 		`CREATE TABLE IF NOT EXISTS conn_log (
             id       INTEGER PRIMARY KEY AUTOINCREMENT,
             at       INTEGER NOT NULL,
@@ -139,7 +160,8 @@ func initSchema(db *sql.DB) error {
             ip       TEXT    NOT NULL DEFAULT '',
             duration INTEGER,
             rx       INTEGER,
-            tx       INTEGER
+            tx       INTEGER,
+            slot     TEXT    NOT NULL DEFAULT 'awg1'
         )`,
 		"CREATE INDEX IF NOT EXISTS idx_conn_log_at ON conn_log (at)",
 		"CREATE INDEX IF NOT EXISTS idx_conn_log_pub ON conn_log (pub_key, id)",
@@ -152,7 +174,141 @@ func initSchema(db *sql.DB) error {
 			return err
 		}
 	}
+	// Колонки, появившиеся в 0.6: peers.slot и conn_log.slot. ALTER идемпотентным не
+	// бывает — смотрим фактический список колонок (тот же механизм, что у users выше).
+	for _, c := range []struct{ table, name, ddl string }{
+		{"peers", "slot", "ALTER TABLE peers ADD COLUMN slot TEXT NOT NULL DEFAULT 'awg1'"},
+		{"conn_log", "slot", "ALTER TABLE conn_log ADD COLUMN slot TEXT NOT NULL DEFAULT 'awg1'"},
+	} {
+		has, err := tableHasColumn(db, c.table, c.name)
+		if err != nil {
+			return err
+		}
+		if !has {
+			if _, err := db.Exec(c.ddl); err != nil {
+				return err
+			}
+		}
+	}
+	// 0.6.x: pub_key стал уникальным в канале, а не глобально. Старую таблицу с
+	// PRIMARY KEY (pub_key) пересобираем; на новой и пустой БД это no-op.
+	if err := migratePeersCompositePK(db); err != nil {
+		return err
+	}
+	for _, q := range []string{
+		"CREATE INDEX IF NOT EXISTS idx_peers_slot_owner ON peers (slot, owner)",
+		"CREATE INDEX IF NOT EXISTS idx_conn_log_slot ON conn_log (slot, id)",
+		// Существующий awg1 бэкфиллится строкой: порт/подсеть/ключ уточнит New() из
+		// awg1.conf и server_private.key. INSERT OR IGNORE — миграция идемпотентна.
+		`INSERT OR IGNORE INTO slots (name, kind, listen_port, subnet, priv_key_file, pub_key, state, created_at)
+         VALUES ('awg1', 'vpn', 0, '10.9', '', '', 'up', ` + strconv.FormatInt(time.Now().Unix(), 10) + `)`,
+	} {
+		if _, err := db.Exec(q); err != nil {
+			return err
+		}
+	}
 	return nil
+}
+
+// tablePKColumns — колонки первичного ключа в порядке PRAGMA table_info (pk > 0).
+// Пустой срез — ключа нет (обычная строка таблицы или WITHOUT ROWID без PK).
+func tablePKColumns(db *sql.DB, table string) ([]string, error) {
+	rows, err := db.Query("PRAGMA table_info(" + table + ")")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	pk := map[int]string{}
+	maxPk := 0
+	for rows.Next() {
+		var cid int
+		var name, typ string
+		var notnull, pos int
+		var dflt sql.NullString
+		if err := rows.Scan(&cid, &name, &typ, &notnull, &dflt, &pos); err != nil {
+			return nil, err
+		}
+		if pos > 0 {
+			pk[pos] = name
+			if pos > maxPk {
+				maxPk = pos
+			}
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	out := make([]string, 0, maxPk)
+	for i := 1; i <= maxPk; i++ {
+		name, ok := pk[i]
+		if !ok {
+			return nil, fmt.Errorf("PRAGMA table_info(%s): дыра в первичном ключе на позиции %d", table, i)
+		}
+		out = append(out, name)
+	}
+	return out, nil
+}
+
+// migratePeersCompositePK переводит peers со старого PRIMARY KEY (pub_key) на
+// PRIMARY KEY (slot, pub_key). SQLite не меняет первичный ключ через ALTER, поэтому
+// таблица пересобирается: строки переносятся в исходном порядке rowid (порядок выдачи
+// peersBySlot — ORDER BY created_at, rowid — сохраняется), ip остаётся UNIQUE.
+// Функция идемпотентна: на уже новой таблице (PK из двух колонок) ничего не делает.
+func migratePeersCompositePK(db *sql.DB) error {
+	pk, err := tablePKColumns(db, "peers")
+	if err != nil {
+		return err
+	}
+	if len(pk) != 1 || pk[0] != "pub_key" {
+		return nil
+	}
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for _, q := range []string{
+		"DROP TABLE IF EXISTS peers_new",
+		`CREATE TABLE peers_new (
+            pub_key    TEXT NOT NULL,
+            ip         TEXT NOT NULL UNIQUE,
+            psk_key    TEXT NOT NULL,
+            owner      TEXT NOT NULL DEFAULT '',
+            created_at INTEGER NOT NULL,
+            slot       TEXT NOT NULL DEFAULT 'awg1',
+            PRIMARY KEY (slot, pub_key)
+        )`,
+		`INSERT INTO peers_new (pub_key, ip, psk_key, owner, created_at, slot)
+            SELECT pub_key, ip, psk_key, owner, created_at, slot FROM peers ORDER BY rowid`,
+		"DROP TABLE peers",
+		"ALTER TABLE peers_new RENAME TO peers",
+	} {
+		if _, err := tx.Exec(q); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+func tableHasColumn(db *sql.DB, table, column string) (bool, error) {
+	rows, err := db.Query("PRAGMA table_info(" + table + ")")
+	if err != nil {
+		return false, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var cid int
+		var name, typ string
+		var notnull, pk int
+		var dflt sql.NullString
+		if err := rows.Scan(&cid, &name, &typ, &notnull, &dflt, &pk); err != nil {
+			return false, err
+		}
+		if name == column {
+			return true, nil
+		}
+	}
+	return false, rows.Err()
 }
 
 type queryer interface {
@@ -237,24 +393,31 @@ func scanPeers(rows *sql.Rows) ([]peerRow, error) {
 	out := []peerRow{}
 	for rows.Next() {
 		var p peerRow
-		if err := rows.Scan(&p.PubKey, &p.IP, &p.PskKey, &p.Owner, &p.CreatedAt); err != nil {
+		if err := rows.Scan(&p.PubKey, &p.IP, &p.PskKey, &p.Owner, &p.CreatedAt, &p.Slot); err != nil {
 			return nil, err
+		}
+		if p.Slot == "" {
+			p.Slot = slotAwg1
 		}
 		out = append(out, p)
 	}
 	return out, rows.Err()
 }
 
-func (s *Server) peersAll() ([]peerRow, error) {
-	rows, err := s.db.Query("SELECT pub_key, ip, psk_key, owner, created_at FROM peers ORDER BY created_at, rowid")
+const peerCols = "pub_key, ip, psk_key, owner, created_at, slot"
+
+// peersBySlot — пиры одного канала в порядке создания (как раньше peersAll).
+func (s *Server) peersBySlot(slot string) ([]peerRow, error) {
+	rows, err := s.db.Query("SELECT "+peerCols+" FROM peers WHERE slot = ? ORDER BY created_at, rowid", slot)
 	if err != nil {
 		return nil, err
 	}
 	return scanPeers(rows)
 }
 
-func (s *Server) peerGet(pub string) (*peerRow, error) {
-	rows, err := s.db.Query("SELECT pub_key, ip, psk_key, owner, created_at FROM peers WHERE pub_key = ?", pub)
+// peerGet — пир канала: pub_key уникален только внутри slot, поэтому ищем парой.
+func (s *Server) peerGet(pub, slot string) (*peerRow, error) {
+	rows, err := s.db.Query("SELECT "+peerCols+" FROM peers WHERE slot = ? AND pub_key = ?", s.ifaceFor(slot), pub)
 	if err != nil {
 		return nil, err
 	}
@@ -273,9 +436,20 @@ func (s *Server) userPubTaken(q queryer, pub string) (bool, error) {
 	return n > 0, nil
 }
 
-// nextIp: первый свободный 10.9.c.d (c = 0..255, d = 2..254) среди users и peers.
-func (s *Server) nextIp(q queryer, subnet string) (string, error) {
-	rows, err := q.Query("SELECT ip FROM users UNION SELECT ip FROM peers")
+// nextIp: первый свободный адрес подсети канала. Для vpn-канала (awg1) занятые — users
+// и пиры этого канала; для SEN — только пиры своего канала. Каналы не смешиваются, даже
+// если их подсети разные: адрес одного канала не «резервирует» адрес в другом.
+func (s *Server) nextIp(q queryer, slot, subnet string) (string, error) {
+	var query string
+	var args []any
+	if slot == slotAwg1 {
+		query = "SELECT ip FROM users UNION SELECT ip FROM peers WHERE slot = ?"
+		args = []any{slot}
+	} else {
+		query = "SELECT ip FROM peers WHERE slot = ?"
+		args = []any{slot}
+	}
+	rows, err := q.Query(query, args...)
 	if err != nil {
 		return "", err
 	}

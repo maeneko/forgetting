@@ -12,13 +12,17 @@ import (
 //
 // Решение принимается по первым байтам и один раз на соединение: совпала сигнатура — соединение
 // получает бит в ct mark и дальше режется целиком, в обе стороны. Смотрим только то, что
-// клиенты шлют в интернет (iifname awg1), до NAT, поэтому источник — IP клиента в туннеле.
+// клиенты шлют в интернет (iifname своего канала), до NAT, поэтому источник — IP клиента в туннеле.
 //
 // Ловится: DHT (запросы и ответы), UDP-трекеры, начало uTP-соединения, а при поддержке @ih в
 // nft/ядре — ещё открытое TCP-рукопожатие и HTTP-анонс. Не ловится шифрованное рукопожатие
 // (MSE/PE) и HTTPS-трекеры — так же, как у Xray. Но без DHT и трекеров клиенту негде брать пиров.
 //
-// Как и шейпинг, ничего не пишет в awg1.conf: таблица ставится из процесса и идемпотентно.
+// У каждого канала своя таблица (awg1 — прежняя awg_torrent, sen0 — awg_torrent_sen0) и
+// свой iifname: применение/удаление одного канала не снимает блокировку другого. Настройка
+// (включено/выключено) общая для сервера.
+//
+// Как и шейпинг, ничего не пишет в conf: таблица ставится из процесса и идемпотентно.
 // nft-таблица не привязана к интерфейсу (iifname — по имени), поэтому переживает его рестарт;
 // после перезагрузки сервера её возвращает Apply на старте.
 
@@ -32,6 +36,7 @@ type TorrentPeer struct {
 }
 
 type TorrentStatus struct {
+	Slot     string          `json:"slot"`
 	Settings TorrentSettings `json:"settings"`
 	Active   bool            `json:"active"` // таблица реально стоит
 	TCP      bool            `json:"tcp"`    // проверяется и TCP (нужен @ih: nftables ≥ 1.0, свежее ядро)
@@ -41,10 +46,10 @@ type TorrentStatus struct {
 }
 
 const (
-	torrentTable   = "awg_torrent"
-	torrentMark    = "0x00100000" // свой бит ct mark: чужие биты не трогаем
-	torrentSeenTTL = "10m"
-	torrentCacheS  = 5 * time.Second // /api/users/stats опрашивается часто — nft не дёргаем на каждый
+	torrentTableAwg1 = "awg_torrent"
+	torrentMark      = "0x00100000" // свой бит ct mark: чужие биты не трогаем
+	torrentSeenTTL   = "10m"
+	torrentCacheS    = 5 * time.Second // /api/users/stats опрашивается часто — nft не дёргаем на каждый
 )
 
 // Сигнатуры. @th,64 — начало данных UDP (заголовок 8 байт); @ih,0 — начало данных TCP с учётом опций.
@@ -66,6 +71,24 @@ const torrentTCPRules = `
 
 // «\x13BitTorrent prot» — открытое рукопожатие пиров; «GET /announce?» — HTTP-трекер.
 
+// torrentTableFor: awg1 сохраняет прежнее имя; SEN получает своё, чтобы удаление таблицы
+// одного канала не снимало блокировку другого.
+func torrentTableFor(slot string) string {
+	if slot == slotAwg1 {
+		return torrentTableAwg1
+	}
+	return torrentTableAwg1 + "_" + identSuffix(slot)
+}
+
+// torrentState — кэш чтения nft одного канала.
+type torrentState struct {
+	tcp       bool
+	lastError string
+	cacheAt   time.Time
+	cache     map[string]bool
+	cacheHits float64
+}
+
 type Torrent struct {
 	s *Server
 
@@ -74,28 +97,38 @@ type Torrent struct {
 	mu      sync.Mutex
 	enabled bool // копия настройки в памяти: cached() зовут внутри циклов по строкам users, а
 	//                   соединение с SQLite одно — запрос в базу оттуда ждал бы его вечно
-	tcp       bool
-	lastError string
-	cacheAt   time.Time
-	cache     map[string]bool
-	cacheHits float64
+	states map[string]*torrentState
 }
 
 func newTorrent(s *Server) *Torrent {
-	t := &Torrent{s: s}
+	t := &Torrent{s: s, states: map[string]*torrentState{}}
 	t.enabled = t.Settings().Enabled
 	return t
+}
+
+// stateLocked — состояние канала; вызывать под t.mu.
+func (t *Torrent) stateLocked(slot string) *torrentState {
+	if t.states == nil {
+		t.states = map[string]*torrentState{}
+	}
+	st, ok := t.states[slot]
+	if !ok {
+		st = &torrentState{}
+		t.states[slot] = st
+	}
+	return st
 }
 
 func (t *Torrent) Settings() TorrentSettings {
 	return TorrentSettings{Enabled: t.s.getCfg("torrentBlock", "0") == "1"}
 }
 
-func (t *Torrent) script(tcp bool) string {
-	iface := t.s.iface
+func (t *Torrent) script(slot string, tcp bool) string {
+	iface := t.s.ifaceFor(slot)
+	table := torrentTableFor(slot)
 	var b strings.Builder
 	// add+delete в одной транзакции: таблица пересоздаётся атомарно, без окна без правил.
-	b.WriteString("\nadd table inet " + torrentTable + "\ndelete table inet " + torrentTable + "\ntable inet " + torrentTable + " {\n")
+	b.WriteString("\nadd table inet " + table + "\ndelete table inet " + table + "\ntable inet " + table + " {\n")
 	b.WriteString("    counter hits {\n    }\n")
 	b.WriteString("    set seen {\n        type ipv4_addr\n        flags dynamic, timeout\n        timeout " + torrentSeenTTL + "\n    }\n")
 	b.WriteString("    chain block {\n        ct mark set ct mark or " + torrentMark + "\n        update @seen { ip saddr }\n        counter name \"hits\"\n        drop\n    }\n")
@@ -113,56 +146,68 @@ func (t *Torrent) script(tcp bool) string {
 	return b.String()
 }
 
-func (t *Torrent) applyNow() error {
+func (t *Torrent) applyNow(slot string) error {
 	if !t.Settings().Enabled {
-		t.removeNow()
+		t.removeNow(slot)
 		return nil
 	}
 	// Сначала полный набор; старый nft/ядро не знают @ih — тогда без TCP, но UDP (DHT, трекеры,
 	// uTP) всё равно режем: это и есть основная часть.
 	tcp := true
-	err := shExecStdin("nft", []string{"-f", "-"}, t.script(true))
+	err := shExecStdin("nft", []string{"-f", "-"}, t.script(slot, true))
 	if err != nil {
 		tcp = false
-		if err2 := shExecStdin("nft", []string{"-f", "-"}, t.script(false)); err2 != nil {
-			return err2
+		if err2 := shExecStdin("nft", []string{"-f", "-"}, t.script(slot, false)); err2 != nil {
+			return toolErr("nft", err2)
 		}
-		t.s.log.Warn("torrent: TCP-сигнатуры не поддерживаются, блокируем только UDP", "nft", err.Error())
+		t.s.log.Warn("torrent: TCP-сигнатуры не поддерживаются, блокируем только UDP", "slot", slot, "nft", err.Error())
 	}
 	t.mu.Lock()
-	t.tcp, t.lastError, t.cache = tcp, "", nil
+	st := t.stateLocked(slot)
+	st.tcp, st.lastError, st.cache = tcp, "", nil
 	t.mu.Unlock()
-	t.s.log.Info("torrent block applied", "tcp", tcp)
+	t.s.log.Info("torrent block applied", "slot", slot, "tcp", tcp)
 	return nil
 }
 
-func (t *Torrent) removeNow() {
-	shExec("nft", "delete", "table", "inet", torrentTable)
+// removeNow удаляет таблицу только своего канала.
+func (t *Torrent) removeNow(slot string) {
+	shExec("nft", "delete", "table", "inet", torrentTableFor(slot))
 	t.mu.Lock()
-	t.tcp, t.cache = false, nil
+	st := t.stateLocked(slot)
+	st.tcp, st.cache, st.cacheAt = false, nil, time.Time{}
 	t.mu.Unlock()
 }
 
-func (t *Torrent) noteError(err error) {
+func (t *Torrent) noteError(slot string, err error) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if m := err.Error(); m != t.lastError {
-		t.s.log.Warn("torrent: " + m)
-		t.lastError = m
+	st := t.stateLocked(slot)
+	if m := err.Error(); m != st.lastError {
+		t.s.log.Warn("torrent[" + slot + "]: " + m)
+		st.lastError = m
 	}
 }
 
-// Apply не бросает: без nft awg-ctrl должен работать дальше (как шейпинг).
-func (t *Torrent) Apply() {
+// ApplyFor не бросает: без nft awg-ctrl должен работать дальше (как шейпинг).
+func (t *Torrent) ApplyFor(slot string) {
 	t.opMu.Lock()
-	err := t.applyNow()
+	err := t.applyNow(slot)
 	t.opMu.Unlock()
 	if err != nil {
-		t.noteError(err)
+		t.noteError(slot, err)
 	}
 }
 
-// Update сохраняет и применяет; ошибку отдаёт вызывающему — оператору нужна причина.
+// Apply — все каналы: после перезагрузки сервера таблиц нет ни у одного.
+func (t *Torrent) Apply() {
+	for _, slot := range t.s.slotNames() {
+		t.ApplyFor(slot)
+	}
+}
+
+// Update сохраняет и применяет настройку ко всем каналам; ошибку отдаёт вызывающему —
+// оператору нужна причина. Выключение снимает таблицы всех каналов: это общий тумблер.
 func (t *Torrent) Update(st TorrentSettings) error {
 	v := "0"
 	if st.Enabled {
@@ -170,22 +215,30 @@ func (t *Torrent) Update(st TorrentSettings) error {
 	}
 	t.s.setCfg("torrentBlock", v)
 	t.mu.Lock()
-	t.enabled, t.cache = st.Enabled, nil
-	t.mu.Unlock()
-	t.opMu.Lock()
-	err := t.applyNow()
-	t.opMu.Unlock()
-	if err != nil {
-		t.mu.Lock()
-		t.lastError = err.Error()
-		t.mu.Unlock()
+	t.enabled = st.Enabled
+	for _, ts := range t.states {
+		ts.cache, ts.cacheAt = nil, time.Time{}
 	}
-	return err
+	t.mu.Unlock()
+	var firstErr error
+	for _, slot := range t.s.slotNames() {
+		t.opMu.Lock()
+		err := t.applyNow(slot)
+		t.opMu.Unlock()
+		if err != nil {
+			t.noteError(slot, err)
+			if firstErr == nil {
+				firstErr = err
+			}
+		}
+	}
+	return firstErr
 }
 
-// read — набор seen и счётчик из ядра. ok=false — таблицы нет.
-func (t *Torrent) read() (seen map[string]bool, hits float64, ok bool) {
-	out, err := shExec("nft", "-j", "list", "set", "inet", torrentTable, "seen")
+// read — набор seen и счётчик канала из ядра. ok=false — таблицы нет.
+func (t *Torrent) read(slot string) (seen map[string]bool, hits float64, ok bool) {
+	table := torrentTableFor(slot)
+	out, err := shExec("nft", "-j", "list", "set", "inet", table, "seen")
 	if err != nil {
 		return nil, 0, false
 	}
@@ -224,7 +277,7 @@ func (t *Torrent) read() (seen map[string]bool, hits float64, ok bool) {
 			}
 		}
 	}
-	if out, err := shExec("nft", "-j", "list", "counter", "inet", torrentTable, "hits"); err == nil {
+	if out, err := shExec("nft", "-j", "list", "counter", "inet", table, "hits"); err == nil {
 		doc.Nftables = nil
 		if json.Unmarshal([]byte(out), &doc) == nil {
 			for _, it := range doc.Nftables {
@@ -238,32 +291,35 @@ func (t *Torrent) read() (seen map[string]bool, hits float64, ok bool) {
 }
 
 // cached не трогает базу (только память и nft) — его можно звать где угодно.
-func (t *Torrent) cached() (map[string]bool, float64, bool) {
+func (t *Torrent) cached(slot string) (map[string]bool, float64, bool) {
 	t.mu.Lock()
 	if !t.enabled {
 		t.mu.Unlock()
 		return nil, 0, false
 	}
-	if t.cache != nil && time.Since(t.cacheAt) < torrentCacheS {
-		c, h := t.cache, t.cacheHits
+	st := t.stateLocked(slot)
+	if st.cache != nil && time.Since(st.cacheAt) < torrentCacheS {
+		c, h := st.cache, st.cacheHits
 		t.mu.Unlock()
 		return c, h, true
 	}
 	t.mu.Unlock()
-	seen, hits, ok := t.read()
+	seen, hits, ok := t.read(slot)
 	if !ok {
 		return nil, 0, false
 	}
 	t.mu.Lock()
-	t.cache, t.cacheHits, t.cacheAt = seen, hits, time.Now()
+	st = t.stateLocked(slot)
+	st.cache, st.cacheHits, st.cacheAt = seen, hits, time.Now()
 	t.mu.Unlock()
 	return seen, hits, true
 }
 
-// SeenSet — кто пытался открыть торрент-соединение за последние torrentSeenTTL. Берите его до
-// запроса к базе, а не внутри цикла по строкам: так на открытом курсоре не висит вызов nft.
-func (t *Torrent) SeenSet() map[string]bool {
-	seen, _, _ := t.cached()
+// SeenSetFor — кто пытался открыть торрент-соединение за последние torrentSeenTTL в канале.
+// Берите его до запроса к базе, а не внутри цикла по строкам: так на открытом курсоре не
+// висит вызов nft.
+func (t *Torrent) SeenSetFor(slot string) map[string]bool {
+	seen, _, _ := t.cached(slot)
 	out := make(map[string]bool, len(seen))
 	for ip := range seen {
 		out[ip] = true
@@ -271,9 +327,12 @@ func (t *Torrent) SeenSet() map[string]bool {
 	return out
 }
 
-// SeenList — IP с меткой «торренты», по порядку; шейпинг держит их в фоновом классе.
-func (t *Torrent) SeenList() []string {
-	seen, _, _ := t.cached()
+// SeenSet — прежнее поведение для awg1: пользователи и квоты живут только там.
+func (t *Torrent) SeenSet() map[string]bool { return t.SeenSetFor(t.s.defaultSlotName()) }
+
+// SeenListFor — IP канала с меткой «торренты», по порядку; его шейпинг держит в фоне.
+func (t *Torrent) SeenListFor(slot string) []string {
+	seen, _, _ := t.cached(slot)
 	out := make([]string, 0, len(seen))
 	for ip := range seen {
 		out = append(out, ip)
@@ -282,11 +341,17 @@ func (t *Torrent) SeenList() []string {
 	return out
 }
 
-func (t *Torrent) Status() TorrentStatus {
-	st := TorrentStatus{Settings: t.Settings(), Seen: []TorrentPeer{}}
-	seen, hits, active := t.cached()
+// SeenList — список awg1 (обратная совместимость).
+func (t *Torrent) SeenList() []string { return t.SeenListFor(t.s.defaultSlotName()) }
+
+func (t *Torrent) Status() TorrentStatus { return t.StatusFor(t.s.defaultSlotName()) }
+
+func (t *Torrent) StatusFor(slot string) TorrentStatus {
+	st := TorrentStatus{Slot: slot, Settings: t.Settings(), Seen: []TorrentPeer{}}
+	seen, hits, active := t.cached(slot)
 	t.mu.Lock()
-	st.TCP, st.Error = t.tcp && active, t.lastError
+	ts := t.stateLocked(slot)
+	st.TCP, st.Error = ts.tcp && active, ts.lastError
 	t.mu.Unlock()
 	st.Active, st.Hits = active, hits
 	if len(seen) == 0 {

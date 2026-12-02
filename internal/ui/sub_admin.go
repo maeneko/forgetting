@@ -423,8 +423,10 @@ func (s *Sub) clearBlock(masterID int64) {
 	if blocked == 0 {
 		return // блокировки не было — пиров не трогаем
 	}
+	// Только активный канал каждого сервера: draining-пиры ещё обслуживают клиентов, их
+	// последний известный ip/psk не трогаем.
 	s.a.db.Exec(`UPDATE device_peers SET peer_pub = NULL, ip = NULL, psk = NULL, psk_pending = 0
-		WHERE device_id IN (SELECT id FROM devices WHERE master_id = ?)`, masterID)
+		WHERE device_id IN (SELECT id FROM devices WHERE master_id = ?) AND `+activeSlotCond("device_peers"), masterID)
 	s.reconcileAll(s.serverIDsOf(s.a.db, masterID))
 }
 
@@ -517,7 +519,8 @@ func (s *Sub) resetMasterUsage(m *masterRow) (jsjson.Object, error) {
 }
 
 // moveServersTx — ключ получает серверы added и теряет removed: пиры его устройств на снятых
-// серверах — в надгробия (их снимет reconcile), на добавленных — заявки без пира (заведёт он же).
+// серверах (активный канал) — в надгробия (их снимет reconcile), на добавленных — заявки без
+// пира на активном канале (заведёт он же). draining-пиры снятых серверов остаются до срока.
 func (s *Sub) moveServersTx(tx *sql.Tx, masterID int64, added, removed []int) error {
 	devices := s.devicesOf(tx, masterID)
 	for _, sid := range removed {
@@ -529,15 +532,17 @@ func (s *Sub) moveServersTx(tx *sql.Tx, masterID int64, added, removed []int) er
 		if _, err := tx.Exec("DELETE FROM master_server_usage WHERE master_id = ? AND server_id = ?", masterID, sid); err != nil {
 			return err
 		}
+		active := s.activeSlotQ(tx, int64(sid))
 		for _, d := range devices {
 			for _, l := range s.linksOf(tx, d.ID) {
-				if l.ServerID == sid && l.PeerPub.Valid {
+				if l.ServerID == sid && l.Slot == active && l.PeerPub.Valid {
 					if _, err := tx.Exec("INSERT OR IGNORE INTO peer_tombstones (server_id, pub_key) VALUES (?, ?)", sid, l.PeerPub.String); err != nil {
 						return err
 					}
 				}
 			}
-			if _, err := tx.Exec("DELETE FROM device_peers WHERE device_id = ? AND server_id = ?", d.ID, sid); err != nil {
+			// Слот точный: draining-пир снимать рано, он ещё работает до drain_until.
+			if _, err := tx.Exec("DELETE FROM device_peers WHERE device_id = ? AND server_id = ? AND slot = ?", d.ID, sid, active); err != nil {
 				return err
 			}
 		}
@@ -546,8 +551,9 @@ func (s *Sub) moveServersTx(tx *sql.Tx, masterID int64, added, removed []int) er
 		if _, err := tx.Exec("INSERT OR IGNORE INTO master_servers (master_id, server_id) VALUES (?, ?)", masterID, sid); err != nil {
 			return err
 		}
+		active := s.activeSlotQ(tx, int64(sid))
 		for _, d := range devices {
-			if _, err := tx.Exec("INSERT OR IGNORE INTO device_peers (device_id, server_id) VALUES (?, ?)", d.ID, sid); err != nil {
+			if _, err := tx.Exec("INSERT OR IGNORE INTO device_peers (device_id, server_id, slot) VALUES (?, ?, ?)", d.ID, sid, active); err != nil {
 				return err
 			}
 		}
@@ -1114,16 +1120,18 @@ func (s *Sub) rekeyDevice(d *deviceRow) {
 	s.a.db.Exec("UPDATE devices SET rekey_requested = 1 WHERE id = ? OR master_id = ?", d.ID, -1)
 }
 
-// rotatePsk — новый PSK на каждом сервере; недоступные получат его, когда появятся.
+// rotatePsk — новый PSK на активном канале каждого сервера; недоступные получат его, когда
+// появятся, а draining-каналы не трогаем до конца дренажа.
 func (s *Sub) rotatePsk(d *deviceRow) jsjson.Object {
-	s.a.db.Exec("UPDATE device_peers SET psk_pending = 1 WHERE device_id = ? AND peer_pub IS NOT NULL", d.ID)
+	s.a.db.Exec(`UPDATE device_peers SET psk_pending = 1
+		WHERE device_id = ? AND peer_pub IS NOT NULL AND `+activeSlotCond("device_peers"), d.ID)
 	var ids []int
-	for _, l := range s.linksOf(s.a.db, d.ID) {
+	for _, l := range s.linksActive(s.a.db, d.ID) {
 		ids = append(ids, l.ServerID)
 	}
 	s.reconcileAll(ids)
 	pending := 0
-	for _, l := range s.linksOf(s.a.db, d.ID) {
+	for _, l := range s.linksActive(s.a.db, d.ID) {
 		if l.PSKPending == 1 {
 			pending++
 		}
@@ -1583,8 +1591,10 @@ func (s *Sub) healDeadServers() {
 				if _, err := tx.Exec("INSERT OR IGNORE INTO master_servers (master_id, server_id) VALUES (?, ?)", m.ID, sid); err != nil {
 					return err
 				}
+				active := s.activeSlotQ(tx, int64(sid))
 				for _, d := range devices {
-					if _, err := tx.Exec("INSERT OR IGNORE INTO device_peers (device_id, server_id) VALUES (?, ?)", d.ID, sid); err != nil {
+					if _, err := tx.Exec("INSERT OR IGNORE INTO device_peers (device_id, server_id, slot) VALUES (?, ?, ?)",
+						d.ID, sid, active); err != nil {
 						return err
 					}
 				}

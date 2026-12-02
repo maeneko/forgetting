@@ -62,7 +62,7 @@ func usedBytes(t *testing.T, s *Server, name string) (int64, int64) {
 // fakePeers — управляемые показания интерфейса вместо `awg show dump`.
 func fakePeers(s *Server) (map[string]peerStat, *bool) {
 	stats, up := map[string]peerStat{}, true
-	s.usage.peersFn = func() (map[string]peerStat, bool) {
+	s.usage.peersFn = func(slot string) (map[string]peerStat, bool) {
 		cp := make(map[string]peerStat, len(stats))
 		for k, v := range stats {
 			cp[k] = v

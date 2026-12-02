@@ -32,17 +32,17 @@ type usageCounters struct{ rx, tx float64 }
 type Usage struct {
 	s       *Server
 	mu      sync.Mutex
-	prev    map[string]usageCounters
-	peersFn func() (map[string]peerStat, bool) // подменяется в тестах
+	prev    map[string]usageCounters                      // ключ slot+"\x00"+pub
+	peersFn func(slot string) (map[string]peerStat, bool) // подменяется в тестах
 }
 
 func newUsage(s *Server) *Usage {
 	u := &Usage{s: s, prev: map[string]usageCounters{}}
-	u.peersFn = func() (map[string]peerStat, bool) {
-		if !s.interfaceStatus().Up {
+	u.peersFn = func(slot string) (map[string]peerStat, bool) {
+		if !s.interfaceStatusFor(slot).Up {
 			return nil, false // интерфейс лежит — не «тик с нулевым трафиком», а пауза
 		}
-		return s.getPeersData(), true
+		return s.getPeersDataFor(slot), true
 	}
 	return u
 }
@@ -57,9 +57,12 @@ func (u *Usage) Start() {
 }
 
 func (u *Usage) tick(now int64) {
-	stats, up := u.peersFn()
-	if up {
-		u.accrue(stats)
+	// Каждый канал снимается отдельно: счётчики `awg show dump` принадлежат интерфейсу,
+	// и трафик SEN не должен попасть в расход пользователя awg1.
+	for _, slot := range u.s.slotNames() {
+		if stats, up := u.peersFn(slot); up {
+			u.accrue(slot, stats)
+		}
 	}
 	u.s.enforceLimits(now)
 }
@@ -96,8 +99,11 @@ func (s *Server) userNamesByPub() map[string]string {
 	return out
 }
 
-func (u *Usage) accrue(stats map[string]peerStat) {
-	names := u.s.userNamesByPub()
+func (u *Usage) accrue(slot string, stats map[string]peerStat) {
+	var names map[string]string
+	if u.s.ifaceFor(slot) == u.s.defaultSlotName() {
+		names = u.s.userNamesByPub() // users живут только на awg1
+	}
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	cur := make(map[string]usageCounters, len(stats))
@@ -106,13 +112,17 @@ func (u *Usage) accrue(stats map[string]peerStat) {
 		if math.IsNaN(st.Rx) || math.IsNaN(st.Tx) { // строка dump не разобралась
 			continue
 		}
-		cur[pub] = usageCounters{rx: st.Rx, tx: st.Tx}
-		old, had := u.prev[pub]
+		key := slot + "\x00" + pub
+		cur[key] = usageCounters{rx: st.Rx, tx: st.Tx}
+		old, had := u.prev[key]
 		if !had {
 			continue // новый пир: только запоминаем
 		}
 		if st.Rx < old.rx || st.Tx < old.tx {
 			continue // счётчики обнулились (перезапуск интерфейса) — прибавки нет
+		}
+		if names == nil {
+			continue // пир sen:// — расход не пользовательский
 		}
 		name, known := names[pub]
 		if !known {
@@ -123,7 +133,17 @@ func (u *Usage) accrue(stats map[string]peerStat) {
 		a.tx += max(0, st.Tx-old.tx)
 		adds[name] = a
 	}
-	u.prev = cur // исчезнувшие пиры забываются вместе со своими показаниями
+	// Исчезнувшие пиры канала забываются, чужие каналы остаются.
+	for key := range u.prev {
+		if strings.HasPrefix(key, slot+"\x00") {
+			if _, ok := cur[key]; !ok {
+				delete(u.prev, key)
+			}
+		}
+	}
+	for key, v := range cur {
+		u.prev[key] = v
+	}
 	for name, a := range adds {
 		if a.rx == 0 && a.tx == 0 {
 			continue

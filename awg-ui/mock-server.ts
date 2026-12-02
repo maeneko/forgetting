@@ -176,6 +176,81 @@ const find = (id: string) => masters.find(m => m.id === Number(id) && !m.deletin
 // Как на сервере: за авторизацией, без токена — 401 «Unauthorized» (на него панель выходит из сессии).
 app.get("/ui/brand", (q, r) => { if (!q.headers.authorization) { r.status(401).json({ error: "Unauthorized" }); return; }
     r.json({ brand: "Forgetting", channel: "Beta", version: MOCK_VERSION }); });
+
+// ── сети: каналы vpn/sen, точки входа и переносы ─────────────────────────────
+// Вкладка «Сети» скрыта, пока нет /ui/capabilities (requiresMultiNetwork).
+const NET_SLOTS = [
+    { name: "awg1", kind: "vpn", state: "up",   listen_port: 51820, subnet: "10.9",  endpoint: "vpn.example.com:51820", server_pub: b64(32), gen: GEN, dns: "1.1.1.1", keepalive: 25, mtu: 1320, published: true },
+    { name: "sen0", kind: "sen", state: "up",   listen_port: 51821, subnet: "10.10", endpoint: "sen.example.com:51821", server_pub: b64(32), gen: GEN, dns: "1.1.1.1", keepalive: 25, mtu: 1320, published: true },
+    { name: "sen1", kind: "sen", state: "down", listen_port: 51822, subnet: "10.11", endpoint: "sen.example.com:51822", server_pub: b64(32), gen: GEN, dns: "1.1.1.1", keepalive: 25, mtu: 1320, published: false },
+];
+const NET_PEERS: Record<string, { device_id: number; ip: string; peer_pub: string; state: string; drain_until: number | null }[]> = {
+    awg1: [
+        { device_id: 1, ip: "10.9.0.2", peer_pub: b64(32), state: "active", drain_until: null },
+        { device_id: 2, ip: "10.9.0.3", peer_pub: b64(32), state: "active", drain_until: null },
+    ],
+    sen0: [
+        { device_id: 3, ip: "10.10.0.2", peer_pub: b64(32), state: "active", drain_until: null },
+        { device_id: 4, ip: "10.10.0.3", peer_pub: b64(32), state: "draining", drain_until: now() + 3600 },
+    ],
+    sen1: [],
+};
+const NET_ENDPOINTS = [
+    { id: 1, slot: "awg1", kind: "relay", host: "relay.example.com", port: 51820, relay_id: 1, label: "Москва", provider: "reg.ru", state: "published", published_at: now() - 86400, drain_until: null, last_ok_at: now() - 60, last_handshake_at: now() - 30, note: "резервный вход" },
+    { id: 2, slot: "sen0", kind: "direct", host: "vpn.example.com", port: 51821, relay_id: null, label: "Франкфурт", provider: "hetzner", state: "published", published_at: now() - 3600, drain_until: null, last_ok_at: now() - 120, last_handshake_at: now() - 45, note: null },
+    { id: 3, slot: "sen0", kind: "direct", host: "old.example.com", port: 51821, relay_id: null, label: "старый вход", provider: "hetzner", state: "draining", published_at: now() - 172800, drain_until: now() + 3600, last_ok_at: now() - 900, last_handshake_at: now() - 800, note: "выводим" },
+    { id: 4, slot: "sen1", kind: "direct", host: "vpn.example.com", port: 51822, relay_id: null, label: "резерв", provider: "hetzner", state: "retired", published_at: now() - 259200, drain_until: null, last_ok_at: now() - 86400, last_handshake_at: null, note: null },
+];
+const NET_MOVES = [
+    { id: 1, device_id: 2, from_slot: "awg1", to_slot: "sen0", state: "pending", updated_at: now() - 120 },
+];
+const NET_SERVER_IDS = [0, 1];
+const netServerName = (id: number) => id === 0 ? "core" : "Frankfurt";
+const netSlotsFor = (_id: number) => NET_SLOTS;
+const netEndpointsFor = (_id: number) => NET_ENDPOINTS;
+const netDetail = (id: number) => ({
+    server_id: id,
+    name: netServerName(id),
+    online: id === 0 || !!mnodes.find(n => n.id === id)?.online,
+    active_slot: "sen0",
+    last_seen: id === 0 ? null : now() - 45,
+    slots: netSlotsFor(id).map(s => ({ ...s, peers: { active: NET_PEERS[s.name]?.filter(p => p.state === "active").length ?? 0, draining: NET_PEERS[s.name]?.filter(p => p.state === "draining").length ?? 0 } })),
+    entrypoints: netEndpointsFor(id),
+    moves: NET_MOVES,
+    capabilities: { multi_network: true },
+});
+const netSummary = (id: number) => {
+    const d = netDetail(id);
+    return {
+        server_id: d.server_id, name: d.name, online: d.online, active_slot: d.active_slot,
+        slots: d.slots.map(s => ({ name: s.name, kind: s.kind, state: s.state, listen_port: s.listen_port, subnet: s.subnet, published: s.published })),
+        entrypoints_count: d.entrypoints.length, pending_moves: d.moves.filter(m => m.state === "pending" || m.state === "running").length,
+        last_seen: d.last_seen,
+    };
+};
+
+app.get("/ui/capabilities", (_q, r) => r.json({ multi_network: true }));
+app.get("/ui/networks", (q, r) => {
+    const raw = q.query.server;
+    if (raw !== undefined) {
+        const id = Number(raw);
+        if (!Number.isInteger(id) || !NET_SERVER_IDS.includes(id)) { r.status(404).json({ error: "Сервер не найден" }); return; }
+        r.json({ servers: [netSummary(id)] }); return;
+    }
+    r.json({ servers: NET_SERVER_IDS.map(netSummary) });
+});
+app.get("/ui/networks/:server", (q, r) => {
+    const id = Number(q.params.server);
+    if (!Number.isInteger(id) || !NET_SERVER_IDS.includes(id)) { r.status(404).json({ error: "Сервер не найден" }); return; }
+    r.json(netDetail(id));
+});
+app.get("/ui/networks/:server/slots/:slot", (q, r) => {
+    const id = Number(q.params.server);
+    if (!Number.isInteger(id) || !NET_SERVER_IDS.includes(id)) { r.status(404).json({ error: "Сервер не найден" }); return; }
+    const slot = netSlotsFor(id).find(s => s.name === q.params.slot);
+    if (!slot) { r.status(404).json({ error: "Канал не найден" }); return; }
+    r.json({ server_id: id, slot, peers: NET_PEERS[slot.name] ?? [], entrypoints: netEndpointsFor(id).filter(e => e.slot === slot.name) });
+});
 app.post("/login", (q, r) => q.body.user === "admin" && q.body.pass === "admin" ? r.json({ token: "mock." + crypto.randomBytes(8).toString("hex") + ".sig" }) : r.status(401).json({ error: "Неверный логин или пароль" }));
 app.post("/logout", (_q, r) => r.json({ ok: true }));
 app.get("/health", (q, r) => {

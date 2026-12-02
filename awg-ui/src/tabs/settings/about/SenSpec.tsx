@@ -1,8 +1,9 @@
 // Copyright (c) 2026 Ivan Vasilev
 // This source code is licensed under the MIT license found in the
 // LICENSE file in the root directory of this source tree.
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { IcoKey, IcoClose } from '../../../components/icons';
+import { Dialog } from '../../../components/ui';
 import './sen-spec.css';
 
 // Диалог «Спецификация sen://» из раздела «О панели». Текст — выжимка из docs/sen-link.md и
@@ -153,16 +154,14 @@ export default function SenSpec({ onClose }: { onClose: () => void }) {
         catch (e) { error = e instanceof Error ? e.message : String(e); }
     }
 
-    // Escape закрывает, как все диалоги панели
-    useEffect(() => {
-        const key = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
-        window.addEventListener('keydown', key);
-        return () => window.removeEventListener('keydown', key);
-    }, [onClose]);
-
     return (
-        <div className="node-scrim" onClick={onClose}>
-            <div className="node-modal ksp-card" role="dialog" aria-modal="true" aria-labelledby="ksp-title" onClick={e => e.stopPropagation()}>
+        <Dialog
+            onClose={onClose}
+            labelledBy="ksp-title"
+            className="node-modal ksp-card"
+            scrimClassName="node-scrim"
+            bare
+        >
                 <button type="button" className="ksp-close" onClick={onClose} aria-label="Закрыть" title="Закрыть (Esc)">
                     <IcoClose />
                 </button>
@@ -310,7 +309,6 @@ export default function SenSpec({ onClose }: { onClose: () => void }) {
                 <div className="node-modal-actions">
                     <button type="button" className="btn btn--text" onClick={onClose}>Закрыть</button>
                 </div>
-            </div>
-        </div>
+        </Dialog>
     );
 }

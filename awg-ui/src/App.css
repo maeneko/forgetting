@@ -269,6 +269,14 @@ body {
     flex-shrink: 0;
     z-index: 10;
 }
+.top-bar-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    width: 100%;
+    min-width: 0;
+}
+.top-bar-title { min-width: 0; overflow: hidden; }
 .hamburger-btn {
     width: 48px; height: 48px;
     border: none;
@@ -281,6 +289,104 @@ body {
     color: var(--on-surface);
     flex-shrink: 0;
     -webkit-tap-highlight-color: transparent;
+}
+
+/* ───── Нижняя навигация телефона ─────
+   Показывается только в compact (<600). Пункты — из реестра вкладок, «Ещё» — лист. */
+.bottom-nav {
+    display: none;
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 200;
+    align-items: stretch;
+    height: calc(64px + var(--safe-bottom));
+    padding: 0 var(--safe-right) var(--safe-bottom) var(--safe-left);
+    background: var(--surface-container);
+    border-top: 1px solid var(--outline-variant);
+}
+.bottom-nav-item {
+    position: relative;
+    flex: 1 1 0;
+    min-width: 0;
+    min-height: 56px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 2px;
+    padding: 6px 2px;
+    border: 0;
+    background: transparent;
+    font-family: var(--font);
+    font-size: var(--label-medium-size);
+    line-height: var(--label-medium-line);
+    font-weight: var(--weight-regular);
+    color: var(--on-surface-variant);
+    cursor: pointer;
+    -webkit-tap-highlight-color: transparent;
+}
+.bottom-nav-icon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 56px;
+    height: 30px;
+    border-radius: var(--radius-pill);
+    transition: background var(--motion-fast) var(--ease-standard), color var(--motion-fast) var(--ease-standard);
+}
+.bottom-nav-icon svg { width: 22px; height: 22px; }
+.bottom-nav-label {
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+.bottom-nav-item.is-active { color: var(--on-surface); font-weight: var(--weight-medium); }
+.bottom-nav-item.is-active .bottom-nav-icon {
+    background: var(--primary-container);
+    color: var(--on-primary-container);
+}
+
+/* ───── Лист «Ещё» ───── */
+.more-group { display: flex; flex-direction: column; gap: 2px; padding: 4px 0 8px; }
+.more-group + .more-group { border-top: 1px solid var(--outline-variant); }
+.more-group-title {
+    margin: 0;
+    padding: 8px 12px 4px;
+    font-size: var(--body-small-size);
+    line-height: var(--body-small-line);
+    font-weight: var(--weight-regular);
+    color: var(--neutral-text);
+}
+.more-item {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    width: 100%;
+    min-height: 48px;
+    padding: 10px 12px;
+    border: 0;
+    border-radius: var(--radius-inner);
+    background: transparent;
+    font-family: var(--font);
+    font-size: var(--label-large-size);
+    line-height: var(--label-large-line);
+    color: var(--on-surface);
+    text-align: left;
+    cursor: pointer;
+}
+.more-item.is-active { background: var(--primary-container); color: var(--on-primary-container); font-weight: var(--weight-medium); }
+.more-item-icon { display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; color: var(--on-surface-variant); }
+.more-item.is-active .more-item-icon { color: var(--on-primary-container); }
+.more-item-label { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.more-empty {
+    padding: 12px;
+    text-align: center;
+    font-size: var(--body-small-size);
+    line-height: var(--body-small-line);
+    color: var(--neutral-text);
 }
 .rail-menu {
     display: none;
@@ -653,7 +759,7 @@ body {
 .node-modal > * { flex-shrink: 0; }
 .node-modal-title { margin: 0; font-size: var(--headline-small-size); line-height: var(--headline-small-line); font-weight: var(--weight-regular); color: var(--on-surface); }
 /* вложенные блоки — на самой светлой поверхности, чтобы читались на фоне диалога */
-:is(.node-modal, .qr-card) :is(.node-modal-cmd, .ss-status, .bs-row, .server-pick, .apikey-value) {
+:is(.node-modal, .ui-dialog, .qr-card) :is(.node-modal-cmd, .ss-status, .bs-row, .server-pick, .apikey-value) {
     background: var(--surface-container-lowest);
 }
 .node-modal-hint  { margin: 0; font-size: var(--body-small-size); line-height: var(--body-small-line); color: var(--neutral-text); }
@@ -918,9 +1024,9 @@ tbody td:last-child  { padding-right: 20px; }
 }
 
 /* ───── Адаптивность: классы ширины окна MD3 (design.md, часть IV) ─────
-   compact < 600 — top app bar + модальный drawer, одна колонка, карточки вместо таблиц;
-   medium 600–839 — navigation rail, карточки сеткой; expanded 840–1199 — rail, таблицы;
-   large ≥ 1200 — постоянная боковая панель. */
+   phone < 600 — верхний бар, нижняя навигация, одна колонка, карточки вместо таблиц;
+   tablet 600–839 — navigation rail и модальный drawer, карточки сеткой;
+   desktop ≥ 840 — rail с drawer (до 1199) и постоянная боковая панель с 1200: таблицы. */
 
 /* compact */
 @media (max-width: 599px) {
@@ -930,44 +1036,53 @@ tbody td:last-child  { padding-right: 20px; }
     .server-current-count { margin-left: auto; }
     .server-menu { width: 100%; left: 0; right: auto; transform-origin: top; }
 
-    /* Top bar (MD3 small top app bar — 64px) */
-    .top-bar     { display: flex; height: 64px; }
-    .page-theme, .awg-restart { display: none; }
+    /* Верхний бар: заголовок, тема и выбор сервера второй строкой.
+       Липнет к верху и уважает вырез — страница прокручивается под ним. */
+    .top-bar {
+        display: flex;
+        flex-direction: column;
+        align-items: stretch;
+        gap: 8px;
+        height: auto;
+        padding: calc(8px + var(--safe-top)) calc(12px + var(--safe-right)) 8px calc(12px + var(--safe-left));
+        position: sticky;
+        top: 0;
+        z-index: 250;
+        background: var(--surface);
+        border-bottom: 1px solid var(--outline-variant);
+    }
+    .top-bar-row { min-height: 44px; }
+    .top-bar-server { width: 100%; }
+    .top-bar .server-current { width: 100%; }
+    .top-bar .server-menu { width: 100%; left: 0; right: auto; }
+    .page-head, .page-theme, .awg-restart { display: none; }
     .page-actions { width: 100%; margin-left: 0; }
     .page-title  { display: none; }
 
-    /* Drawer scrim */
-    .drawer-scrim { display: block; }
+    /* Drawer и rail на телефоне не нужны: навигация — внизу. */
+    .drawer-scrim, .sidebar, .rail-menu { display: none !important; }
 
     /* Запретить горизонтальный скролл страницы */
     body, .app { overflow-x: hidden; }
 
-    /* Sidebar → модальный drawer */
     .layout {
         min-height: 0; /* flex: 1 на .app справится сам */
         overflow: visible;
+        padding-left: 0;
     }
-    /* main — не скролл-контейнер, пусть скроллит body */
-    .main { overflow: visible; }
-
-    .sidebar {
-        position: fixed;
-        top: 0; left: 0;
-        height: 100%;
-        width: 280px;
-        z-index: 400;
-        border-radius: 0 var(--shape-extra-large) var(--shape-extra-large) 0;
-        transform: translateX(-100%);
-        transition: transform var(--duration-medium1) var(--ease-standard);
-        box-shadow: var(--elevation-1);
-        padding-top: 36px;
-    }
-    .sidebar--open { transform: translateX(0); }
-
-    /* Main: одна колонка, поля 16px */
+    /* main — не скролл-контейнер, пусть скроллит body; низ не прячется под панелью */
     .main {
-        padding: 16px;
+        overflow: visible;
+        padding: 16px calc(16px + var(--safe-right))
+                 calc(88px + var(--safe-bottom)) calc(16px + var(--safe-left));
         gap: 12px;
+    }
+    .bottom-nav { display: flex; }
+
+    /* Экран входа на узком телефоне: карточка не шире экрана */
+    .login-card {
+        width: min(352px, calc(100vw - 32px));
+        padding: 28px 20px 24px;
     }
 
     /* Server bar → вертикально */
@@ -1010,12 +1125,23 @@ tbody td:last-child  { padding-right: 20px; }
         width: calc(100vw - 32px);
         max-width: 360px;
     }
-    /* уведомление — во всю ширину с полями 12px, акцентная полоса слева остаётся */
+    /* уведомление — во всю ширину, над нижней панелью; акцентная полоса слева остаётся */
     .snack {
-        left: 12px; right: 12px; bottom: 12px;
+        left: calc(12px + var(--safe-left));
+        right: calc(12px + var(--safe-right));
+        bottom: calc(76px + var(--safe-bottom));
         width: auto; max-width: none;
     }
     .qr-img { width: 100%; height: auto; aspect-ratio: 1; }
+}
+
+/* Очень узкий экран (200% zoom на телефоне): подписи нижней панели прячем —
+   иконки и aria-label остаются, горизонтального скролла нет. На 320px подписи ещё влезают. */
+@media (max-width: 279px) {
+    .bottom-nav { height: calc(58px + var(--safe-bottom)); }
+    .bottom-nav-item { min-height: 52px; }
+    .bottom-nav-label { display: none; }
+    .bottom-nav-icon { width: 100%; max-width: 48px; height: 40px; }
 }
 
 /* Выбор набора серверов галочками (components/ServerPicker): серверы мастер-ключа,

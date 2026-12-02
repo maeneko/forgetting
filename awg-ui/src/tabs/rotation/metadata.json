@@ -1,0 +1,13 @@
+{
+  "id": "rotation",
+  "label": "Ротация",
+  "short": "Ротация",
+  "icon": "pulse",
+  "group": "server",
+  "order": 8.5,
+  "requiresMultiNetwork": true,
+  "chrome": {
+    "serverBar": false,
+    "restart": false
+  }
+}
