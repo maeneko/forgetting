@@ -236,6 +236,11 @@ export default function MasterKeysPage({ token, showMsg, refreshSignal = 0 }: Pa
     // Диалог создания из FAB: метка и лимит устройств. Ошибка сервера — в окне, не тостом.
     const [newOpen, setNewOpen] = useState(false);
     const [newErr, setNewErr]   = useState<string | null>(null);
+    // Срок и лимит трафика нового ключа. Пусто — без ограничения; проверяются до запроса.
+    const [newExp, setNewExp] = useState('');
+    const [newTraffic, setNewTraffic] = useState('');
+    const [newUnit, setNewUnit] = useState<LimitUnit>('ГБ');
+    const [newLimErr, setNewLimErr] = useState<{ date?: string; amount?: string; device?: string }>({});
     // Куда вернуть фокус после закрытия: сам FAB (в окне уже стоит autoFocus).
     const fabRef = useRef<HTMLButtonElement | null>(null);
     useEffect(() => { savingRef.current = saving; }, [saving]);
@@ -300,6 +305,7 @@ export default function MasterKeysPage({ token, showMsg, refreshSignal = 0 }: Pa
     const openCreate = useCallback(() => {
         if (!enabled) return;
         setNewErr(null);
+        setNewLimErr({});
         setNewOpen(true);
     }, [enabled]);
 
@@ -307,6 +313,7 @@ export default function MasterKeysPage({ token, showMsg, refreshSignal = 0 }: Pa
         if (creatingRef.current) return;   // запрос в пути — окно не закрываем
         setNewOpen(false);
         setNewErr(null);
+        setNewLimErr({});
     }, []);
 
     const createKey = useCallback(async () => {
@@ -314,16 +321,38 @@ export default function MasterKeysPage({ token, showMsg, refreshSignal = 0 }: Pa
         const name = label.trim();
         // Пустая метка — не ошибка сервера: ведём к полю, где её вводят
         if (!name) { labelRef.current?.focus(); return; }
+        const errs: { date?: string; amount?: string; device?: string } = {};
+        if (newExp) {
+            const ts = parseInputDate(newExp);
+            if (ts === null || Number.isNaN(ts)) errs.date = 'Некорректная дата';
+        }
+        const bytes = parseLimitAmount(newTraffic, newUnit);
+        if (bytes !== null) {
+            if (Number.isNaN(bytes)) errs.amount = 'Нужно число, например 250';
+            else if (bytes < 1024 ** 2) errs.amount = 'Минимум 1 МБ';
+            else if (bytes > 1024 * TB) errs.amount = 'Больше 1024 ТБ не бывает';
+        }
+        const devices = Number(limit);
+        if (!Number.isInteger(devices) || devices < 1 || devices > 100) {
+            errs.device = 'Целое число от 1 до 100';
+        }
+        setNewLimErr(errs);
+        if (errs.date || errs.amount || errs.device) return;
         creatingRef.current = true; setCreating(true); setNewErr(null);
         try {
             // Новый ключ — с серверами из «Серверы для всех» (их подставит панель), а не задано — со всеми,
             // которые уже подключались; набор потом правится в настройках ключа.
             const ready = nodes.filter(n => !n.pending).map(n => n.id);
             await apiFetch('POST', '/ui/masterkeys', token, {
-                label: name, device_limit: Number(limit), ...(!defaults && ready.length ? { servers: ready } : {}),
+                label: name,
+                device_limit: devices,
+                expires_at: newExp ? parseInputDate(newExp) : null,
+                traffic_limit_bytes: bytes,
+                ...(!defaults && ready.length ? { servers: ready } : {}),
             });
             setNewOpen(false);
             setLabel(''); setLimit('3');
+            setNewExp(''); setNewTraffic(''); setNewUnit('ГБ'); setNewLimErr({});
             showMsg('Мастер-ключ создан');
             await load();
         } catch (e) {
@@ -331,7 +360,7 @@ export default function MasterKeysPage({ token, showMsg, refreshSignal = 0 }: Pa
         } finally {
             creatingRef.current = false; setCreating(false);
         }
-    }, [label, limit, nodes, defaults, token, load, showMsg]);
+    }, [label, limit, nodes, defaults, token, load, showMsg, newExp, newTraffic, newUnit]);
     const live = useMemo(() => keys.filter(k => !k.deleting), [keys]);
 
     const dismissIntro = useCallback(() => {
@@ -1197,14 +1226,76 @@ export default function MasterKeysPage({ token, showMsg, refreshSignal = 0 }: Pa
                             type="number" min={1} max={100} inputMode="numeric"
                             value={limit}
                             disabled={creating}
-                            onChange={e => setLimit(e.target.value)}
+                            aria-invalid={newLimErr.device ? true : undefined}
+                            aria-describedby={newLimErr.device ? 'mk-new-limit-err' : undefined}
+                            onChange={e => {
+                                setLimit(e.target.value);
+                                setNewLimErr(p => ({ ...p, device: undefined }));
+                            }}
                             onKeyDown={e => {
                                 if (e.key !== 'Enter') return;
                                 e.preventDefault();
                                 createKey();
                             }}
                         />
-                        <span className="lim-hint">Сколько устройств можно подключить к ключу.</span>
+                        {newLimErr.device
+                            ? <span className="lim-err" id="mk-new-limit-err" role="alert">{newLimErr.device}</span>
+                            : <span className="lim-hint">Сколько устройств можно подключить к ключу.</span>}
+                    </div>
+                    <div className="lim-field">
+                        <label className="lim-label" htmlFor="mk-new-exp">Действует до</label>
+                        <input
+                            id="mk-new-exp"
+                            className="field mk-date-input"
+                            type="datetime-local"
+                            value={newExp}
+                            disabled={creating}
+                            aria-invalid={newLimErr.date ? true : undefined}
+                            aria-describedby={newLimErr.date ? 'mk-new-exp-err' : undefined}
+                            onChange={e => {
+                                setNewExp(e.target.value);
+                                setNewLimErr(p => ({ ...p, date: undefined }));
+                            }}
+                        />
+                        {newLimErr.date
+                            ? <span className="lim-err" id="mk-new-exp-err" role="alert">{newLimErr.date}</span>
+                            : <span className={`lim-hint${mkDateHint(newExp).warm ? ' mk-lim-hint--warm' : ''}`}>{mkDateHint(newExp).text}</span>}
+                    </div>
+                    <div className="lim-field">
+                        <label className="lim-label" htmlFor="mk-new-traffic">Лимит трафика</label>
+                        <div className="mk-lim-pair">
+                            <input
+                                id="mk-new-traffic"
+                                className="field mk-traffic-input"
+                                type="number" min={0} step="any" inputMode="decimal"
+                                placeholder="без ограничения"
+                                value={newTraffic}
+                                disabled={creating}
+                                aria-invalid={newLimErr.amount ? true : undefined}
+                                aria-describedby={newLimErr.amount ? 'mk-new-traffic-err' : undefined}
+                                onChange={e => {
+                                    setNewTraffic(e.target.value);
+                                    setNewLimErr(p => ({ ...p, amount: undefined }));
+                                }}
+                                onKeyDown={e => {
+                                    if (e.key !== 'Enter') return;
+                                    e.preventDefault();
+                                    createKey();
+                                }}
+                            />
+                            <select
+                                className="field mk-unit"
+                                aria-label="Единица лимита"
+                                value={newUnit}
+                                disabled={creating}
+                                onChange={e => setNewUnit(e.target.value as LimitUnit)}
+                            >
+                                {LIMIT_UNITS.map(x => <option key={x} value={x}>{x}</option>)}
+                            </select>
+                        </div>
+                        {newLimErr.amount
+                            ? <span className="lim-err" id="mk-new-traffic-err" role="alert">{newLimErr.amount}</span>
+                            : <span className="lim-hint">{mkTrafficHint(newTraffic, newUnit)}</span>}
                     </div>
                     <div className="ui-dialog-actions">
                         <button className="btn btn--text" onClick={closeCreate} disabled={creating}>Отмена</button>
