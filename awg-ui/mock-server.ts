@@ -156,13 +156,14 @@ interface Dev { id: number; device_id: string; device_name: string; platform: st
 interface MK extends RawLimits { id: number; uuid: string; label: string; device_limit: number; created_at: number; secret: Buffer; devs: Dev[]; servers: number[]; deleting?: number[] }
 let mkId = 1, devId = 1;
 const dev = (name: string, platform: string, online: boolean, version = "0.6.5"): Dev => ({ id: devId++, device_id: crypto.randomUUID(), device_name: name, platform, version, created_at: now() - 86400, last_seen: now() - rnd(900), rekey_requested: false, online, lastHandshake: now() - rnd(300), rx: rnd(9e8), tx: rnd(3e8) });
-const masters: MK[] = process.env.MOCK_EMPTY_MASTERKEYS === "1" ? [] : [{ id: mkId++, uuid: crypto.randomUUID(), label: "Семья", device_limit: 2, created_at: now() - 86400 * 2, secret: crypto.randomBytes(16), devs: [dev("MacBook Ивана", "macOS", true), dev("Windows-ПК", "Windows", false, "0.6.2")], servers: [0, 1, 2], traffic_limit_bytes: 1 * TB, used_bytes: 940 * GB },   // все места заняты; трафик почти исчерпан; Tokyo (2) ещё не получил устройства
+const allMasters: MK[] = [{ id: mkId++, uuid: crypto.randomUUID(), label: "Семья", device_limit: 2, created_at: now() - 86400 * 2, secret: crypto.randomBytes(16), devs: [dev("MacBook Ивана", "macOS", true), dev("Windows-ПК", "Windows", false, "0.6.2")], servers: [0, 1, 2], traffic_limit_bytes: 1 * TB, used_bytes: 940 * GB },   // все места заняты; трафик почти исчерпан; Tokyo (2) ещё не получил устройства
     { id: mkId++, uuid: crypto.randomUUID(), label: "Офис", device_limit: 5, created_at: now() - 86400, secret: crypto.randomBytes(16), devs: [dev("Роутер дачи", "Linux", true)], servers: [0, 1], expires_at: now() - 2 * 86400 },   // срок истёк: устройства не подключаются
     { id: mkId++, uuid: crypto.randomUUID(), label: "Друзья", device_limit: 3, created_at: now() - 3600, secret: crypto.randomBytes(16), devs: [dev("Телефон Оли", "Android", true), dev("Ноутбук Оли", "Windows", false)], servers: [1], manual_block: true },   // заблокирован вручную; устройства под ним
     { id: mkId++, uuid: crypto.randomUUID(), label: "Родители", device_limit: 3, created_at: now() - 600, secret: crypto.randomBytes(16), devs: [], servers: [0] },   // без лимитов
     { id: mkId++, uuid: crypto.randomUUID(), label: "Подрядчики", device_limit: 2, created_at: now() - 300, secret: crypto.randomBytes(16), devs: [], servers: [0, 1], expires_at: now() + 30 * 86400, traffic_limit_bytes: 500 * GB, used_bytes: 120 * GB },   // в пределах лимита, срок действует
     { id: mkId++, uuid: crypto.randomUUID(), label: "Партнёры", device_limit: 2, created_at: now() - 900, secret: crypto.randomBytes(16), devs: [], servers: [0, 1], api_block: true },   // заблокирован по API
     { id: mkId++, uuid: crypto.randomUUID(), label: "Склад", device_limit: 4, created_at: now() - 120, secret: crypto.randomBytes(16), devs: [], servers: [0], traffic_limit_bytes: 250 * GB, used_bytes: 250 * GB }];   // трафик исчерпан: чип «закрыт по трафику», пока не сбросить счётчик
+const masters: MK[] = process.env.MOCK_EMPTY_MASTERKEYS === "1" ? [] : allMasters;
 const signPub = crypto.randomBytes(32);
 const mkOut = (m: MK) => ({ id: m.id, uuid: m.uuid, label: m.label, device_limit: m.device_limit, devices: m.devs.length, servers: m.servers, created_at: m.created_at, ...limitView(m), ...(m.deleting ? { deleting: m.deleting } : {}) });
 // Мок: устройство «догнано» на всех серверах ключа, кроме Tokyo (id 2 — ещё не подключалась).
@@ -775,7 +776,12 @@ app.post("/ui/masterkeys/audit/clean", (_q, r) => {
 });
 app.put("/ui/masterkeys/audit/settings", (q, r) => { mockAuditSettings = { ...mockAuditSettings, ...q.body }; r.json(mockAudit()); });
 let mkDefaults: number[] | null = null;
-app.get("/ui/masterkeys", (_q, r) => r.json({ enabled: true, tls: false, keys: masters.map(mkOut), defaults: mkDefaults }));
+app.get("/ui/masterkeys", (q, r) => {
+  // Пустой список — только для одного выбранного сервера: на остальных ключи остаются.
+  const emptyFor = Number(process.env.MOCK_EMPTY_MASTERKEYS_SERVER ?? "0");
+  const empty = process.env.MOCK_EMPTY_MASTERKEYS === "1" && srv(q) === emptyFor;
+  r.json({ enabled: true, tls: false, keys: (empty ? [] : allMasters).map(mkOut), defaults: mkDefaults });
+});
 // «Серверы для всех» (sub_admin.go bulkServers): add — у всех, remove — ни у кого.
 app.post("/ui/masterkeys/servers", (q, r) => {
     const add: number[] = q.body.add ?? [], remove: number[] = q.body.remove ?? [];
