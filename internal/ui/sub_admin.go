@@ -310,6 +310,13 @@ func (s *Sub) createMaster(body any, scope []int) (jsjson.Object, error) {
 	if err != nil {
 		return nil, err
 	}
+	// Новый ключ сразу готовим к SEN: если сервер онлайн, sen0 и его пиры появятся до
+	// первой регистрации устройства. Ошибка не мешает выдать ссылку — register повторит.
+	for _, sid := range ids {
+		if err := s.ensureSEN0Default(int64(sid)); err != nil {
+			warnf("sub: sen0 на сервере #%d: %v", sid, err)
+		}
+	}
 	return s.masterOutByID(id), nil
 }
 

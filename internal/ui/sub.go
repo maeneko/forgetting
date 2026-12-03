@@ -244,6 +244,7 @@ type Sub struct {
 
 	locksMu sync.Mutex
 	locks   map[int]*sync.Mutex // один проход на сервер за раз
+	senMu   sync.Mutex          // перевод мастер-ключей на sen0: один проход за раз
 
 	peersMu   sync.Mutex
 	peerCalls map[int]*peersCall // последний GET /api/peers по серверу, см. peersOf
@@ -752,7 +753,6 @@ func (s *Sub) reconcileNow(id int) (err error) {
 	if ok, err := s.refreshProfile(id, ctrl); err != nil || !ok {
 		return err // сервер не отвечает — попробуем позже
 	}
-
 	// Список пиров сервера — лениво, только если понадобится (409, потерянный ip/psk).
 	// Кеш по каналу: на разных слотах у сервера разные пиры, и один список на сервер
 	// смешал бы awg1 с sen0.
@@ -1475,6 +1475,15 @@ func (s *Sub) register(c *Ctx) error {
 		return nil
 	}
 
+	// До вставки пира переводим сервер на sen0: тогда INSERT ниже сразу возьмёт
+	// activeSlotQ = sen0. Если сервер не отвечает, регистрация не должна падать —
+	// обычный reconcile повторит перевод, а пир пока останется на прежнем канале.
+	for _, sid := range serverIDs {
+		if err := s.ensureSEN0Default(int64(sid)); err != nil {
+			warnf("sub: sen0 на сервере #%d: %v", sid, err)
+		}
+	}
+
 	var rowID int64
 	var touched []int
 	err := s.a.tx(func(tx *sql.Tx) error {
@@ -1655,7 +1664,13 @@ func (s *Sub) Start() {
 	// ограничения мастер-ключей: заблокированные и просроченные остаются в реестре, но их пиры
 	// снимаются с серверов ближайшим проходом (keepOf их уже не отдаёт).
 	go func() {
+		// Не ждём минуту после старта: сервер мог подняться с awg1, а мастер-ключи уже
+		// должны быть на sen0. Первый проход делает то же, что и плановый.
+		s.ensureSEN0All()
+		s.enforceMasters()
+		s.reconcileAll(s.usedServers())
 		for range time.Tick(syncEvery) {
+			s.ensureSEN0All()
 			s.enforceMasters()
 			s.reconcileAll(s.usedServers())
 		}
