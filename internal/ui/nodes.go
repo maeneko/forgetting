@@ -39,7 +39,7 @@ const (
 	authTimeout = 10 * time.Second
 	healthEvery = 15 * time.Second
 	pingEvery   = 20 * time.Second
-	rpcTimeout  = 15 * time.Second
+	rpcTimeout  = 6 * time.Second   // UI не должен ждать мёртвую ноду 15 секунд
 	rpcSlow     = 120 * time.Second // /awg/*: рестарт и upgrade идут долго
 	hubMaxFrame = 4 * 1024 * 1024
 	// Метрики для Prometheus на ноде: каждый ответ опрашивает все серверы — не чаще этого.
@@ -87,22 +87,34 @@ func scanNode(row interface{ Scan(...any) error }) (*nodeRow, error) {
 // реестра) — не релей: вызывать безопасно, вызывающие полагаются на это.
 func (r *nodeRow) isRelay() bool { return r != nil && r.Role.Valid && r.Role.String == "relay" }
 
-// health — сводка /health сервера; ip — как пришло (`d.ip ?? ""`).
+// health — сводка /health сервера; ip — как пришло (`d.ip ?? ""`), gen — как пришло (nil,
+// если поля нет). GenKnown отличает «нет поля» от явного поколения: подставлять 2.0 нельзя.
 type health struct {
-	Server string
-	IP     any
-	Gen    any
-	Peers  any
-	AwgUp  bool
-	Module any
-	Tools  any
+	Server   string
+	IP       any
+	Gen      any
+	GenKnown bool
+	Peers    any
+	AwgUp    bool
+	Module   any
+	Tools    any
+}
+
+// genOutdated — поколение известно и ниже минимального, которым управляет панель.
+func (h *health) genOutdated() bool {
+	if h == nil || !h.GenKnown {
+		return false
+	}
+	g, _ := h.Gen.(string)
+	return g != "" && !genAtLeast(g, MinAwgGen)
 }
 
 func (h *health) json() any {
 	if h == nil {
 		return nil
 	}
-	return jsjson.Object{{Key: "server", Val: h.Server}, {Key: "ip", Val: h.IP}, {Key: "gen", Val: h.Gen}, {Key: "peers", Val: h.Peers},
+	return jsjson.Object{{Key: "server", Val: h.Server}, {Key: "ip", Val: h.IP}, {Key: "gen", Val: h.Gen},
+		{Key: "gen_known", Val: h.GenKnown}, {Key: "gen_outdated", Val: h.genOutdated()}, {Key: "peers", Val: h.Peers},
 		{Key: "awg_up", Val: h.AwgUp}, {Key: "module", Val: h.Module}, {Key: "tools", Val: h.Tools}}
 }
 
@@ -111,12 +123,21 @@ type pending struct {
 	timer *time.Timer
 }
 
+// pendingBatch — ожидание ответа на req_batch. Ответ приходит одним кадром, поэтому
+// таймер и канал общие на весь пакет, а не на каждый запрос.
+type pendingBatch struct {
+	ch    chan []*CtrlResp
+	timer *time.Timer
+	n     int
+}
+
 type nodeConn struct {
 	ws      *websocket.Conn
 	mu      sync.Mutex // seq, pending, alive, reason
 	seq     int64
 	alive   bool
 	pending map[int64]*pending
+	batch   map[int64]*pendingBatch
 	closed  bool
 	// reason — первая причина закрытия: её пишет тот, кто закрывает (пинг, замена, shutdown),
 	// иначе цикл чтения ставит «read error». reported — строка о закрытии уже записана.
@@ -165,6 +186,10 @@ type nodeState struct {
 	connectedAt time.Time
 	lastSeen    time.Time
 	lastError   string
+	// gen — поколение AmneziaWG, которое нода прислала в auth. Переживает отказ 4027 и
+	// потерю health-кэша: иначе отклонённая нода выглядела бы «поколение неизвестно» и
+	// панель снова пропускала бы к ней мутации. "" — агент поколение не присылал.
+	gen string
 }
 
 type deleteVeto struct {
@@ -183,6 +208,9 @@ type Nodes struct {
 	health   map[int64]*health
 	state    map[int64]*nodeState
 	failHits map[string]*rateEntry
+	// noBatch — нода со старым агентом не понимает req_batch; запоминаем, чтобы
+	// не ждать таймаут на каждом запросе. Сбрасывается при новом подключении.
+	noBatch map[int64]bool
 
 	closed    chan struct{}
 	closeOnce sync.Once
@@ -202,7 +230,7 @@ func newNodes(a *App) (*Nodes, error) {
 		a: a, port: envNum("NODE_PORT"),
 		local: strings.ToLower(envOr("LOCAL_NODE", "on")) != "off",
 		conns: map[int64]*nodeConn{}, health: map[int64]*health{}, state: map[int64]*nodeState{},
-		failHits: map[string]*rateEntry{}, closed: make(chan struct{}),
+		failHits: map[string]*rateEntry{}, noBatch: map[int64]bool{}, closed: make(chan struct{}),
 	}
 	file := func(env, name string) string {
 		if v := os.Getenv(env); v != "" {
@@ -406,9 +434,252 @@ func (n *Nodes) rpc(id int64, method, path string, body any) *CtrlResp {
 	return <-p.ch
 }
 
+// offlineBatch — столько же ответов «сервер недоступен», сколько было запросов.
+func offlineBatch(n int) []*CtrlResp {
+	out := make([]*CtrlResp, n)
+	for i := range out {
+		out[i] = offline
+	}
+	return out
+}
+
+func batchTimeout(n int) []*CtrlResp {
+	out := make([]*CtrlResp, n)
+	for i := range out {
+		out[i] = &CtrlResp{504, errObj("Сервер не ответил на пакет")}
+	}
+	return out
+}
+
+func allBatchTimeout(out []*CtrlResp) bool {
+	if len(out) == 0 {
+		return false
+	}
+	for _, r := range out {
+		if r == nil || r.Status != 504 {
+			return false
+		}
+	}
+	return true
+}
+
+// rpcBatch — один WSS-кадр req_batch вместо N последовательных req. Панель получает
+// массив ответов в порядке запросов; ошибка соединения превращается в offline для всех.
+func (n *Nodes) rpcBatch(id int64, reqs []RPCRequest) []*CtrlResp {
+	if len(reqs) == 0 {
+		return nil
+	}
+	n.mu.Lock()
+	c := n.conns[id]
+	n.mu.Unlock()
+	if c == nil {
+		return offlineBatch(len(reqs))
+	}
+	c.mu.Lock()
+	if c.closed {
+		c.mu.Unlock()
+		return offlineBatch(len(reqs))
+	}
+	c.seq++
+	rid := c.seq
+	if c.batch == nil {
+		c.batch = map[int64]*pendingBatch{}
+	}
+	p := &pendingBatch{ch: make(chan []*CtrlResp, 1), n: len(reqs)}
+	p.timer = time.AfterFunc(rpcTimeout, func() {
+		c.mu.Lock()
+		delete(c.batch, rid)
+		c.mu.Unlock()
+		// 504, а не 502: по нему Batch отличает «нода старая и не знает req_batch»
+		// от «нода недоступна» и повторяет запросы по одному.
+		p.ch <- batchTimeout(len(reqs))
+	})
+	c.batch[rid] = p
+	c.mu.Unlock()
+
+	items := make([]any, 0, len(reqs))
+	for _, req := range reqs {
+		item := jsjson.Object{{Key: "method", Val: req.Method}, {Key: "path", Val: req.Path}}
+		if req.Body != nil {
+			item = append(item, jsjson.KV{Key: "body", Val: req.Body})
+		}
+		items = append(items, item)
+	}
+	msg := jsjson.Object{{Key: "t", Val: "req_batch"}, {Key: "id", Val: rid}, {Key: "items", Val: items}}
+	if b, err := jsjson.Marshal(msg); err == nil {
+		go c.ws.Write(context.Background(), websocket.MessageText, b)
+	}
+	return <-p.ch
+}
+
+// Batch — пакет запросов к серверу. Локальный awg-ctrl вызываем параллельно, ноду —
+// одним req_batch по WSS. Возвращает ровно len(reqs) ответов. У сервера на старом
+// AmneziaWG мутации получают 409, GET (и /awg/upgrade) проходят как обычно.
+func (n *Nodes) Batch(id int, reqs []RPCRequest) []*CtrlResp {
+	if len(reqs) == 0 {
+		return nil
+	}
+	if !n.genOutdated(int64(id)) {
+		return n.batch(id, reqs)
+	}
+	out := make([]*CtrlResp, len(reqs))
+	allowed := make([]RPCRequest, 0, len(reqs))
+	at := make([]int, 0, len(reqs))
+	for i, req := range reqs {
+		if ctrlAllowed(req.Method, req.Path) {
+			allowed = append(allowed, req)
+			at = append(at, i)
+		} else {
+			out[i] = genOutdatedResp()
+		}
+	}
+	if len(allowed) == 0 {
+		return out
+	}
+	for j, r := range n.batch(id, allowed) {
+		out[at[j]] = r
+	}
+	return out
+}
+
+func (n *Nodes) batch(id int, reqs []RPCRequest) []*CtrlResp {
+	if id == 0 && n.local {
+		out := make([]*CtrlResp, len(reqs))
+		var wg sync.WaitGroup
+		for i, req := range reqs {
+			wg.Add(1)
+			go func(i int, req RPCRequest) {
+				defer wg.Done()
+				r, err := n.a.ctrlLocal(req.Method, req.Path, req.Body)
+				if err != nil {
+					out[i] = &CtrlResp{502, errObj("awg-ctrl недоступен")}
+					return
+				}
+				out[i] = r
+			}(i, req)
+		}
+		wg.Wait()
+		return out
+	}
+	n.mu.Lock()
+	if n.noBatch == nil {
+		n.noBatch = map[int64]bool{}
+	}
+	oldAgent := n.noBatch[int64(id)]
+	n.mu.Unlock()
+	if oldAgent {
+		return n.rpcEach(int64(id), reqs)
+	}
+	out := n.rpcBatch(int64(id), reqs)
+	if allBatchTimeout(out) {
+		// Нода со старым агентом: req_batch она не знает и молчит. Повторяем
+		// обычными req — обновление панели не должно ломать ещё не обновлённые ноды.
+		n.mu.Lock()
+		n.noBatch[int64(id)] = true
+		n.mu.Unlock()
+		return n.rpcEach(int64(id), reqs)
+	}
+	return out
+}
+
+func (n *Nodes) rpcEach(id int64, reqs []RPCRequest) []*CtrlResp {
+	out := make([]*CtrlResp, len(reqs))
+	for i, req := range reqs {
+		out[i] = n.rpc(id, req.Method, req.Path, req.Body)
+	}
+	return out
+}
+
+// ctrlAllowed — что можно серверу на старом AmneziaWG: только чтение и обновление до 3.1.
+func ctrlAllowed(method, path string) bool {
+	if method == "GET" {
+		return true
+	}
+	if method != "POST" {
+		return false
+	}
+	if i := strings.IndexAny(path, "?#"); i >= 0 {
+		path = path[:i]
+	}
+	return path == "/awg/upgrade"
+}
+
+// genOutdatedResp — ответ гейта панели серверу на AmneziaWG ниже 3.1.
+func genOutdatedResp() *CtrlResp { return &CtrlResp{409, errObj(genOutdatedMsg)} }
+
+// genOutdatedOf — поколение известно (health важнее авторизации) и ниже MinAwgGen.
+func genOutdatedOf(h *health, st *nodeState) bool {
+	if h != nil && h.GenKnown {
+		return h.genOutdated()
+	}
+	return st != nil && st.gen != "" && !genAtLeast(st.gen, MinAwgGen)
+}
+
+// noteGen — запомнить поколение из кадра auth: в том числе у ноды, которую сейчас
+// отклонят с 4027. Нода без gen состояние не затирает — её несовместимость ловит health.
+func (n *Nodes) noteGen(id int64, gen string) {
+	if gen == "" {
+		return
+	}
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	n.setGenLocked(id, gen)
+}
+
+// setGenLocked — запись поколения в состояние под уже взятым n.mu.
+func (n *Nodes) setGenLocked(id int64, gen string) {
+	st := n.state[id]
+	if st == nil {
+		st = &nodeState{}
+		n.state[id] = st
+	}
+	st.gen = gen
+}
+
+// genOutdated — поколение сервера известно и ниже MinAwgGen. false, пока health и auth
+// ничего не сказали: окно до первого health не блокирует управление.
+func (n *Nodes) genOutdated(id int64) bool {
+	n.mu.Lock()
+	h := n.health[id]
+	st := n.state[id]
+	n.mu.Unlock()
+	return genOutdatedOf(h, st)
+}
+
+// GenOf — известное поколение сервера: health, иначе auth (ok=false — ещё не знаем).
+func (n *Nodes) GenOf(id int) (string, bool) {
+	n.mu.Lock()
+	h := n.health[int64(id)]
+	st := n.state[int64(id)]
+	n.mu.Unlock()
+	if h != nil && h.GenKnown {
+		if g, _ := h.Gen.(string); g != "" {
+			return g, true
+		}
+	}
+	if st != nil && st.gen != "" {
+		return st.gen, true
+	}
+	return "", false
+}
+
 // CtrlFor — контроллер нужного сервера: 0 — локальный awg-ctrl, остальное — нода по WSS.
-// Релей — не сервер: awg-ctrl у него нет, «сервер» с таким id не существует.
+// Релей — не сервер: awg-ctrl у него нет, «сервер» с таким id не существует. Сервер на
+// AmneziaWG ниже 3.1 пропускает только GET и POST /awg/upgrade — остальное 409.
 func (n *Nodes) CtrlFor(id int) Ctrl {
+	ctrl := n.ctrlForRaw(id)
+	if !n.genOutdated(int64(id)) {
+		return ctrl
+	}
+	return func(m, p string, b any) (*CtrlResp, error) {
+		if !ctrlAllowed(m, p) {
+			return genOutdatedResp(), nil
+		}
+		return ctrl(m, p, b)
+	}
+}
+
+func (n *Nodes) ctrlForRaw(id int) Ctrl {
 	if id == 0 && n.local {
 		return n.a.ctrlLocal
 	}
@@ -510,15 +781,25 @@ func (n *Nodes) fireOffline(id int, reason string) {
 	}
 }
 
-// DefaultID — сервер по умолчанию: локальный, а без него — первая нода-сервер (не релей).
+// DefaultID — сервер по умолчанию: первый совместимый (не на старом AmneziaWG), локальный
+// впереди; если совместимых нет — прежний порядок (локальный, иначе первая нода-сервер).
 func (n *Nodes) DefaultID() int {
+	var ids []int
 	if n.local {
-		return 0
+		ids = append(ids, 0)
 	}
-	for _, r := range n.all() { // порядок по id; первая запись-релей по умолчанию не берётся
+	for _, r := range n.all() {
 		if !r.isRelay() {
-			return int(r.ID)
+			ids = append(ids, int(r.ID))
 		}
+	}
+	for _, id := range ids {
+		if !n.genOutdated(int64(id)) {
+			return id
+		}
+	}
+	if len(ids) > 0 {
+		return ids[0]
 	}
 	return 0
 }
@@ -549,8 +830,14 @@ func (n *Nodes) refreshHealth(id int64) {
 			return v
 		}
 		n.health[id] = &health{
-			Server: server, IP: or(field(d, "ip"), ""), Gen: or(field(d, "gen"), "2"), Peers: or(field(d, "awg", "peers"), 0.0),
+			Server: server, IP: or(field(d, "ip"), ""), Gen: field(d, "gen"), GenKnown: genKnownField(field(d, "gen")),
+			Peers: or(field(d, "awg", "peers"), 0.0),
 			AwgUp: field(d, "awg", "status") == "ok", Module: or(field(d, "awg", "module"), ""), Tools: or(field(d, "awg", "tools"), ""),
+		}
+		// Поколение из /health тоже переживает потерю кэша: гейт не должен открыться,
+		// когда health пропал, а нода осталась на 2.0.
+		if g, ok := field(d, "gen").(string); ok && g != "" {
+			n.setGenLocked(id, g)
 		}
 		if st := n.state[id]; st != nil {
 			st.lastError = ""
@@ -597,10 +884,17 @@ func (n *Nodes) dropConn(id int64, c *nodeConn) bool {
 	c.closed = true
 	ps := c.pending
 	c.pending = map[int64]*pending{}
+	bs := c.batch
+	c.batch = map[int64]*pendingBatch{}
 	c.mu.Unlock()
 	for _, p := range ps {
 		if p.timer.Stop() {
 			p.ch <- offline
+		}
+	}
+	for _, p := range bs {
+		if p.timer.Stop() {
+			p.ch <- offlineBatch(p.n)
 		}
 	}
 	n.mu.Lock()
@@ -670,8 +964,42 @@ func (n *Nodes) closeConn(id int64, c *nodeConn, reason string) {
 // MinNodeVersion — самая старая версия ноды, с которой работает панель (в UI — MIN_NODE_VERSION).
 const MinNodeVersion = "0.5.0"
 
+// MinAwgGen — минимальное поколение AmneziaWG, которым управляет панель. Сервер на 2.0
+// продолжает обслуживать VPN, но панель им не управляет — как нода ниже MinNodeVersion.
+const MinAwgGen = "3.1"
+
 // closeOutdated — код закрытия для ноды старше MinNodeVersion.
 const closeOutdated = 4026
+
+// closeOutdatedGen — код закрытия для ноды на AmneziaWG ниже MinAwgGen.
+const closeOutdatedGen = 4027
+
+// genOutdatedMsg — один текст для гейта панели и для отказа добавить сервер в мастер-ключ.
+const genOutdatedMsg = "Сервер на AmneziaWG 2.0: поддерживается только 3.1 — обновите сервер"
+
+// genKnown — поколение похоже на номер (2, 2.0, 3.1). "" и посторонние строки — неизвестно.
+func genKnown(gen string) bool {
+	if gen == "" {
+		return false
+	}
+	_, err := strconv.Atoi(strings.SplitN(gen, ".", 2)[0])
+	return err == nil
+}
+
+// genKnownField — /health прислал непустое поколение (даже если это не номер).
+func genKnownField(v any) bool {
+	s, ok := v.(string)
+	return ok && s != ""
+}
+
+// genAtLeast — поколение не ниже min. Неизвестное не блокируем: до первого health панель
+// ещё не знает поколения, а запирать сервер по догадке нельзя.
+func genAtLeast(gen, min string) bool {
+	if !genKnown(gen) {
+		return true
+	}
+	return cmpVersion(gen, min) >= 0
+}
 
 // cmpVersion сравнивает версии вида 0.5.0 (хвост после «-» не учитывается): <0 — a старше b.
 func cmpVersion(a, b string) int {
@@ -798,15 +1126,27 @@ func (n *Nodes) serveWS(w http.ResponseWriter, r *http.Request) {
 			closeWS(ws, closeOutdated, "outdated "+MinNodeVersion)
 			return
 		}
+		// Поколение AmneziaWG: старый агент его не присылает — принимаем, его несовместимость
+		// поймают health и гейт панели. Присланное и ниже 3.1 — сразу отказ: панель таким не
+		// управляет, но поколение запоминаем, иначе отклонённая нода выглядела бы неизвестной.
+		gen, _ := m.Get2("gen").(string)
+		n.noteGen(row.ID, gen)
+		if gen != "" && !genAtLeast(gen, MinAwgGen) {
+			hubLogf("nodes: «%s» (#%d) — AmneziaWG %s, нужен %s: соединение отклонено", row.Name, row.ID, gen, MinAwgGen)
+			n.noteError(row.ID, "нужен AmneziaWG "+MinAwgGen)
+			closeWS(ws, closeOutdatedGen, "outdated gen "+MinAwgGen)
+			return
+		}
 		if pre != nil {
 			n.a.db.Exec("UPDATE nodes SET preauth = 1 WHERE id = ?", row.ID)
 		}
 
-		conn = &nodeConn{ws: ws, alive: true, pending: map[int64]*pending{}, name: row.Name, connectedAt: time.Now(), lastPong: time.Now()}
+		conn = &nodeConn{ws: ws, alive: true, pending: map[int64]*pending{}, batch: map[int64]*pendingBatch{}, name: row.Name, connectedAt: time.Now(), lastPong: time.Now()}
 		nodeID = row.ID
 		n.mu.Lock()
 		old := n.conns[row.ID]
 		n.conns[row.ID] = conn
+		delete(n.noBatch, row.ID) // новое подключение могло принести агент с req_batch
 		if st := n.state[row.ID]; st != nil {
 			st.connectedAt, st.lastError = conn.connectedAt, ""
 		} else {
@@ -895,6 +1235,31 @@ func (n *Nodes) serveWS(w http.ResponseWriter, r *http.Request) {
 				status = int(st)
 			}
 			p.ch <- &CtrlResp{status, m.Get2("data")}
+		}
+		if m.Get2("t") == "res_batch" && isInt(m.Get2("id")) {
+			rid := int64(m.Get2("id").(float64))
+			conn.mu.Lock()
+			p := conn.batch[rid]
+			delete(conn.batch, rid)
+			conn.mu.Unlock()
+			if p == nil || !p.timer.Stop() {
+				continue
+			}
+			items, _ := m.Get2("items").([]any)
+			out := offlineBatch(p.n)
+			for i := 0; i < len(items) && i < len(out); i++ {
+				item, _ := items[i].(jsjson.Object)
+				if item == nil {
+					continue
+				}
+				st := jsToNumberAny(item.Get2("status"))
+				status := 502
+				if st == st && st != 0 {
+					status = int(st)
+				}
+				out[i] = &CtrlResp{status, item.Get2("data")}
+			}
+			p.ch <- out
 		}
 	}
 	if conn != nil {
@@ -1151,7 +1516,8 @@ func (n *Nodes) List() []serverInfo {
 		if h != nil {
 			name = h.Server
 		}
-		si := serverInfo{ID: 0, Name: name, Local: true, Online: h != nil, Version: orNil(n.a.version), Health: h}
+		si := serverInfo{ID: 0, Name: name, Local: true, Online: h != nil, Version: orNil(n.a.version), Health: h,
+			GenOutdated: n.genOutdated(0)}
 		if s := st[0]; s.lastError != "" {
 			si.LastError = s.lastError
 		}
@@ -1163,7 +1529,8 @@ func (n *Nodes) List() []serverInfo {
 		}
 		si := serverInfo{ID: int(r.ID), Name: r.Name, Online: online[r.ID] != nil, Pending: !r.Pub.Valid,
 			LastSeen: nullInt(r.LastSeen), Version: nullStr(r.Version), Health: hs[r.ID],
-			Outdated: r.Pub.Valid && (!r.Version.Valid || cmpVersion(r.Version.String, MinNodeVersion) < 0)}
+			Outdated:    r.Pub.Valid && (!r.Version.Valid || cmpVersion(r.Version.String, MinNodeVersion) < 0),
+			GenOutdated: n.genOutdated(r.ID)}
 		if c := online[r.ID]; c != nil {
 			si.ConnectedAt = c.connectedAt.Unix()
 		}
@@ -1217,12 +1584,14 @@ type serverInfo struct {
 	Version     any
 	Health      *health
 	Outdated    bool // старше MinNodeVersion: хаб её не подключает, пока не обновят
+	GenOutdated bool // AmneziaWG ниже MinAwgGen: панель управляет только чтением и /awg/upgrade
 }
 
 func (s serverInfo) json() jsjson.Object {
 	return jsjson.Object{{Key: "id", Val: s.ID}, {Key: "name", Val: s.Name}, {Key: "local", Val: s.Local}, {Key: "online", Val: s.Online},
 		{Key: "pending", Val: s.Pending}, {Key: "last_seen", Val: s.LastSeen}, {Key: "connected_at", Val: s.ConnectedAt},
-		{Key: "last_error", Val: s.LastError}, {Key: "version", Val: s.Version}, {Key: "health", Val: s.Health.json()}, {Key: "outdated", Val: s.Outdated}}
+		{Key: "last_error", Val: s.LastError}, {Key: "version", Val: s.Version}, {Key: "health", Val: s.Health.json()},
+		{Key: "outdated", Val: s.Outdated}, {Key: "gen_outdated", Val: s.GenOutdated}}
 }
 
 func (n *Nodes) idOf(c *Ctx) (int64, bool) {

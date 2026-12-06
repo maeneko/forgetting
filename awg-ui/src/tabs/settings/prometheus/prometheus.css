@@ -8,7 +8,7 @@ LICENSE file in the root directory of this source tree.
 /* Ход установки или удаления: полоска + подпись шага */
 .prom-progress { display: flex; flex-direction: column; gap: 6px; padding: 4px 0 12px; }
 .prom-pbar { display: block; width: 100%; height: 8px; border-radius: var(--shape-extra-small); overflow: hidden; background: var(--primary-container); }
-.prom-pbar i { display: block; height: 100%; border-radius: var(--shape-extra-small); background: var(--primary); transition: width var(--duration-medium4) var(--ease-standard); }
+.prom-pbar i { display: block; height: 100%; border-radius: var(--shape-extra-small); background: var(--primary);  }
 .prom-pbar--ok i  { background: var(--success-dot); }
 .prom-pbar--bad i { background: var(--error-dot); }
 /* Шага ещё нет — ход неизвестен: бегущий отрезок вместо ложных процентов */

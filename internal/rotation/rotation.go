@@ -106,9 +106,9 @@ type Policy struct {
 	NextAt time.Time
 }
 
-// DefaultPolicy — политика safe на глобальном уровне с интервалом 2.5–5 дней
-// и тремя когортами. По умолчанию выключена: ротация не должна запускаться
-// сама, пока её явно не включат.
+// DefaultPolicy — политика safe на глобальном уровне с интервалом 2.5–5 дней.
+// Safe меняет только I1 — сразу на всём канале, поэтому волна одна. По умолчанию
+// выключена: ротация не должна запускаться сама, пока её явно не включат.
 func DefaultPolicy() Policy {
 	return Policy{
 		Scope:       ScopeGlobal,
@@ -116,7 +116,7 @@ func DefaultPolicy() Policy {
 		Preset:      PresetSafe,
 		IntervalMin: MinInterval,
 		IntervalMax: MaxInterval,
-		CohortTotal: DefaultCohortTotal,
+		CohortTotal: 1,
 	}
 }
 
@@ -131,7 +131,12 @@ func (p Policy) withDefaults() Policy {
 	if p.IntervalMax == 0 {
 		p.IntervalMax = MaxInterval
 	}
-	if p.CohortTotal == 0 {
+	if p.Preset == PresetSafe {
+		// I1 действует на весь канал, делить его на волны нельзя. Старые
+		// safe-политики с cohort_total=3 тоже приводим к одной волне.
+		p.CohortTotal = 1
+		p.CohortIndex = 0
+	} else if p.CohortTotal == 0 {
 		p.CohortTotal = DefaultCohortTotal
 	}
 	return p
@@ -152,7 +157,7 @@ func (p Policy) ResolvedComponents() []Component {
 }
 
 var (
-	safeComponents = []Component{CompI1, CompEndpoint}
+	safeComponents = []Component{CompI1}
 	allComponents  = []Component{
 		CompI1, CompEndpoint, CompPSK, CompDeviceKey,
 		CompServerKey, CompListenPort, CompSubnet, CompIdentity,
@@ -160,7 +165,7 @@ var (
 	structuralComponents = []Component{CompServerKey, CompListenPort, CompSubnet, CompIdentity}
 )
 
-// ComponentsForPreset — компоненты готового пресета. safe — i1 и endpoint;
+// ComponentsForPreset — компоненты готового пресета. safe — только i1;
 // full — все восемь; custom — nil, набор берётся из Policy.Components.
 // Неизвестный или пустой пресет — ошибка.
 func ComponentsForPreset(preset Preset) ([]Component, error) {
@@ -224,6 +229,13 @@ var (
 // компонентов. identity требует server_key, listen_port и subnet; psk и
 // device_key структурными не считаются.
 func ValidatePolicy(p Policy) error {
+	// Сырые отрицательные значения не маскируем дефолтами: safe принудительно
+	// ставит одну волну, но мусор в запросе всё равно должен быть ошибкой.
+	if p.CohortTotal < 0 || p.CohortIndex < 0 ||
+		(p.CohortTotal == 0 && p.CohortIndex != 0) ||
+		(p.CohortTotal > 0 && p.CohortIndex >= p.CohortTotal) {
+		return fmt.Errorf("%w: всего %d, индекс %d", ErrInvalidCohort, p.CohortTotal, p.CohortIndex)
+	}
 	q := p.withDefaults()
 
 	if q.Scope != "" && !q.Scope.Valid() {

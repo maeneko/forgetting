@@ -18,6 +18,21 @@ body {
 
 .app { min-height: 100vh; display: flex; flex-direction: column; position: relative; }
 
+/* ───── Общий motion-контракт ─────
+   Появление — motion-base (200 мс), уход — motion-exit (140 мс), hover/press — motion-fast.
+   Ключевые кадры общие для всех вкладок: одинаковые сущности не расходятся по длительности. */
+@keyframes motion-fade { from { opacity: 0; } }
+@keyframes motion-fade-out { to { opacity: 0; } }
+@keyframes motion-pop { from { opacity: 0; transform: translateY(8px) scale(.96); } }
+@keyframes motion-pop-out { to { opacity: 0; transform: translateY(4px) scale(.98); } }
+@keyframes motion-sheet { from { transform: translateY(24px); } }
+@keyframes motion-sheet-out { to { transform: translateY(24px); } }
+@keyframes motion-rise { from { opacity: 0; transform: translateY(6px); } }
+@keyframes motion-toast { from { opacity: 0; transform: translateX(16px); } }
+@keyframes motion-pulse { 50% { opacity: .55; } }
+@keyframes motion-spin { to { transform: rotate(360deg); } }
+@keyframes motion-shimmer { to { transform: translateX(100%); } }
+
 .logo-name { font-size: var(--title-medium-size); line-height: var(--title-medium-line); font-weight: var(--weight-medium); color: var(--on-surface); }
 
 .login-screen {
@@ -58,7 +73,7 @@ body {
     font-size: var(--body-medium-size); line-height: var(--body-medium-line);
     color: var(--on-surface);
     outline: none;
-    transition: border-color var(--duration-short3) var(--ease-standard);
+    transition: border-color var(--motion-fast) var(--ease-standard);
     width: 100%;
 }
 .field:focus        { border-color: var(--primary); box-shadow: inset 0 0 0 0.5px var(--primary); }
@@ -80,7 +95,7 @@ body {
     font-weight: var(--weight-medium);
     cursor: pointer;
     white-space: nowrap;
-    transition: background var(--duration-short2) var(--ease-standard), color var(--duration-short2) var(--ease-standard), border-color var(--duration-short2) var(--ease-standard);
+    transition: background var(--motion-fast) var(--ease-standard), color var(--motion-fast) var(--ease-standard), border-color var(--motion-fast) var(--ease-standard);
     flex-shrink: 0;
 }
 
@@ -129,7 +144,7 @@ body {
     align-items: center;
     justify-content: center;
     color: var(--primary);
-    transition: background var(--duration-short2) var(--ease-standard);
+    transition: background var(--motion-fast) var(--ease-standard);
     flex-shrink: 0;
 }
 .btn-icon--danger        { color: var(--error); }
@@ -180,7 +195,7 @@ body {
     background: var(--state-layer, currentColor);
     opacity: 0;
     pointer-events: none;
-    transition: opacity var(--duration-short2) var(--ease-standard);
+    transition: opacity var(--motion-fast) var(--ease-standard);
 }
 @media (hover: hover) {
     :is(.btn, .btn-icon, .theme-toggle, .awg-restart, .rail-menu, .nav-item, .server-current,
@@ -252,12 +267,10 @@ body {
     -webkit-tap-highlight-color: transparent;
     transition: background var(--duration-short2) var(--ease-standard), border-color var(--duration-short2) var(--ease-standard), color var(--duration-short2) var(--ease-standard);
 }
-.awg-restart.spinning svg { animation: awg-spin 0.8s linear infinite; }
-@keyframes awg-spin { to { transform: rotate(360deg); } }
-
+.awg-restart.spinning svg { animation: motion-spin .8s linear infinite; }
 /* Мобильная кнопка перезапуска (в сервер-баре) — на десктопе скрыта */
 .awg-restart-mobile { display: none; }
-.awg-restart-mobile.spinning svg { animation: awg-spin 0.8s linear infinite; }
+.awg-restart-mobile.spinning svg { animation: motion-spin .8s linear infinite; }
 
 .top-bar {
     display: none;
@@ -350,6 +363,24 @@ body {
 }
 
 /* ───── Лист «Ещё» ───── */
+/* Бренд продукта в листе: шапки «Ещё» нет, её место занимает имя — как заголовок
+   (title-large, medium). Одна строка: имя и капсула канала слева, версия справа
+   по базовой линии имени (space-between через flex: name-row тянется, версия — нет).
+   Линия снизу отделяет бренд от разделов — как разделитель под логотипом в сайдбаре. */
+.more-brand {
+    flex-shrink: 0;
+    display: flex;
+    align-items: baseline;
+    gap: 12px;
+    margin: 0 -12px;
+    padding: 4px 24px 14px;
+    border-bottom: 0.5px solid var(--outline);
+}
+.more-brand .logo-row { flex: 1 1 auto; min-width: 0; }
+.more-brand .logo-name { font-size: var(--title-large-size); line-height: var(--title-large-line); }
+/* Капсула канала растёт вместе с именем, иначе рядом с заголовком выглядит точкой */
+.more-brand .brand-channel { height: 24px; padding: 0 10px; font-size: var(--label-large-size); }
+.more-brand .sidebar-version { margin: 0; flex: none; }
 .more-group { display: flex; flex-direction: column; gap: 2px; padding: 4px 0 8px; }
 .more-group + .more-group { border-top: 1px solid var(--outline-variant); }
 .more-group-title {
@@ -415,7 +446,7 @@ body {
     z-index: 300;
     opacity: 0;
     pointer-events: none;
-    transition: opacity var(--duration-medium1) var(--ease-standard);
+    transition: opacity var(--motion-base) var(--ease-standard);
 }
 .drawer-scrim--visible {
     opacity: 1;
@@ -436,6 +467,28 @@ body {
     flex-direction: column;
     padding: 24px 12px;
     gap: 0;
+    /* Панель ровно по высоте окна и не растягивается по содержимому: логотип сверху и
+       «Выйти» снизу стоят на месте, а едет только список разделов (.sidebar-nav). */
+    position: sticky;
+    top: 0;
+    height: 100vh;
+    overflow: hidden;
+}
+
+/* Прокручиваемая часть между шапкой и «Выйти»: меню длиннее окна — разделы
+   прокручиваются здесь, кнопка выхода при этом остаётся внизу и видна всегда.
+   Отрицательные поля выводят область прокрутки на всю ширину панели (полоса
+   прокрутки — у самого края), а отступ внутри возвращает пунктам их 12px и
+   оставляет место кольцу фокуса: иначе прокрутка обрезала бы его по бокам. */
+.sidebar-nav {
+    display: flex;
+    flex-direction: column;
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    margin: 0 -12px;
+    padding: 0 12px;
 }
 .sidebar-logo {
     padding: 0 8px 20px;
@@ -536,7 +589,7 @@ body {
 /* Пункт, которого только что не было в меню («Монитор» сразу после установки Prometheus):
    раскрывается до своей высоты (--nav-item-h), раздвигая соседей, и въезжает слева с проявлением. backwards — после
    анимации ни max-height, ни transform не остаются. */
-.nav-item--enter { animation: nav-item-enter var(--duration-medium4) var(--ease-emphasized-decelerate) backwards; }
+.nav-item--enter { animation: nav-item-enter var(--motion-base) var(--ease-emphasized-decelerate) backwards; }
 @keyframes nav-item-enter {
     from { max-height: 0; min-height: 0; opacity: 0; transform: translateX(-24px); overflow: hidden; }
     to   { max-height: var(--nav-item-h); opacity: 1; transform: none; overflow: hidden; }
@@ -544,14 +597,20 @@ body {
 /* Пункт, который убрали из меню («Монитор» после удаления Prometheus): обратное движение — уезжает влево,
    гаснет и схлопывается по высоте, соседи съезжаются. Быстрее появления (medium2, emphasized-accelerate);
    forwards — схлопнутым он держится, пока App не уберёт его из меню (через те же 300 мс). */
-.nav-item--leave { animation: nav-item-leave var(--duration-medium2) var(--ease-emphasized-accelerate) forwards; pointer-events: none; }
+.nav-item--leave { animation: nav-item-leave var(--motion-exit) var(--ease-emphasized-accelerate) forwards; pointer-events: none; }
 @keyframes nav-item-leave {
     from { max-height: var(--nav-item-h); opacity: 1; transform: none; overflow: hidden; }
     to   { max-height: 0; min-height: 0; opacity: 0; transform: translateX(-24px); overflow: hidden; }
 }
 @media (prefers-reduced-motion: reduce) { .nav-item--enter, .nav-item--leave { animation: none; } .nav-item--leave { display: none; } }
 
+/* Спейсер внутри .sidebar-nav: на высоком окне занимает остаток прокручиваемой области,
+   так что список стоит сверху, а не растягивается по высоте. */
 .sidebar-spacer { flex: 1; }
+
+/* «Выйти» — нижний ряд панели: не сжимается и не уезжает под край экрана.
+   Отступ сверху отделяет кнопку от последнего пункта, когда список прокручен до конца. */
+.sidebar-logout { margin-top: 8px; }
 
 .chip {
     display: inline-flex;
@@ -583,14 +642,16 @@ body {
     overflow: auto;
     min-width: 0;
 }
+/* Первый кадр lazy-вкладки: держим высоту, чтобы контент не прыгал после загрузки чанка. */
+.tab-loading { display: flex; flex-direction: column; gap: 12px; padding-top: 4px; }
 /* Заголовок-барабан (components/DrumTitle): обе надписи в одной ячейке сетки, рамка обрезает;
    уходящая уезжает вверх (или вниз), новая въезжает с противоположной стороны. */
 .drum { display: inline-grid; overflow: hidden; vertical-align: top; }
 .drum > span { grid-area: 1 / 1; }
 .drum--roll .drum-in,
-.drum--roll .drum-out { animation: var(--duration-medium2) var(--ease-standard) both; }
+.drum--roll .drum-out { animation: var(--motion-base) var(--ease-standard) both; }
 .drum--roll .drum-in  { animation-name: drum-in; }
-.drum--roll .drum-out { animation-name: drum-out; }
+.drum--roll .drum-out { animation-name: drum-out; animation-duration: var(--motion-exit); }
 .drum--up   { --drum-dir: 1; }
 .drum--down { --drum-dir: -1; }
 @keyframes drum-in {
@@ -611,11 +672,13 @@ body {
 .page-actions { display: flex; align-items: center; gap: 8px; margin-left: auto; min-width: 0; }
 .page-theme { display: inline-flex; }
 .top-bar-end { margin-left: auto; display: inline-flex; padding-right: 4px; }
+.page-title-wrap { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; min-width: 0; }
 .page-title {
     font-size: var(--title-large-size); line-height: var(--title-large-line);
     font-weight: var(--weight-medium);
     color: var(--on-surface);
 }
+.page-badge { flex: none; }
 
 /* ───── Выбор сервера: кнопка с текущим сервером + выпадающий список (MD3 menu) ───── */
 .server-select { position: relative; max-width: 100%; min-width: 0; }
@@ -647,6 +710,44 @@ body {
 .server-current-caret { display: inline-flex; color: var(--on-surface-variant); transition: transform var(--duration-short4) var(--ease-standard); }
 .server-current--open .server-current-caret { transform: rotate(180deg); }
 
+/* Пилюля — обёртка, внутри подложка на всю площадь (открывает меню), а адрес IP —
+   обычный текст поверх неё: клик по IP копирует, клик по остальному раскрывает меню. */
+.server-current-hit {
+    position: absolute;
+    inset: 0;
+    z-index: 0;
+    padding: 0;
+    border: 0;
+    border-radius: inherit;
+    background: transparent;
+    cursor: pointer;
+}
+
+/* IP сервера — сама цель копирования: не кнопка, а текст адреса. Отдельного фона и рамки
+   нет: только курсор «копировать» и подчёркивание цвета primary при наведении и фокусе. */
+.server-ip {
+    position: relative;
+    z-index: 1;
+    align-self: flex-start;   /* цель — сам адрес, а не вся строка и не пустое место справа */
+    cursor: copy;
+    border-radius: 4px;
+    transition: color var(--motion-fast) var(--ease-standard);
+}
+@media (hover: hover) {
+    .server-ip:hover {
+        color: var(--primary);
+        text-decoration: underline;
+        text-decoration-thickness: 1px;
+        text-underline-offset: 3px;
+    }
+}
+.server-ip:focus-visible { color: var(--primary); }
+/* На телефоне hover нет: цель нажатия чуть больше самого текста, но только вниз и в стороны —
+   верх строки имени остаётся за выбором сервера. Раскладку не меняем (отрицательные поля). */
+@media (pointer: coarse) {
+    .server-ip { padding: 0 4px 6px; margin: 0 -4px -6px; }
+}
+
 .server-menu {
     position: absolute;
     top: calc(100% + 4px);
@@ -661,11 +762,11 @@ body {
     border-radius: var(--shape-large);
     box-shadow: var(--elevation-2);
     transform-origin: top right;
-    animation: menu-in var(--duration-medium1) var(--ease-emphasized-decelerate);
+    animation: motion-pop var(--motion-base) var(--ease-emphasized-decelerate);
 }
-@keyframes menu-in {
-    from { opacity: 0; transform: scaleY(.9) translateY(-4px); }
-    to   { opacity: 1; transform: none; }
+.server-menu[data-state="closed"] {
+    animation: motion-pop-out var(--motion-exit) var(--ease-emphasized-accelerate) forwards;
+    pointer-events: none;
 }
 @media (prefers-reduced-motion: reduce) { .server-menu { animation: none; } }
 
@@ -741,13 +842,13 @@ body {
     background: var(--scrim);
     display: flex; align-items: center; justify-content: center;
     padding: 16px;
-    animation: backdrop-in var(--duration-short4) var(--ease-standard);
+    animation: motion-fade var(--motion-base) var(--ease-standard);
 }
 .node-modal, .qr-card {
     background: var(--surface-container-high);
     border-radius: var(--shape-extra-large);
     box-shadow: var(--elevation-3);
-    animation: card-in var(--duration-medium2) var(--ease-emphasized-decelerate);
+    animation: motion-pop var(--motion-base) var(--ease-emphasized-decelerate);
 }
 .node-modal {
     width: 100%; min-width: 280px; max-width: 560px;
@@ -866,7 +967,7 @@ body {
     border-radius: var(--shape-full);
     pointer-events: none;
     opacity: 0;
-    transition: opacity var(--duration-short2) var(--ease-standard);
+    transition: opacity var(--motion-fast) var(--ease-standard);
 }
 .tip-wrap:hover::after { opacity: 1; }
 /* Подсказки внутри прокручиваемой таблицы: прижаты к краю элемента — --start к левому (первые
@@ -877,7 +978,7 @@ body {
     display: none;
     transform: none;
     z-index: 5;
-    transition: opacity var(--duration-short2) var(--ease-standard), display var(--duration-short2) allow-discrete;
+    transition: opacity var(--motion-fast) var(--ease-standard), display var(--motion-fast) allow-discrete;
 }
 .tip-wrap--start::after { left: 0; }
 .tip-wrap--end::after { left: auto; right: 0; }
@@ -946,15 +1047,6 @@ tbody td:last-child  { padding-right: 20px; }
 
 /* Карточки/метрики вкладки «Пользователи» → tabs/users/users.css */
 
-@keyframes backdrop-in {
-    from { opacity: 0; }
-    to   { opacity: 1; }
-}
-@keyframes card-in {
-    from { opacity: 0; transform: scale(.96) translateY(8px); }
-    to   { opacity: 1; transform: scale(1)   translateY(0); }
-}
-
 /* QR / одноразовый ключ — тот же диалог MD3 (общие стили выше), содержимое по центру */
 .qr-card {
     padding: 24px;
@@ -965,7 +1057,7 @@ tbody td:last-child  { padding-right: 20px; }
 .qr-img {
     border-radius: var(--shape-medium);
     cursor: pointer;
-    transition: opacity var(--duration-short4) var(--ease-standard), box-shadow var(--duration-medium3) var(--ease-standard);
+    transition: opacity var(--motion-fast) var(--ease-standard), box-shadow var(--motion-base) var(--ease-standard);
     box-shadow: 0 0 0 0px transparent;
     width: 280px; height: 280px;
 }
@@ -973,7 +1065,7 @@ tbody td:last-child  { padding-right: 20px; }
 .qr-img:active {
     opacity: 1;
     box-shadow: 0 0 0 3px var(--primary-container), 0 0 0 5.5px var(--primary);
-    transition: opacity var(--duration-short2) var(--ease-standard), box-shadow var(--duration-short3) var(--ease-standard);
+    transition: opacity var(--motion-fast) var(--ease-standard), box-shadow var(--motion-fast) var(--ease-standard);
 }
 .qr-hint    { font-size: var(--body-small-size); line-height: var(--body-small-line); color: var(--neutral-text); text-align: center; }
 .qr-actions { display: flex; gap: 8px; width: 100%; justify-content: flex-end; flex-wrap: wrap; margin-top: 8px; }
@@ -1007,11 +1099,7 @@ tbody td:last-child  { padding-right: 20px; }
     z-index: 500;
     pointer-events: none;
     box-shadow: var(--elevation-2);
-    animation: snack-in var(--duration-short4) var(--ease-standard);
-}
-@keyframes snack-in {
-    from { opacity: 0; transform: translateX(16px); }
-    to   { opacity: 1; transform: translateX(0); }
+    animation: motion-toast var(--motion-base) var(--ease-standard);
 }
 @media (prefers-reduced-motion: reduce) {
     .snack, .node-modal, .qr-card, .node-scrim, .qr-backdrop { animation: none; }
@@ -1042,9 +1130,9 @@ tbody td:last-child  { padding-right: 20px; }
         display: flex;
         flex-direction: column;
         align-items: stretch;
-        gap: 8px;
+        gap: 12px;
         height: auto;
-        padding: calc(8px + var(--safe-top)) calc(12px + var(--safe-right)) 8px calc(12px + var(--safe-left));
+        padding: calc(24px + var(--safe-top)) calc(20px + var(--safe-right)) 8px calc(20px + var(--safe-left));
         position: sticky;
         top: 0;
         z-index: 250;
@@ -1052,6 +1140,9 @@ tbody td:last-child  { padding-right: 20px; }
         border-bottom: 1px solid var(--outline-variant);
     }
     .top-bar-row { min-height: 44px; }
+    /* Кнопка темы — правым краем ровно по краю карточек контента (у .top-bar-end
+       был лишний padding-right: 4px, из-за него кнопка «не доходила» до края). */
+    .top-bar-end { padding-right: 0; }
     .top-bar-server { width: 100%; }
     .top-bar .server-current { width: 100%; }
     .top-bar .server-menu { width: 100%; left: 0; right: auto; }
@@ -1073,8 +1164,8 @@ tbody td:last-child  { padding-right: 20px; }
     /* main — не скролл-контейнер, пусть скроллит body; низ не прячется под панелью */
     .main {
         overflow: visible;
-        padding: 16px calc(16px + var(--safe-right))
-                 calc(88px + var(--safe-bottom)) calc(16px + var(--safe-left));
+        padding: 20px calc(20px + var(--safe-right))
+                 calc(88px + var(--safe-bottom)) calc(20px + var(--safe-left));
         gap: 12px;
     }
     .bottom-nav { display: flex; }
@@ -1189,10 +1280,14 @@ tbody td:last-child  { padding-right: 20px; }
         top: 0; left: 0; bottom: 0;
         z-index: 400;
         width: 80px;
+        /* высоту задают top/bottom — как 100vh, но без спора с адресной строкой планшета */
+        height: auto;
         padding: 12px 0 16px;
         align-items: center;
-        overflow-y: auto;
     }
+    /* прокрутка — внутри .sidebar-nav, как и на широком экране; в свёрнутой полосе
+       компенсировать нечего: боковых отступов панели там нет */
+    .sidebar:not(.sidebar--open) .sidebar-nav { width: 100%; margin: 0; padding: 0; }
     .rail-menu { display: inline-flex; margin-bottom: 8px; }
 
     .sidebar:not(.sidebar--open) :is(.sidebar-logo, .drawer-divider, .nav-group-title) { display: none; }
@@ -1218,7 +1313,6 @@ tbody td:last-child  { padding-right: 20px; }
     .sidebar:not(.sidebar--open) .nav-item--active .nav-icon { background: var(--primary-container); color: var(--on-primary-container); }
     .sidebar:not(.sidebar--open) .sidebar-logout { width: 56px; height: 56px; padding: 0; }
     .sidebar:not(.sidebar--open) .sidebar-logout .nav-label { display: none; }
-
     /* раскрытый rail — модальный drawer */
     .sidebar--open {
         width: 280px;
@@ -1230,4 +1324,19 @@ tbody td:last-child  { padding-right: 20px; }
     .sidebar--open .rail-menu { margin-left: 4px; }
 
     .main { padding: 24px; }
+}
+
+
+/* ───── Reduced motion: глобально ─────
+   Длительности схлопываются для всего интерфейса, включая локальные keyframes
+   и бесконечные индикаторы; состояния (цвет, текст, занятость) остаются. */
+@media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after {
+        animation-duration: .01ms !important;
+        animation-iteration-count: 1 !important;
+        animation-delay: 0ms !important;
+        transition-duration: .01ms !important;
+        transition-delay: 0ms !important;
+        scroll-behavior: auto !important;
+    }
 }

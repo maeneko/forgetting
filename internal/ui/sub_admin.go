@@ -194,6 +194,13 @@ func (s *Sub) parseServers(v any, scope []int) ([]int, error) {
 			}
 		}
 	}
+	// Мастер-ключ нельзя завести на сервере, которым панель не управляет: его клиенты
+	// получили бы профиль, который панель не сможет поддерживать.
+	for _, id := range ids {
+		if g := s.serverGen(id); g != "" && !genAtLeast(g, MinAwgGen) {
+			return nil, fail(409, genOutdatedMsg)
+		}
+	}
 	return ids, nil
 }
 

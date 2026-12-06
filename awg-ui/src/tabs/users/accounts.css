@@ -28,57 +28,11 @@ LICENSE file in the root directory of this source tree.
    когда капсула меняет ширину подложки, кнопка остаётся на месте. */
 .accounts-refresh { margin-left: auto; flex: none; }
 
-/* ── Переключатель с едущей подложкой ──
-   Общий Segmented (components/ui) не трогаем: у него выбранный сегмент закрашивается
-   мгновенно. Здесь дорожка рисуется обёрткой, а белую пилюлю двигаем отдельным слоем:
-   она одна на оба сегмента, поэтому переход читается как скольжение, а не как вспышка.
-   Геометрию (сдвиг и ширину) кладёт JS в transform/width — сегменты разной ширины. */
-.accounts-seg {
-    position: relative;
-    display: inline-flex;
-    max-width: 100%;
-    padding: 3px;
-    border: 1px solid var(--outline-variant);
-    border-radius: var(--radius-pill);
-    background: var(--surface-sunken);
-}
-
-/* Внутренний Segmented (className="accounts-seg-ctl") — только раскладка:
-   фон, рамку и отступы взяла обёртка */
-.accounts-seg .accounts-seg-ctl {
-    position: relative;
-    z-index: 1;                 /* подписи и фокус — выше пилюли */
-    display: flex;
-    flex: 1 1 auto;
+/* ── Переключатель разделов ──
+   Пилюлю рисует общий Segmented (components/ui): здесь только раскладка. */
+.accounts-seg-ctl {
+    flex: 0 1 auto;
     min-width: 0;
-    max-width: 100%;
-    padding: 0;
-    border: 0;
-    background: transparent;
-    gap: 0;
-}
-/* Подложку рисует .accounts-pill, поэтому у выбранного сегмента остаются только цвет и нажим */
-.accounts-seg-ctl .ui-segment[aria-checked="true"] {
-    background: transparent;
-    box-shadow: none;
-}
-
-.accounts-pill {
-    position: absolute;
-    z-index: 0;
-    top: 3px;
-    bottom: 3px;
-    left: 0;
-    display: block;
-    border-radius: var(--radius-pill);
-    background: var(--surface-card);
-    box-shadow: var(--elevation-1);
-    pointer-events: none;
-    /* 200 ms — достаточно, чтобы глаз проследил за пилюлей, и мало, чтобы не ждать */
-    transition:
-        transform 200ms cubic-bezier(0.2, 0, 0, 1),
-        width 200ms cubic-bezier(0.2, 0, 0, 1),
-        opacity 120ms linear;
 }
 
 /* ── Смена раздела ──
@@ -129,8 +83,7 @@ LICENSE file in the root directory of this source tree.
     .accounts { gap: 16px; }
     .accounts-body { gap: 16px; }
     .accounts-panel { gap: 16px; }
-    .accounts-head .accounts-seg {
-        width: auto;
+    .accounts-head .accounts-seg-ctl {
         flex: 1 1 auto;
         min-width: 0;
     }
@@ -151,7 +104,6 @@ LICENSE file in the root directory of this source tree.
 }
 
 @media (prefers-reduced-motion: reduce) {
-    .accounts-pill,
     .accounts-panel,
     .accounts-panel--out {
         transition: none;

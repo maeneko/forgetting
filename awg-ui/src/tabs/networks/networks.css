@@ -3,25 +3,18 @@ Copyright (c) 2026 Ivan Vasilev
 This source code is licensed under the MIT license found in the
 LICENSE file in the root directory of this source tree.
 */
-/* Стили вкладки «Сети»: колонка серверов слева, каналы и их содержимое справа.
+/* Стили вкладки «Сети»: каналы сервера, выбранного в шапке, и их содержимое одной колонкой.
    Общая дизайн-система — в App.css, примитивы — components/ui/ui.css.
    Плотные таблицы на десктопе (общий .table-card сам прячется уже на 840px),
    на телефоне — карточки; горизонтального скролла нет нигде. */
 
-/* ── Пояснение и панель над списком ────────────────────────────────────────── */
+/* ── Панель над содержимым ─────────────────────────────────────────────────── */
 .net-page {
     display: flex;
     flex-direction: column;
     gap: var(--space-5);
     min-width: 0;
 }
-.net-intro {
-    margin: 0;
-    max-width: 78ch;
-    font-size: var(--body-medium-size); line-height: var(--body-medium-line);
-    color: var(--on-surface-variant);
-}
-
 .net-toolbar { justify-content: space-between; }
 .net-summary {
     margin: 0;
@@ -29,15 +22,7 @@ LICENSE file in the root directory of this source tree.
     color: var(--neutral-text);
 }
 
-/* ── Сетка: серверы слева, детали справа ───────────────────────────────────── */
-.net {
-    display: grid;
-    grid-template-columns: minmax(220px, 300px) minmax(0, 1fr);
-    gap: var(--space-4);
-    align-items: start;
-    min-width: 0;
-}
-
+/* ── Содержимое сервера ────────────────────────────────────────────────────── */
 .net-h {
     margin: 0;
     font-size: var(--title-small-size); line-height: var(--title-small-line);
@@ -50,77 +35,6 @@ LICENSE file in the root directory of this source tree.
 }
 .net-mono { font-family: var(--mono); font-size: inherit; font-weight: inherit; }
 
-/* ── Колонка серверов ──────────────────────────────────────────────────────── */
-.net-side {
-    display: flex;
-    flex-direction: column;
-    gap: var(--space-2);
-    min-width: 0;
-}
-.net-side-head {
-    display: flex;
-    align-items: baseline;
-    justify-content: space-between;
-    gap: var(--space-2);
-    padding: 0 var(--space-1);
-}
-.net-servers {
-    list-style: none;
-    margin: 0; padding: 0;
-    display: flex;
-    flex-direction: column;
-    gap: var(--space-1);
-}
-.net-server {
-    display: flex;
-    flex-direction: column;
-    gap: var(--space-1);
-    width: 100%;
-    min-height: 44px;
-    padding: var(--space-3);
-    text-align: left;
-    font-family: var(--font);
-    color: var(--on-surface);
-    background: var(--surface-card);
-    border: 1px solid var(--outline-variant);
-    border-radius: var(--radius-inner);
-    cursor: pointer;
-    transition: background var(--motion-fast) var(--ease-standard),
-                border-color var(--motion-fast) var(--ease-standard);
-}
-.net-server:hover { border-color: var(--outline); }
-.net-server:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
-/* Выбранный сервер: заливка роли, а не полоска сбоку. */
-.net-server.is-on {
-    background: var(--primary-container);
-    color: var(--on-primary-container);
-    border-color: transparent;
-}
-.net-server-top {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: var(--space-2);
-    min-width: 0;
-}
-.net-server-name {
-    font-size: var(--title-small-size); line-height: var(--title-small-line);
-    font-weight: var(--weight-medium);
-    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-}
-.net-server-meta {
-    display: flex;
-    align-items: center;
-    flex-wrap: wrap;
-    gap: 4px var(--space-2);
-    font-size: var(--body-small-size); line-height: var(--body-small-line);
-    color: var(--neutral-text);
-}
-.net-server.is-on .net-server-meta { color: var(--on-primary-container); }
-.net-server-meta b { font-family: var(--mono); font-weight: var(--weight-regular); }
-/* Очередь переносов — тёплый tertiary прямо в строке меты: заметно, но не спорит с точкой связи. */
-.net-queue { color: var(--on-tertiary-container); }
-
 /* ── Детали сервера ────────────────────────────────────────────────────────── */
 .net-detail {
     display: flex;
@@ -128,7 +42,6 @@ LICENSE file in the root directory of this source tree.
     gap: var(--space-4);
     min-width: 0;
 }
-.net-back { display: none; align-self: flex-start; }
 
 .net-head {
     display: flex;
@@ -444,7 +357,6 @@ LICENSE file in the root directory of this source tree.
 }
 .net-progress-done {
     background: var(--primary);
-    transition: width var(--motion-base) var(--ease-standard);
 }
 .net-progress-fail { background: var(--error-dot); }
 .net-fail-text { color: var(--error); }
@@ -558,17 +470,9 @@ LICENSE file in the root directory of this source tree.
     overflow-wrap: anywhere;
 }
 
-/* ── Телефон: список и детали — два экрана, как мастер-детейл ──────────────── */
+/* ── Телефон: одна колонка, без двухэкранного списка ───────────────────────── */
 @media (max-width: 599px) {
     .net-page { gap: var(--space-3); }
-    /* Открыли сервер — пояснение больше не нужно: оно занимало бы пол-экрана.
-       Панель обновления остаётся на списке, в деталях данные и так идут каждые 30 с. */
-    .net-page[data-picked="1"] .net-intro,
-    .net-page[data-picked="1"] .net-toolbar { display: none; }
-    .net { display: block; }
-    .net[data-picked="1"] .net-side { display: none; }
-    .net:not([data-picked="1"]) .net-detail { display: none; }
-    .net-back { display: inline-flex; }
     .net-slots { grid-template-columns: minmax(0, 1fr); }
     .net-head { padding: var(--space-4); }
     /* Кнопки задания — в строку на всю ширину: 44 px и без обрезания подписи. */

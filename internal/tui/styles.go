@@ -51,17 +51,19 @@ func newStyles(noColor bool) *styles {
 	color := func(hex string) lipgloss.Style {
 		return r.NewStyle().Foreground(lipgloss.Color(hex))
 	}
+	// Один акцент — фиолетовый; остальные цвета только функциональные
+	// (статус, ошибка) и приглушены, чтобы не спорить с акцентом.
 	return &styles{
 		r:       r,
-		accent:  color("#a96bff"),
-		primary: color("#6a45b8"),
-		muted:   color("#5a4a3a"),
-		success: color("#639922"),
-		warning: color("#e08a2c"),
-		danger:  color("#ba1a1a"),
+		accent:  color("#a78bfa"),
+		primary: color("#c4b5fd"),
+		muted:   color("#8b8794"),
+		success: color("#8fbf7f"),
+		warning: color("#d9a05b"),
+		danger:  color("#d97a7a"),
 
-		accentBold:  color("#a96bff").Bold(true),
-		primaryBold: color("#6a45b8").Bold(true),
+		accentBold:  color("#a78bfa").Bold(true),
+		primaryBold: color("#c4b5fd").Bold(true),
 	}
 }
 

@@ -153,7 +153,7 @@ func TestRotationPolicyBody(t *testing.T) {
 	if v, _ := body.Get("channel"); v != "sen0" {
 		t.Errorf("channel: %v", v)
 	}
-	if v, _ := body.Get("components"); len(v.([]any)) != 2 {
+	if v, _ := body.Get("components"); len(v.([]any)) != 1 || v.([]any)[0] != "i1" {
 		t.Errorf("components: %v", v)
 	}
 	if v, _ := body.Get("days"); len(v.([]any)) != 1 || v.([]any)[0] != "mon" {
@@ -167,14 +167,14 @@ func TestRotationPolicyBody(t *testing.T) {
 }
 
 func TestPolicyText(t *testing.T) {
-	v, err := parsePolicyJSON(t, `{"enabled":true,"preset":"safe","components":["i1","endpoint"],
+	v, err := parsePolicyJSON(t, `{"enabled":true,"preset":"custom","components":["i1","endpoint"],
 		"interval_min_hours":60,"interval_max_hours":120,"days":["mon"],"hours":[3],
 		"cohort_total":3,"cohort_index":1,"next_at":null}`)
 	if err != nil {
 		t.Fatal(err)
 	}
 	text := policyText(v)
-	for _, want := range []string{"вкл", "safe", "i1,endpoint", "60–120 ч", "когорта 1/3", "mon"} {
+	for _, want := range []string{"вкл", "custom", "i1,endpoint", "60–120 ч", "когорта 1/3", "mon"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("policyText = %q, нет %q", text, want)
 		}

@@ -16,7 +16,7 @@ func TestComponentsForPreset(t *testing.T) {
 	if err != nil {
 		t.Fatalf("safe: %v", err)
 	}
-	if want := []Component{CompI1, CompEndpoint}; !slices.Equal(safe, want) {
+	if want := []Component{CompI1}; !slices.Equal(safe, want) {
 		t.Fatalf("safe = %v, want %v", safe, want)
 	}
 
@@ -61,11 +61,8 @@ func TestDefaults(t *testing.T) {
 
 	p := Policy{Preset: PresetSafe}
 	q := p.WithDefaults()
-	if q.IntervalMin != MinInterval || q.IntervalMax != MaxInterval || q.CohortTotal != DefaultCohortTotal {
+	if q.IntervalMin != MinInterval || q.IntervalMax != MaxInterval || q.CohortTotal != 1 {
 		t.Fatalf("WithDefaults: %+v", q)
-	}
-	if q.CohortTotal != 3 {
-		t.Fatalf("когорт по умолчанию = %d, want 3", q.CohortTotal)
 	}
 	if p.IntervalMin != 0 || p.CohortTotal != 0 {
 		t.Fatalf("WithDefaults изменил исходную политику: %+v", p)
@@ -75,13 +72,13 @@ func TestDefaults(t *testing.T) {
 	if err := ValidatePolicy(d); err != nil {
 		t.Fatalf("DefaultPolicy невалидна: %v", err)
 	}
-	if d.CohortTotal != 3 {
-		t.Fatalf("DefaultPolicy: когорт %d, want 3", d.CohortTotal)
+	if d.CohortTotal != 1 {
+		t.Fatalf("DefaultPolicy: когорт %d, want 1", d.CohortTotal)
 	}
 	if d.Enabled {
 		t.Fatal("DefaultPolicy должна быть выключена по умолчанию")
 	}
-	if !slices.Equal(d.ResolvedComponents(), []Component{CompI1, CompEndpoint}) {
+	if !slices.Equal(d.ResolvedComponents(), []Component{CompI1}) {
 		t.Fatalf("DefaultPolicy components: %v", d.ResolvedComponents())
 	}
 

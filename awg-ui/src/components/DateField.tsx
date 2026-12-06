@@ -9,6 +9,8 @@
 // пустая строка — «без ограничения».
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { usePresence } from './ui/usePresence';
+import './DateField.css';
 
 const IcoCalendar = () => (
     <svg width="18" height="18" viewBox="0 -960 960 960" fill="currentColor" aria-hidden="true">
@@ -70,13 +72,17 @@ export interface DateFieldProps {
     value: string;
     onChange: (v: string) => void;
     invalid?: boolean;
+    disabled?: boolean;
     describedBy?: string;
+    className?: string;
+    ariaLabel?: string;
     onOpenChange?: (open: boolean) => void;
 }
 
 // Поле-кнопка с датой; открывает поповер (на телефоне — нижнюю панель).
-export default function DateField({ id, value, onChange, invalid, describedBy, onOpenChange }: DateFieldProps) {
+export default function DateField({ id, value, onChange, invalid, disabled, describedBy, className = '', ariaLabel, onOpenChange }: DateFieldProps) {
     const [open, setOpen] = useState(false);
+    const { mounted, state } = usePresence(open);
     const fieldRef = useRef<HTMLButtonElement>(null);
     const parsed = parseValue(value);
 
@@ -89,20 +95,23 @@ export default function DateField({ id, value, onChange, invalid, describedBy, o
                 type="button"
                 id={id}
                 ref={fieldRef}
-                className={`dt-field${invalid ? ' dt-field--invalid' : ''}${parsed ? '' : ' dt-field--empty'}`}
+                className={`dt-field${invalid ? ' dt-field--invalid' : ''}${parsed ? '' : ' dt-field--empty'} ${className}`.trim()}
                 aria-haspopup="dialog"
+                aria-label={ariaLabel}
                 aria-expanded={open}
                 aria-invalid={invalid || undefined}
                 aria-describedby={describedBy}
-                onClick={() => toggle(!open)}
+                disabled={disabled}
+                onClick={() => { if (!disabled) toggle(!open); }}
             >
                 <span className="dt-field-text">{parsed ? formatValue(parsed) : 'Бессрочно'}</span>
                 <IcoCalendar />
             </button>
-            {open && (
+            {mounted && (
                 <Picker
                     anchor={fieldRef}
                     value={value}
+                    state={state}
                     onCommit={v => { onChange(v); close(); }}
                     onClose={close}
                 />
@@ -114,11 +123,12 @@ export default function DateField({ id, value, onChange, invalid, describedBy, o
 interface PickerProps {
     anchor: { current: HTMLButtonElement | null };
     value: string;
+    state: 'open' | 'closed';
     onCommit: (v: string) => void;
     onClose: () => void;
 }
 
-function Picker({ anchor, value, onCommit, onClose }: PickerProps) {
+function Picker({ anchor, value, state, onCommit, onClose }: PickerProps) {
     const today = useMemo(() => startOfDay(new Date()), []);
     const init = useMemo(() => parseValue(value), [value]);
     const rounded = useMemo(() => ceil5(new Date()), []);
@@ -267,9 +277,10 @@ function Picker({ anchor, value, onCommit, onClose }: PickerProps) {
 
     const pop = (
         <>
-            <div className="dt-sheet-scrim" onClick={onClose} aria-hidden="true" />
+            <div className="dt-sheet-scrim" data-state={state} onClick={onClose} aria-hidden="true" />
             <div
                 className="dt-pop"
+                data-state={state}
                 ref={popRef}
                 role="dialog"
                 aria-modal="true"

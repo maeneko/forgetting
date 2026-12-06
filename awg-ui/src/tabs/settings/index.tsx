@@ -5,7 +5,7 @@ import { useState, useEffect, useLayoutEffect, useCallback, useRef } from 'react
 import { apiFetch, copyText, timeAgo, BRAND_FALLBACK, SETTINGS_SECTION_KEY, type Brand, type NodeInfo, type PageProps } from '../../lib/shared';
 import { useTheme, setThemeMode, type ThemeMode } from '../../lib/theme';
 import { IcoCheck, IcoCopy, IcoKey, IcoRefresh, IcoTrash, IcoPlus } from '../../components/icons';
-import { Dialog, Segmented } from '../../components/ui';
+import { Chip, Dialog, Segmented } from '../../components/ui';
 import ApiKeysPage from './apikeys';
 import AuditPage from './audit';
 import PrometheusInstall from './prometheus';
@@ -263,9 +263,9 @@ export default function SettingsPage({ token, showMsg }: PageProps) {
                                     : 'Выключены. Включаются строкой METRICS_PEERS=on в .env панели'}
                             </span>
                         </span>
-                        <span className={`chip chip--${metrics.per_peer ? 'online' : 'offline'}`}>
-                            <span className="chip-dot" />{metrics.per_peer ? 'Вкл' : 'Выкл'}
-                        </span>
+                        <Chip tone={metrics.per_peer ? 'success' : 'neutral'} dot>
+                            {metrics.per_peer ? 'Вкл' : 'Выкл'}
+                        </Chip>
                     </div>
                 )}
             </section>

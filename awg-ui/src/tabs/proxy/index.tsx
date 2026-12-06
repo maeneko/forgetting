@@ -5,8 +5,8 @@ import { useEffect, useMemo, useState } from 'react';
 import axios from 'axios';
 import { apiFetch, copyText, type PageProps, type MTProtoStatus } from '../../lib/shared';
 import { qrDataUrl } from '../../lib/qr';
-import { IcoPlus, IcoPower, IcoQR, IcoTrash, IcoCopy, IcoShield, IcoTelegram } from '../../components/icons';
-import { Dialog } from '../../components/ui';
+import { IcoCopy, IcoPlus, IcoPower, IcoQR, IcoShield, IcoTrash } from '../../components/icons';
+import { Card, Chip, Dialog, KeyValue, Skeleton, StatusDot, type Status } from '../../components/ui';
 import './proxy.css';
 
 // Поля свежего awg-ctrl. Старый бэкенд их не отдаёт, поэтому все необязательные:
@@ -48,6 +48,11 @@ interface StateView { label: string; tone: Tone }
 // Успех не выводится из HTTP 200: awg-ctrl отвечает 200 и при упавшем сервисе (error = journal tail),
 // поэтому «Прокси поднят» показываем только когда в ответе running. Ссылка/QR — только при непустом
 // link; иначе строка с link_reason — «нерабочая» ссылка хуже, чем честное «остановлен».
+//
+// Вёрстка — как у «Ротации»: слева основная карточка — ссылка для клиентов и управление
+// сервисом, справа sticky-колонка: «Состояние» с главным действием, под ней «Настройки».
+// Одни и те же данные не показываются дважды: статус и кнопка включения живут только
+// в правой колонке, настройки — только там же, а ссылка — только слева.
 export default function ProxyPage({ token, showMsg }: PageProps) {
     const [mst, setMst]          = useState<Mst | null>(null);
     const [port, setPort]        = useState('');
@@ -218,290 +223,315 @@ export default function ProxyPage({ token, showMsg }: PageProps) {
         try { return qrDataUrl(link, 'H'); } catch { return ''; }
     }, [link]);
 
+    // Тон состояния для точки в правой карточке: цвет не единственный носитель — слово рядом.
+    const stateDot: Status = !state ? 'error'
+        : state.tone === 'online' ? 'online'
+        : state.tone === 'error' ? 'error'
+        : state.tone === 'warm' ? 'warning'
+        : 'offline';
+
     if (unsupported) {
         return (
-            <div className="proxy-page">
-                <section className="proxy-hero">
-                    <span className="proxy-hero-glyph" aria-hidden="true"><IcoTelegram /></span>
-                    <div className="proxy-hero-text">
-                        <div className="proxy-hero-head">
-                            <h3 className="proxy-hero-title">Telegram-прокси</h3>
-                            <span className="chip chip--offline proxy-state-chip">
-                                <span className="chip-dot" />недоступно
-                            </span>
-                        </div>
-                        <p className="proxy-hero-desc">
+            <div className="proxy-page proxy-page--single">
+                <div className="proxy-main">
+                    <Card
+                        className="proxy-card"
+                        title="Telegram-прокси"
+                        actions={<Chip tone="neutral" dot>недоступно</Chip>}
+                    >
+                        <p className="proxy-note">
                             Этот сервер без awg-ctrl: прокси живёт только на ноде или relay.
                         </p>
-                    </div>
-                </section>
+                    </Card>
+                </div>
             </div>
         );
     }
 
     const loading = !mst && !error;
 
-    return (
-        <div className="proxy-page">
-            <p className="proxy-lead">
-                Прокси для Telegram живёт на этом сервере и не делит канал с VPN. Клиенты подключаются
-                по ссылке — параметры приложение подставит само.
-            </p>
-
-            {loading ? (
-                <section className="proxy-hero proxy-hero--loading" aria-busy="true" aria-live="polite">
-                    <span className="proxy-sr">Загрузка состояния прокси…</span>
-                    <span className="proxy-skel proxy-skel--glyph" aria-hidden="true" />
-                    <div className="proxy-hero-text">
-                        <span className="proxy-skel proxy-skel--title" aria-hidden="true" />
-                        <span className="proxy-skel proxy-skel--line" aria-hidden="true" />
+    // Правая колонка: сначала состояние и главное действие, под ним — настройки.
+    // Обе карточки живут в одной колонке и не повторяют друг друга: состояние отвечает
+    // «что сейчас», настройки — «чем это задано».
+    const stateCard = (
+        <Card className="proxy-side-card" title="Состояние" hint="Telegram-прокси">
+            <div className="proxy-side-state">
+                <StatusDot
+                    status={stateDot}
+                    label={state ? state.label : 'нет данных'}
+                    title={state ? undefined : 'Состояние прокси неизвестно'}
+                />
+                {installed && fwWarn && (
+                    <div className="proxy-side-chips">
+                        <Chip tone="warning" dot>порт закрыт</Chip>
                     </div>
-                </section>
-            ) : (
-                <section className="proxy-hero">
-                    <span className="proxy-hero-glyph" aria-hidden="true"><IcoTelegram /></span>
-                    <div className="proxy-hero-text">
-                        <div className="proxy-hero-head">
-                            <h3 className="proxy-hero-title">Telegram-прокси</h3>
-                            {state ? (
-                                <span className={`chip chip--${state.tone} proxy-state-chip`}>
-                                    <span className="chip-dot" />
-                                    {state.label}
-                                </span>
-                            ) : (
-                                <span className="chip chip--error proxy-state-chip">
-                                    <span className="chip-dot" />нет данных
-                                </span>
-                            )}
-                            {installed && fwWarn && (
-                                <span className="chip chip--warm proxy-state-chip">
-                                    <span className="chip-dot" />порт закрыт
-                                </span>
-                            )}
-                        </div>
-                        <p className="proxy-hero-desc">{stateDesc}</p>
-
-                        {mst?.error && (
-                            <div className="proxy-log-wrap">
-                                <span className="proxy-log-label">Журнал запуска</span>
-                                <pre className="proxy-log" tabIndex={0} role="region"
-                                    aria-label="Вывод журнала запуска прокси">{mst.error}</pre>
-                            </div>
-                        )}
-
-                        {error && <p className="proxy-alert" role="alert">{error}</p>}
-                    </div>
-
-                    {mst && (
-                        <div className="proxy-hero-actions">
-                            {mst.binary ? (
-                                <button
-                                    className={`btn ${running ? 'btn--outline' : 'btn--primary'}`}
-                                    onClick={() => { if (running) void stop(); else void up(); }}
-                                    disabled={busy || (!running && (!portValid || !hostOk))}
-                                    title={!running && (!portValid || !hostOk)
-                                        ? 'Проверьте порт и домен в настройках'
-                                        : undefined}
-                                >
-                                    {installed ? <IcoPower /> : <IcoPlus />}
-                                    {powerLabel}
-                                </button>
-                            ) : (
-                                <button className="btn btn--primary" onClick={installMtg} disabled={busy}>
-                                    <IcoPlus />
-                                    {doing === 'install-mtg' ? 'Установка…' : 'Установить компонент'}
-                                </button>
-                            )}
-                        </div>
-                    )}
-                </section>
-            )}
+                )}
+                <p className="proxy-side-hint">{stateDesc}</p>
+            </div>
 
             {mst && (
-                <>
-                    <div className="proxy-grid">
-                        <section className="proxy-card proxy-card--settings" aria-labelledby="proxy-settings-title">
-                            <header className="proxy-card-head">
-                                <h3 className="proxy-card-title" id="proxy-settings-title">Настройки</h3>
-                                <p className="proxy-card-sub">Порт и домен FakeTLS</p>
-                            </header>
-
-                            <div className="proxy-form">
-                                <div className="proxy-field">
-                                    <label className="proxy-field-label" htmlFor="proxy-port">Порт</label>
-                                    <input
-                                        id="proxy-port"
-                                        className="field proxy-port-input"
-                                        type="number"
-                                        inputMode="numeric"
-                                        min={1}
-                                        max={65535}
-                                        value={port}
-                                        disabled={busy}
-                                        aria-invalid={!portValid}
-                                        aria-describedby={`proxy-port-hint${portErr ? ' proxy-port-err' : ''}`}
-                                        onChange={e => setPort(e.target.value)}
-                                    />
-                                    <p className="proxy-field-hint" id="proxy-port-hint">
-                                        TCP-порт для клиентов. Обычно 443. Занятый порт сервер не примет.
-                                    </p>
-                                    {portErr && (
-                                        <p className="proxy-field-error" id="proxy-port-err" role="alert">{portErr}</p>
-                                    )}
-
-                                    {fwWarn && installed && (
-                                        <div className="proxy-fw" role="note">
-                                            <span className="proxy-fw-glyph" aria-hidden="true"><IcoShield /></span>
-                                            <div className="proxy-fw-text">
-                                                <p className="proxy-fw-title">Порт не открыт в фаерволе</p>
-                                                <p className="proxy-fw-desc">
-                                                    Клиенты не подключатся.
-                                                    {' '}{fw?.error
-                                                        ? `Причина: ${fw.error}`
-                                                        : `Откройте порт ${mst.port} в фаерволе сервера.`}
-                                                </p>
-                                            </div>
-                                        </div>
-                                    )}
-                                </div>
-
-                                <div className="proxy-field">
-                                    <label className="proxy-field-label" htmlFor="proxy-host">Домен для FakeTLS</label>
-                                    <input
-                                        id="proxy-host"
-                                        className="field proxy-host-input"
-                                        type="text"
-                                        inputMode="url"
-                                        placeholder="storage.googleapis.com"
-                                        value={host}
-                                        disabled={busy}
-                                        spellCheck={false}
-                                        autoComplete="off"
-                                        aria-invalid={!hostOk || !!hostErr}
-                                        aria-describedby={`proxy-host-hint${hostShownErr ? ' proxy-host-err' : ''}`}
-                                        onChange={e => { setHost(e.target.value); if (hostErr) setHostErr(''); }}
-                                    />
-                                    <p className="proxy-field-hint" id="proxy-host-hint">
-                                        Домен, который увидят клиенты при подключении. Должен открываться из их
-                                        страны. Пустое — сервер подставит значение по умолчанию.
-                                    </p>
-                                    {hostShownErr && (
-                                        <p className="proxy-field-error" id="proxy-host-err" role="alert">{hostShownErr}</p>
-                                    )}
-                                </div>
-                            </div>
-
-                            <footer className="proxy-form-foot">
-                                <p className="proxy-form-note">{applyHint}</p>
-                                <button className="btn btn--tonal" onClick={up} disabled={!canApply}>
-                                    Применить
-                                </button>
-                            </footer>
-                        </section>
-
-                        <section className="proxy-card proxy-card--link" aria-labelledby="proxy-link-title">
-                            <header className="proxy-card-head">
-                                <h3 className="proxy-card-title" id="proxy-link-title">Ссылка для клиентов</h3>
-                                <p className="proxy-card-sub">Открывается в Telegram</p>
-                            </header>
-
-                            {link ? (
-                                <div className="proxy-link">
-                                    <div className="proxy-link-main">
-                                        <code className="proxy-link-value">{link}</code>
-                                        <div className="proxy-link-actions">
-                                            <button className="btn btn--tonal" disabled={busy}
-                                                onClick={() => copyLink(link)}>
-                                                <IcoCopy /> Скопировать
-                                            </button>
-                                            <button className="btn btn--outline" disabled={busy}
-                                                onClick={showQR} title="Открыть QR-код крупнее">
-                                                <IcoQR /> Крупнее
-                                            </button>
-                                        </div>
-                                        <p className="proxy-link-hint">
-                                            Ссылка работает, пока запущен прокси. Новый секрет — в «Управлении».
-                                        </p>
-                                    </div>
-
-                                    <figure className="proxy-qr">
-                                        {qrSrc
-                                            ? <img className="proxy-qr-img" src={qrSrc} alt="QR-код ссылки на прокси" />
-                                            : <span className="proxy-qr-fail">QR не построился</span>}
-                                        <figcaption className="proxy-qr-cap">Отсканируйте в Telegram</figcaption>
-                                    </figure>
-                                </div>
-                            ) : (
-                                <div className="proxy-link-empty">
-                                    <span className="proxy-link-empty-glyph" aria-hidden="true"><IcoQR /></span>
-                                    <p className="proxy-link-empty-title">Ссылки пока нет</p>
-                                    <p className="proxy-link-empty-desc">{emptyLinkHint}</p>
-                                    {linkReason && (
-                                        <p className="proxy-link-empty-reason">Причина: {linkReason}</p>
-                                    )}
-                                </div>
-                            )}
-                        </section>
-                    </div>
-
-                    {mst.binary && (
-                        <section className="proxy-card proxy-card--control" aria-labelledby="proxy-control-title">
-                            <header className="proxy-card-head">
-                                <h3 className="proxy-card-title" id="proxy-control-title">Управление</h3>
-                                <p className="proxy-card-sub">Секрет, компонент и сервис</p>
-                            </header>
-
-                            <div className="proxy-rows">
-                                <div className="proxy-row">
-                                    <div className="proxy-row-text">
-                                        <span className="proxy-row-name">Секрет ссылки</span>
-                                        <span className="proxy-row-hint">{rotateHint}</span>
-                                    </div>
-                                    <button className="btn btn--tonal" onClick={rotate}
-                                        disabled={busy || !installed || !hostOk}>
-                                        {doing === 'rotate' ? 'Меняем…' : 'Сменить секрет'}
-                                    </button>
-                                </div>
-
-                                <div className="proxy-row">
-                                    <div className="proxy-row-text">
-                                        <span className="proxy-row-name">Компонент mtg</span>
-                                        <span className="proxy-row-hint">Установлен на сервере.</span>
-                                    </div>
-                                    {mst.managed ? (
-                                        <button className="btn btn--danger" onClick={removeMtg} disabled={busy}>
-                                            <IcoTrash />
-                                            {doing === 'remove-mtg' ? 'Удаление…' : 'Удалить компонент'}
-                                        </button>
-                                    ) : (
-                                        <span className="proxy-row-note">Установлен вне панели — удалить нельзя.</span>
-                                    )}
-                                </div>
-
-                                <div className="proxy-row">
-                                    <div className="proxy-row-text">
-                                        <span className="proxy-row-name">Прокси-сервис</span>
-                                        <span className="proxy-row-hint">
-                                            {running
-                                                ? `Работает на порту ${mst.port}.`
-                                                : installed
-                                                    ? `Остановлен, порт ${mst.port}.`
-                                                    : 'Ещё не создан.'}
-                                        </span>
-                                    </div>
-                                    {installed ? (
-                                        <button className="btn btn--danger" onClick={removeService} disabled={busy}>
-                                            <IcoTrash />
-                                            {doing === 'remove-service' ? 'Удаление…' : 'Удалить прокси'}
-                                        </button>
-                                    ) : (
-                                        <span className="proxy-row-note">Создастся при запуске.</span>
-                                    )}
-                                </div>
-                            </div>
-                        </section>
+                <div className="proxy-side-power">
+                    {mst.binary ? (
+                        <button
+                            className={`btn ${running ? 'btn--outline' : 'btn--primary'}`}
+                            onClick={() => { if (running) void stop(); else void up(); }}
+                            disabled={busy || (!running && (!portValid || !hostOk))}
+                            title={!running && (!portValid || !hostOk)
+                                ? 'Проверьте порт и домен в настройках'
+                                : undefined}
+                        >
+                            {installed ? <IcoPower /> : <IcoPlus />}
+                            {powerLabel}
+                        </button>
+                    ) : (
+                        <button className="btn btn--primary" onClick={installMtg} disabled={busy}>
+                            <IcoPlus />
+                            {doing === 'install-mtg' ? 'Установка…' : 'Установить компонент'}
+                        </button>
                     )}
-                </>
+                </div>
+            )}
+
+            {error && <p className="proxy-alert" role="alert">{error}</p>}
+
+            {installed && (
+                <KeyValue
+                    className="proxy-side-kv"
+                    items={[
+                        { label: 'Порт', value: mst ? (mst.port > 0 ? mst.port : '—') : '—' },
+                        {
+                            label: 'Домен',
+                            value: mst?.host || 'по умолчанию',
+                            mono: !!mst?.host,
+                        },
+                    ]}
+                    ariaLabel="Текущие настройки прокси"
+                />
+            )}
+
+            {mst?.error && (
+                <section className="proxy-side-sec" aria-label="Журнал запуска">
+                    <span className="proxy-side-sec-title">Журнал запуска</span>
+                    <pre className="proxy-log" tabIndex={0} role="region"
+                        aria-label="Вывод журнала запуска прокси">{mst.error}</pre>
+                </section>
+            )}
+        </Card>
+    );
+
+    const settingsCard = (
+        <Card
+            className="proxy-card proxy-card--settings"
+            title="Настройки"
+            hint="Порт и домен FakeTLS"
+        >
+            <div className="proxy-form">
+                <div className="proxy-field">
+                    <label className="proxy-field-label" htmlFor="proxy-port">Порт</label>
+                    <input
+                        id="proxy-port"
+                        className="field proxy-port-input"
+                        type="number"
+                        inputMode="numeric"
+                        min={1}
+                        max={65535}
+                        value={port}
+                        disabled={busy}
+                        aria-invalid={!portValid}
+                        aria-describedby={portErr ? 'proxy-port-err' : undefined}
+                        onChange={e => setPort(e.target.value)}
+                    />
+                    {portErr && (
+                        <p className="proxy-field-error" id="proxy-port-err" role="alert">{portErr}</p>
+                    )}
+
+                    {fwWarn && installed && mst && (
+                        <div className="proxy-fw" role="note">
+                            <span className="proxy-fw-glyph" aria-hidden="true"><IcoShield /></span>
+                            <div className="proxy-fw-text">
+                                <p className="proxy-fw-title">Порт не открыт в фаерволе</p>
+                                <p className="proxy-fw-desc">
+                                    Клиенты не подключатся.
+                                    {' '}{fw?.error
+                                        ? `Причина: ${fw.error}`
+                                        : `Откройте порт ${mst.port} в фаерволе сервера.`}
+                                </p>
+                            </div>
+                        </div>
+                    )}
+                </div>
+
+                <div className="proxy-field">
+                    <label className="proxy-field-label" htmlFor="proxy-host">Домен для FakeTLS</label>
+                    <input
+                        id="proxy-host"
+                        className="field proxy-host-input"
+                        type="text"
+                        inputMode="url"
+                        placeholder="storage.googleapis.com"
+                        value={host}
+                        disabled={busy}
+                        spellCheck={false}
+                        autoComplete="off"
+                        aria-invalid={!hostOk || !!hostErr}
+                        aria-describedby={hostShownErr ? 'proxy-host-err' : undefined}
+                        onChange={e => { setHost(e.target.value); if (hostErr) setHostErr(''); }}
+                    />
+                    {hostShownErr && (
+                        <p className="proxy-field-error" id="proxy-host-err" role="alert">{hostShownErr}</p>
+                    )}
+                </div>
+            </div>
+
+            <footer className="proxy-form-foot">
+                <p className="proxy-form-note">{applyHint}</p>
+                <button className="btn btn--tonal" onClick={up} disabled={!canApply}>
+                    Применить
+                </button>
+            </footer>
+        </Card>
+    );
+
+    return (
+        <div className={`proxy-page${mst || loading ? '' : ' proxy-page--single'}`}>
+            {(loading || mst) && (
+                <div className="proxy-main" aria-busy={loading || undefined}>
+                    {loading ? (
+                        <Card className="proxy-card proxy-card--loading">
+                            <span className="proxy-sr" aria-live="polite">Загрузка состояния прокси…</span>
+                            <Skeleton height={18} width="38%" />
+                            <Skeleton height={92} />
+                            <Skeleton height={40} />
+                        </Card>
+                    ) : mst && (
+                        <>
+                            <Card
+                                className="proxy-card proxy-card--link"
+                                title="Ссылка для клиентов"
+                                hint="Открывается в Telegram"
+                            >
+                                {link ? (
+                                    <div className="proxy-link">
+                                        <div className="proxy-link-main">
+                                            <code className="proxy-link-value">{link}</code>
+                                            <div className="proxy-link-actions">
+                                                <button className="btn btn--tonal" disabled={busy}
+                                                    onClick={() => copyLink(link)}>
+                                                    <IcoCopy /> Скопировать
+                                                </button>
+                                                <button className="btn btn--outline" disabled={busy}
+                                                    onClick={showQR} title="Открыть QR-код крупнее">
+                                                    <IcoQR /> Крупнее
+                                                </button>
+                                            </div>
+                                            <p className="proxy-link-hint">
+                                                Ссылка работает, пока запущен прокси. Новый секрет — в «Управлении».
+                                            </p>
+                                        </div>
+
+                                        <figure className="proxy-qr">
+                                            {qrSrc
+                                                ? <img className="proxy-qr-img" src={qrSrc} alt="QR-код ссылки на прокси" />
+                                                : <span className="proxy-qr-fail">QR не построился</span>}
+                                            <figcaption className="proxy-qr-cap">Отсканируйте в Telegram</figcaption>
+                                        </figure>
+                                    </div>
+                                ) : (
+                                    <div className="proxy-link-empty">
+                                        <span className="proxy-link-empty-glyph" aria-hidden="true"><IcoQR /></span>
+                                        <p className="proxy-link-empty-title">Ссылки пока нет</p>
+                                        <p className="proxy-link-empty-desc">{emptyLinkHint}</p>
+                                        {linkReason && (
+                                            <p className="proxy-link-empty-reason">Причина: {linkReason}</p>
+                                        )}
+                                    </div>
+                                )}
+                            </Card>
+
+                            {mst.binary && (
+                                <Card
+                                    className="proxy-card proxy-card--control"
+                                    title="Управление"
+                                    hint="Секрет, компонент и сервис"
+                                >
+                                    <div className="proxy-rows">
+                                        <div className="proxy-row">
+                                            <div className="proxy-row-text">
+                                                <span className="proxy-row-name">Секрет ссылки</span>
+                                                <span className="proxy-row-hint">{rotateHint}</span>
+                                            </div>
+                                            <button className="btn btn--tonal" onClick={rotate}
+                                                disabled={busy || !installed || !hostOk}>
+                                                {doing === 'rotate' ? 'Меняем…' : 'Сменить секрет'}
+                                            </button>
+                                        </div>
+
+                                        <div className="proxy-row">
+                                            <div className="proxy-row-text">
+                                                <span className="proxy-row-name">Компонент mtg</span>
+                                                <span className="proxy-row-hint">Установлен на сервере.</span>
+                                            </div>
+                                            {mst.managed ? (
+                                                <button className="btn btn--danger" onClick={removeMtg} disabled={busy}>
+                                                    <IcoTrash />
+                                                    {doing === 'remove-mtg' ? 'Удаление…' : 'Удалить компонент'}
+                                                </button>
+                                            ) : (
+                                                <span className="proxy-row-note">Установлен вне панели — удалить нельзя.</span>
+                                            )}
+                                        </div>
+
+                                        <div className="proxy-row">
+                                            <div className="proxy-row-text">
+                                                <span className="proxy-row-name">Прокси-сервис</span>
+                                                <span className="proxy-row-hint">
+                                                    {running
+                                                        ? `Работает на порту ${mst.port}.`
+                                                        : installed
+                                                            ? `Остановлен, порт ${mst.port}.`
+                                                            : 'Ещё не создан.'}
+                                                </span>
+                                            </div>
+                                            {installed ? (
+                                                <button className="btn btn--danger" onClick={removeService} disabled={busy}>
+                                                    <IcoTrash />
+                                                    {doing === 'remove-service' ? 'Удаление…' : 'Удалить прокси'}
+                                                </button>
+                                            ) : (
+                                                <span className="proxy-row-note">Создастся при запуске.</span>
+                                            )}
+                                        </div>
+                                    </div>
+                                </Card>
+                            )}
+                        </>
+                    )}
+                </div>
+            )}
+
+            {loading ? (
+                <aside className="proxy-side" aria-hidden="true">
+                    <Card className="proxy-side-card">
+                        <Skeleton height={16} width="46%" />
+                        <Skeleton height={14} />
+                        <Skeleton height={14} width="82%" />
+                        <Skeleton height={40} />
+                        <Skeleton height={64} />
+                    </Card>
+                    <Card className="proxy-card">
+                        <Skeleton height={16} width="38%" />
+                        <Skeleton height={38} />
+                        <Skeleton height={38} />
+                        <Skeleton height={38} />
+                    </Card>
+                </aside>
+            ) : mst ? (
+                <aside className="proxy-side" aria-label="Состояние и настройки прокси">
+                    {stateCard}
+                    {settingsCard}
+                </aside>
+            ) : (
+                stateCard
             )}
 
             {qr && (

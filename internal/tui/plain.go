@@ -20,6 +20,9 @@ func runPlain(ctx context.Context, svc service.Service, opts Options) error {
 	m.plain = true
 	m.width, m.height = 80, 24
 	m = m.reloadPlain(ctx)
+	// Действия нужны «Обзору» для честной доступности перезапуска.
+	m = m.reloadPlainFor(ctx, ScreenMaintenance)
+	m = m.reloadRecentPlain(ctx)
 
 	scanner := bufio.NewScanner(opts.In)
 	for {
@@ -92,7 +95,13 @@ func (m Model) plainCommand(ctx context.Context, cmd string) (Model, bool) {
 	case "r", "обновить":
 		m.loaded[m.screen] = false
 		m.loaded[ScreenChannels] = false
-		return m.reloadPlain(ctx), false
+		screen := m.screen
+		m = m.reloadPlain(ctx)
+		if screen == ScreenOverview {
+			m = m.reloadPlainFor(ctx, ScreenMaintenance)
+			m = m.reloadRecentPlain(ctx)
+		}
+		return m, false
 	case "j", "down", "вниз":
 		return m.plainMove(ctx, 1), false
 	case "up", "вверх":
@@ -104,8 +113,8 @@ func (m Model) plainCommand(ctx context.Context, cmd string) (Model, bool) {
 		}
 		return m.plainMove(ctx, -1), false
 	case "", "enter", "⏎":
-		m, _ = m.plainEnter()
-		return m, false
+		updated, cmd := m.activate()
+		return updated.(Model).runPlainCmd(ctx, cmd), false
 	case "u", "поднять":
 		updated, c := m.channelUp()
 		return updated.(Model).runPlainCmd(ctx, c), false
@@ -124,6 +133,8 @@ func (m Model) plainCommand(ctx context.Context, cmd string) (Model, bool) {
 			updated, c := m.rotationAct("resume")
 			return updated.(Model).runPlainCmd(ctx, c), false
 		}
+		updated, c := m.restartVPN()
+		return updated.(Model).runPlainCmd(ctx, c), false
 	case "t", "повторить":
 		if m.screen == ScreenMigration {
 			updated, c := m.migrationRetry()
@@ -195,21 +206,6 @@ func (m Model) plainMove(ctx context.Context, delta int) Model {
 		return m.plainScreen(ctx, m.screen+1)
 	}
 	return m
-}
-
-func (m Model) plainEnter() (Model, bool) {
-	switch m.screen {
-	case ScreenPanel:
-		if m.panel != nil && m.panel.Configured {
-			m.panelFull = true
-			m.status = "Полный адрес панели показан ниже"
-		}
-	case ScreenMaintenance:
-		if a, ok := m.selectedAction(); ok {
-			m.confirm = &confirmState{kind: confirmMaintenance, action: a, title: a.Title, text: a.Confirm}
-		}
-	}
-	return m, false
 }
 
 func (m Model) plainConfirmed(ctx context.Context) Model {
@@ -294,16 +290,34 @@ func (m Model) plainScreen(ctx context.Context, s Screen) Model {
 	if !m.loaded[s] {
 		m = m.reloadPlain(ctx)
 	}
+	if s == ScreenOverview {
+		m = m.reloadRecentPlain(ctx)
+	}
 	return m
+}
+
+// reloadRecentPlain читает пять последних событий для «Обзора» синхронно.
+func (m Model) reloadRecentPlain(ctx context.Context) Model {
+	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	defer cancel()
+	data, err := m.svc.Journal(ctx, 5)
+	updated, _ := m.Update(recentMsg{data: data, err: err})
+	return updated.(Model)
 }
 
 // reloadPlain выполняет загрузку синхронно: в линейном режиме нет event loop,
 // который доставил бы tea.Cmd.
 func (m Model) reloadPlain(ctx context.Context) Model {
+	return m.reloadPlainFor(ctx, m.screen)
+}
+
+// reloadPlainFor читает конкретный экран, не меняя текущий. Так «Обзор» в
+// линейном режиме получает список действий для доступности перезапуска.
+func (m Model) reloadPlainFor(ctx context.Context, screen Screen) Model {
 	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
 	var msg any
-	switch m.screen {
+	switch screen {
 	case ScreenOverview:
 		data, err := m.svc.Overview(ctx)
 		msg = overviewMsg{data, err}

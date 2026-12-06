@@ -82,12 +82,15 @@ type Model struct {
 	errs    map[Screen]error
 	status  string
 
-	overview *service.Overview
-	journal  *service.Journal
-	panel    *service.Panel
-	actions  []service.Action
-	actionAt int
-	loaded   map[Screen]bool
+	overview  *service.Overview
+	journal   *service.Journal
+	recent    *service.Journal // последние 5 подключений для «Обзора»
+	recentErr error
+	panel     *service.Panel
+	actions   []service.Action
+	actionAt  int
+	quickAt   int
+	loaded    map[Screen]bool
 
 	channels  []service.Channel
 	channelAt int
@@ -153,6 +156,10 @@ type (
 		err  error
 	}
 	journalMsg struct {
+		data service.Journal
+		err  error
+	}
+	recentMsg struct {
 		data service.Journal
 		err  error
 	}
@@ -240,14 +247,33 @@ func newModel(svc service.Service, opts Options) Model {
 	}
 }
 
-// Init загружает то, что видно сразу: обзор, панель и доступные действия.
-// Журнал грузится при первом переходе — он нужен не всем и требует ключа.
+// Init загружает то, что видно сразу: обзор, последние подключения, панель и
+// доступные действия. Полный журнал грузится при первом переходе в раздел.
 func (m Model) Init() tea.Cmd {
 	return tea.Batch(
 		m.load(ScreenOverview),
+		m.loadRecent(),
 		m.load(ScreenPanel),
 		m.load(ScreenMaintenance),
 	)
+}
+
+// loadRecent читает только пять последних событий для нижней части «Обзора».
+// Ошибка журнала не становится ошибкой обзора: это отдельная honest-подпись.
+func (m Model) loadRecent() tea.Cmd {
+	svc := m.svc
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+		defer cancel()
+		data, err := svc.Journal(ctx, 5)
+		return recentMsg{data: data, err: err}
+	}
+}
+
+func (m *Model) startLoadRecent() tea.Cmd {
+	m.pending++
+	m.busy = true
+	return m.loadRecent()
 }
 
 func (m Model) load(screen Screen) tea.Cmd {
@@ -330,6 +356,87 @@ func (m Model) selectedAction() (service.Action, bool) {
 		return service.Action{}, false
 	}
 	return m.actions[m.actionAt], true
+}
+
+// restartAction — действие перезапуска из сервисного слоя. TUI не выдумывает
+// своё: если Maintenance его не вернул, кнопка честно недоступна.
+func (m Model) restartAction() (service.Action, bool) {
+	for _, a := range m.actions {
+		if a.ID == service.ActionRestartVPN {
+			return a, true
+		}
+	}
+	return service.Action{}, false
+}
+
+func (m Model) ctrlStatus() (service.Status, bool) {
+	if m.overview == nil {
+		return service.StatusUnknown, false
+	}
+	for _, s := range m.overview.Services {
+		if s.Name == "ctrl" {
+			return s.Status, true
+		}
+	}
+	return service.StatusUnknown, false
+}
+
+// restartAvailable — перезапуск показывается рабочим только когда сервис
+// ответил и сам предложил действие. Иначе это была бы кнопка в пустоту.
+func (m Model) restartAvailable() bool {
+	if _, ok := m.restartAction(); !ok {
+		return false
+	}
+	if m.errs[ScreenOverview] != nil {
+		return false
+	}
+	st, ok := m.ctrlStatus()
+	return ok && (st == service.StatusRunning || st == service.StatusWarning)
+}
+
+func (m Model) restartBlockedReason() string {
+	if _, ok := m.restartAction(); !ok {
+		return "Перезапуск недоступен: сервисный слой не предложил действие"
+	}
+	if err := m.errs[ScreenOverview]; err != nil {
+		return "Перезапуск недоступен: " + err.Error()
+	}
+	st, ok := m.ctrlStatus()
+	if !ok {
+		return "Перезапуск недоступен: нет данных о сервисе"
+	}
+	if st == service.StatusRunning || st == service.StatusWarning {
+		return "Перезапуск недоступен"
+	}
+	return "Перезапуск недоступен: сервис " + st.Word()
+}
+
+type quickKind int
+
+const (
+	quickRefresh quickKind = iota
+	quickRestart
+	quickOpen
+)
+
+// quickAction — строка на «Обзоре». Это не новая логика: refresh, перезапуск
+// через Maintenance/Perform и переходы в существующие разделы.
+type quickAction struct {
+	kind    quickKind
+	screen  Screen
+	label   string
+	key     string
+	enabled bool
+}
+
+// quickActions — только действия на главном экране. Разделы живут отдельно:
+// в рельсе на широком терминале или в строке вкладок на узком.
+func (m Model) quickActions() []quickAction {
+	restart := m.restartAvailable()
+	return []quickAction{
+		{kind: quickRefresh, label: "Обновить", key: "r", enabled: true},
+		{kind: quickRestart, label: "Перезапустить VPN", key: "R", enabled: restart},
+	}
 }
 
 // installerActionPrefix — действия, которые TUI не выполняет сам: он выходит и
@@ -779,7 +886,7 @@ func rotationPlanText(p *service.RotationPlan) string {
 	}
 	cohort := ""
 	if p.CohortTotal > 0 {
-		cohort = fmt.Sprintf("когорта %d из %d", p.CohortIndex+1, p.CohortTotal)
+		cohort = fmt.Sprintf("волна %d из %d", p.CohortIndex+1, p.CohortTotal)
 	}
 	plan := joinNonEmpty("пресет "+orDash(p.Preset), strings.Join(p.Components, ", "), cohort)
 	if plan == "" {

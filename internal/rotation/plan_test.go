@@ -7,7 +7,11 @@ import (
 )
 
 func TestCyclePlanCohorts(t *testing.T) {
+	// Механика волн не зависит от пресета: safe теперь меняет только I1 и
+	// принудительно идёт одной волной, поэтому берём custom с PSK.
 	p := validPolicy()
+	p.Preset = PresetCustom
+	p.Components = []Component{CompPSK}
 	p.CohortTotal = 3
 	devices := []string{"d0", "d1", "d2", "d3", "d4", "d5", "d6", "d7", "d8", "d9"}
 	want := [][]string{
@@ -27,11 +31,11 @@ func TestCyclePlanCohorts(t *testing.T) {
 		if !slices.Equal(plan.Cohort.Devices, want[idx]) {
 			t.Fatalf("когорта %d: %v, want %v", idx, plan.Cohort.Devices, want[idx])
 		}
-		if !slices.Equal(plan.Components, []Component{CompI1, CompEndpoint}) {
-			t.Fatalf("safe компоненты: %v", plan.Components)
+		if !slices.Equal(plan.Components, []Component{CompPSK}) {
+			t.Fatalf("компоненты: %v", plan.Components)
 		}
 		if plan.HasStructural() || len(plan.Structural) != 0 {
-			t.Fatalf("safe не должен быть структурным: %v", plan.Structural)
+			t.Fatalf("план не должен быть структурным: %v", plan.Structural)
 		}
 	}
 }
@@ -39,7 +43,9 @@ func TestCyclePlanCohorts(t *testing.T) {
 // Политика без CohortTotal получает три когорты: полный цикл — три запуска,
 // а не один на всех клиентов.
 func TestDefaultCohortCycle(t *testing.T) {
-	p := DefaultPolicy()
+	p := validPolicy()
+	p.Preset = PresetCustom
+	p.Components = []Component{CompPSK}
 	devices := []string{"d0", "d1", "d2", "d3", "d4", "d5"}
 
 	idx := p.CohortIndex

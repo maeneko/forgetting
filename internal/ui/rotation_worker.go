@@ -151,6 +151,12 @@ func (a *App) sweepRotation() {
 	if a == nil || a.sub == nil {
 		return
 	}
+	// Фича выключена целиком: не продолжаем незавершённые запуски и не запускаем
+	// новые. Уже идущие worker'ы не отменяем — применение на полпути рвать нельзя;
+	// после включения следующий тик подхватит их сам.
+	if !a.rotationEnabled() {
+		return
+	}
 	rotationSweepMu.Lock()
 	defer rotationSweepMu.Unlock()
 

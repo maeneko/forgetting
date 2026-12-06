@@ -390,8 +390,22 @@ func rotationTestScheduler(s *Sub) *RotationScheduler {
 
 // ── Матрица возможностей ────────────────────────────────────────────────────
 
+// rotationStructuralOn/Off — явно задают режим структурной ротации в тесте, чтобы
+// результат не зависел от ROTATION_STRUCTURAL на машине.
+func rotationStructuralOn(t *testing.T) {
+	t.Helper()
+	t.Setenv("ROTATION_STRUCTURAL", "on")
+}
+
+func rotationStructuralOff(t *testing.T) {
+	t.Helper()
+	t.Setenv("ROTATION_STRUCTURAL", "off")
+}
+
 func TestRotationSupportedComponents(t *testing.T) {
-	// awg1: psk, device_key, i1 и endpoint. Структурных нет — резервного канала тоже.
+	rotationStructuralOn(t)
+	// awg1: psk, device_key, i1 и endpoint. Структурных нет — резервного канала тоже,
+	// даже при включённой структурной ротации.
 	awg := supportedComponents("awg1")
 	if !slices.Equal(awg, []rotation.Component{
 		rotation.CompPSK, rotation.CompDeviceKey, rotation.CompI1, rotation.CompEndpoint,
@@ -423,6 +437,88 @@ func TestRotationSupportedComponents(t *testing.T) {
 		if reason := unsupportedReason(c, "awg1"); !strings.Contains(reason, "awg1") {
 			t.Errorf("%s на awg1: причина %q", c, reason)
 		}
+	}
+}
+
+// Значения флага: истина — только 1/true/yes/on без учёта регистра и пробелов.
+func TestRotationStructuralEnabledValues(t *testing.T) {
+	for _, v := range []string{"1", "true", "TRUE", " yes ", "on", "ON"} {
+		t.Setenv("ROTATION_STRUCTURAL", v)
+		if !rotationStructuralEnabled() {
+			t.Errorf("%q: ожидали включённую структурную ротацию", v)
+		}
+	}
+	for _, v := range []string{"", "0", "false", "no", "off", "yes please"} {
+		t.Setenv("ROTATION_STRUCTURAL", v)
+		if rotationStructuralEnabled() {
+			t.Errorf("%q: структурная ротация должна быть выключена", v)
+		}
+	}
+}
+
+// Лайт-режим по умолчанию: структурные выключены даже на SEN, запуск с full
+// блокируется, а расписание их не запускает.
+func TestRotationStructuralLiteMode(t *testing.T) {
+	rotationStructuralOff(t)
+	structural := []rotation.Component{
+		rotation.CompServerKey, rotation.CompListenPort, rotation.CompSubnet, rotation.CompIdentity,
+	}
+
+	if got := supportedComponents("sen0"); !slices.Equal(got, []rotation.Component{
+		rotation.CompPSK, rotation.CompDeviceKey, rotation.CompI1, rotation.CompEndpoint,
+	}) {
+		t.Fatalf("sen0 в лайт-режиме: %v", got)
+	}
+	unsupported := unsupportedComponents("sen0")
+	for _, c := range structural {
+		if !slices.Contains(unsupported, c) {
+			t.Errorf("%s не указан неподдерживаемым на sen0", c)
+		}
+		reason := unsupportedReason(c, "sen0")
+		if !strings.Contains(reason, "ROTATION_STRUCTURAL") {
+			t.Errorf("%s на sen0: причина %q без ROTATION_STRUCTURAL", c, reason)
+		}
+	}
+	// На awg1 причина прежняя — про резервный канал, а не про лайт-режим.
+	if reason := unsupportedReason(rotation.CompServerKey, "awg1"); !strings.Contains(reason, "awg1") {
+		t.Errorf("server_key на awg1: причина %q", reason)
+	}
+
+	s, _, sc := newRotationFixture(t)
+	now := time.Date(2026, time.March, 2, 12, 0, 0, 0, time.UTC)
+	p := &RotationPolicy{ScopeID: rotationTestServer, Policy: rotation.Policy{
+		Scope: rotation.ScopeServer, Enabled: true, Preset: rotation.PresetFull,
+		CohortTotal: 2, NextAt: now.Add(-time.Hour),
+	}}
+	saveRotationTestPolicy(t, s, p)
+
+	preview, err := sc.Preview(now, rotationTestServer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if preview.WouldStart() {
+		t.Fatalf("full-план прошёл в лайт-режиме: %+v", preview.Blocked)
+	}
+	var unsup *UnsupportedComponentsError
+	if len(preview.Blocked) == 0 || !errors.As(preview.Blocked[0].Cause, &unsup) {
+		t.Fatalf("причина блокировки не UnsupportedComponentsError: %+v", preview.Blocked)
+	}
+	for _, c := range structural {
+		if !slices.Contains(preview.Unsupported, c) {
+			t.Errorf("%s не указан неподдерживаемым в Preview: %v", c, preview.Unsupported)
+		}
+	}
+
+	if _, _, err := sc.Start(now, rotationTestServer); !errors.As(err, &unsup) {
+		t.Fatalf("Start с full: %v, ожидали UnsupportedComponentsError", err)
+	}
+	if runs, _ := s.listServerRuns(rotationTestServer, 0); len(runs) != 0 {
+		t.Fatalf("запуск создан в лайт-режиме: %+v", runs)
+	}
+
+	// Расписание структурные не запускает: Due пуст.
+	if due, err := sc.Due(now); err != nil || len(due) != 0 {
+		t.Fatalf("Due в лайт-режиме: %+v (%v)", due, err)
 	}
 }
 

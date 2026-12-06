@@ -38,6 +38,7 @@ export default function LineChart({ title, series, from, to, step, format, forma
     dim?:         boolean;                      // идёт перезагрузка: держим прежний кадр бледнее
 }) {
     const wrap = useRef<HTMLDivElement>(null);     // содержимое карточки без её padding: от него зависит ширина svg
+    const drag = useRef<number | null>(null);      // pointerId касания, пока палец на графике
     const [w, setW] = useState(640);
     const [hover, setHover] = useState<number | null>(null);     // индекс по оси времени
     const H = 200;
@@ -48,6 +49,23 @@ export default function LineChart({ title, series, from, to, step, format, forma
         const ro = new ResizeObserver(() => setW(Math.max(260, el.clientWidth)));
         ro.observe(el); setW(Math.max(260, el.clientWidth));
         return () => ro.disconnect();
+    }, []);
+
+    // Тап вне графика и Escape закрывают подсказку; на телефоне pointerleave приходит
+    // при поднятии пальца, поэтому очистка на нём не висит.
+    useEffect(() => {
+        const outside = (e: PointerEvent) => {
+            if (wrap.current && !wrap.current.contains(e.target as Node)) setHover(null);
+        };
+        const escape = (e: KeyboardEvent) => {
+            if (e.key === 'Escape') setHover(null);
+        };
+        document.addEventListener('pointerdown', outside);
+        document.addEventListener('keydown', escape);
+        return () => {
+            document.removeEventListener('pointerdown', outside);
+            document.removeEventListener('keydown', escape);
+        };
     }, []);
 
     // Общая ось времени: метки первого непустого ряда (Prometheus выравнивает точки по шагу).
@@ -78,13 +96,43 @@ export default function LineChart({ title, series, from, to, step, format, forma
     const xTicks = [0, 1, 2, 3, 4].map(i => from + (span / 4) * i);
     const axis   = formatAxis ?? format;
 
+    const pick = (clientX: number, rect: DOMRect) => {
+        const t = from + ((clientX - rect.left) / Math.max(1, rect.width)) * span;
+        let best = 0;
+        for (let i = 1; i < times.length; i++) {
+            if (Math.abs(times[i] - t) < Math.abs(times[best] - t)) best = i;
+        }
+        return best;
+    };
+    const onDown = (e: React.PointerEvent<SVGRectElement>) => {
+        if (!times.length) return;
+        setHover(pick(e.clientX, e.currentTarget.getBoundingClientRect()));
+        if (e.pointerType !== 'mouse') {
+            drag.current = e.pointerId;
+            e.currentTarget.setPointerCapture(e.pointerId);
+        }
+    };
     const onMove = (e: React.PointerEvent<SVGRectElement>) => {
         if (!times.length) return;
-        const r  = e.currentTarget.getBoundingClientRect();
-        const t  = from + ((e.clientX - r.left) / Math.max(1, r.width)) * span;
-        let best = 0;
-        for (let i = 1; i < times.length; i++) if (Math.abs(times[i] - t) < Math.abs(times[best] - t)) best = i;
-        setHover(best);
+        // Мышь — обычный hover; касание — только пока палец нажал на график.
+        if (e.pointerType === 'touch' && drag.current !== e.pointerId) return;
+        setHover(pick(e.clientX, e.currentTarget.getBoundingClientRect()));
+    };
+    const onUp = (e: React.PointerEvent<SVGRectElement>) => {
+        if (drag.current === e.pointerId) {
+            drag.current = null;
+            if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+                e.currentTarget.releasePointerCapture(e.pointerId);
+            }
+        }
+        // Подсказка остаётся видимой после тапа.
+    };
+    const onLeave = (e: React.PointerEvent<SVGRectElement>) => {
+        if (e.pointerType === 'mouse') setHover(null);
+    };
+    const onCancel = () => {
+        drag.current = null;
+        setHover(null);
     };
     const onKey = (e: React.KeyboardEvent) => {
         if (!times.length) return;
@@ -96,6 +144,10 @@ export default function LineChart({ title, series, from, to, step, format, forma
     const ht = hover !== null ? times[hover] : null;
     // Подсказка не вылезает за правый край: правее середины открывается влево от перекрестия
     const flip = ht !== null && x(ht) > w * 0.55;
+    // …и гарантированно вписывается в оставшееся место на узком экране.
+    const tipMax = ht === null
+        ? undefined
+        : Math.max(0, flip ? x(ht) - 24 : w - x(ht) - 24);
 
     return (
         <figure className={`mon-chart${dim ? ' mon-chart--dim' : ''}`}>
@@ -145,11 +197,26 @@ export default function LineChart({ title, series, from, to, step, format, forma
                         )}
                         {/* зона наведения шире линии: указатель ищет момент времени, а не 2-пиксельную линию */}
                         <rect x={M.left} y={M.top} width={Math.max(0, w - M.left - M.right)} height={H - M.top - M.bottom}
-                            fill="transparent" onPointerMove={onMove} onPointerLeave={() => setHover(null)} />
+                            fill="transparent"
+                            style={{ touchAction: 'pan-y' }}
+                            onPointerDown={onDown}
+                            onPointerMove={onMove}
+                            onPointerUp={onUp}
+                            onPointerCancel={onCancel}
+                            onPointerLeave={onLeave} />
                     </svg>
                     {empty && <p className="mon-empty">Данные появятся через минуту-две после запуска Prometheus</p>}
                     {ht !== null && (
-                        <div className="mon-tip" style={{ left: flip ? undefined : x(ht) + 12, right: flip ? w - x(ht) + 12 : undefined, top: M.top }} role="status">
+                        <div
+                            className="mon-tip"
+                            style={{
+                                left: flip ? undefined : x(ht) + 12,
+                                right: flip ? w - x(ht) + 12 : undefined,
+                                top: M.top,
+                                maxWidth: tipMax,
+                            }}
+                            role="status"
+                        >
                             <span className="mon-tip-time">{timeLabel(ht, span)}</span>
                             {series.map((s, i) => (
                                 <span className="mon-tip-row" key={s.id}>

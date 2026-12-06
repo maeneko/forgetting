@@ -136,7 +136,9 @@ func rotationRunsJSON(runs []*RotationRun) []any {
 
 // rotationOverview — действующая политика сервера, политики трёх уровней,
 // ближайший запуск, матрица компонентов и последние 20 запусков сервера (всех его
-// политик). Без server — только глобальная политика: серверных уровней и запусков нет.
+// политик). Временно resolved/next_at строятся только по серверной политике;
+// policies.global/channel отдаются для совместимости. Без server — только глобальная
+// политика: серверных уровней и запусков нет.
 func (a *App) rotationOverview(c *Ctx) bool {
 	if a.sub == nil {
 		return c.Error(500, "Internal server error")
@@ -183,6 +185,8 @@ func (a *App) rotationOverview(c *Ctx) bool {
 	var nextAt any
 	supported, unsupported := supportedComponents(channel), unsupportedComponents(channel)
 	if hasServer {
+		// Временно действует только серверная политика: канальная и глобальная
+		// остаются в policies для совместимости, но resolved/next_at — серверные.
 		resolved = ResolveRotationPolicy(global, server, channelPolicy)
 		if runs, err = a.sub.listServerRuns(serverID, 20); err != nil {
 			return c.Error(500, "Internal server error")
@@ -200,6 +204,9 @@ func (a *App) rotationOverview(c *Ctx) bool {
 	return c.JSON(200, jsjson.Object{
 		{Key: "server_id", Val: serverID},
 		{Key: "channel", Val: channel},
+		// Глобальный выключатель: false — ротация выключена целиком, политика при
+		// этом остаётся как была.
+		{Key: "enabled", Val: a.rotationEnabled()},
 		{Key: "resolved", Val: rotationPolicyJSON(resolved)},
 		{Key: "policies", Val: jsjson.Object{
 			{Key: "global", Val: rotationPolicyJSON(global)},
@@ -439,6 +446,10 @@ func (a *App) carryRotationState(p *RotationPolicy) error {
 	}
 	p.Policy.NextAt = existing.Policy.NextAt
 	p.Policy.CohortIndex = existing.Policy.CohortIndex
+	// safe теперь меняет I1 на всём канале: старый индекс волны не переносим.
+	if p.Policy.Preset == rotation.PresetSafe {
+		p.Policy.CohortIndex = 0
+	}
 	if p.Policy.CohortTotal > 0 && p.Policy.CohortIndex >= p.Policy.CohortTotal {
 		p.Policy.CohortIndex = 0
 	}
@@ -563,6 +574,10 @@ func (a *App) rotationStartError(c *Ctx, err error) bool {
 func (a *App) rotationStart(c *Ctx) bool {
 	if a.sub == nil {
 		return c.Error(500, "Internal server error")
+	}
+	// Выключено целиком — и dry-run, и реальный запуск: запуск не создаётся.
+	if !a.rotationEnabled() {
+		return c.Error(409, rotationDisabledMessage)
 	}
 	b := c.Obj()
 	raw, given, err := rotationIntField(b, "server_id")

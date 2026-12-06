@@ -791,10 +791,18 @@ const usage = "Usage: cli <start|stop|restart|status|credentials [user|pass]|joi
 // Commands — команды оператора; main передаёт сюда всё, что не роль сервиса.
 var Commands = []string{"start", "stop", "restart", "status", "credentials", "join", "unjoin", "rehome", "endpoint", "slots", "rotate", "migrate-sen", "peers", "monitor", "migrate", "update", "reinstall", "uninstall", "panel", "log", "metrics", "hub", "check"}
 
-// Main выполняет команду CLI (args — без имени бинарника). Пусто — TUI.
+// TUI временно убран из операторского сценария. Код и экраны остаются в internal/tui:
+// вернуть — поставить true. Пока false, пустой вызов открывает старое меню.
+const tuiEnabled = false
+
+// Main выполняет команду CLI (args — без имени бинарника). Пусто — меню.
 func Main(args []string) {
 	c := New()
 	if len(args) == 0 {
+		if !tuiEnabled {
+			c.interactiveMenu()
+			return
+		}
 		opts := tui.Options{
 			Installer: func(action string) error {
 				c.runInstaller(action, false)

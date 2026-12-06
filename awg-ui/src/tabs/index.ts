@@ -11,7 +11,7 @@
 //   metadata.json НЕ проверяется компилятором (это JSON), поэтому содержимое
 //   валидируется здесь в рантайме — кривой/неполный манифест падает с внятной
 //   ошибкой при сборке TABS, а не «тихо» в UI.
-import type { ComponentType } from 'react';
+import { lazy, type ComponentType, type LazyExoticComponent } from 'react';
 import type { PageProps } from '../lib/shared';
 import { ICONS } from '../components/icons';
 
@@ -36,6 +36,8 @@ export interface TabMeta {
     id:      string;
     label:   string;
     short?:  string;     // короткая подпись для нижней панели телефона (по умолчанию — label)
+    badge?:  string;     // необязательная плашка у заголовка страницы (например, «экспериментальная»)
+    badgeTitle?: string; // текст нативной подсказки при наведении на плашку
     icon:    string;     // имя иконки → ICONS
     group:   TabGroupId; // группа меню; без поля — 'main'
     order?:  number;     // порядок внутри группы (по возрастанию; без него — 0)
@@ -48,11 +50,12 @@ export interface TabMeta {
 // Собранная вкладка: метадата + резолвнутые Icon и Page.
 export interface TabDef extends TabMeta {
     Icon: () => JSX.Element;
-    Page: ComponentType<PageProps>;
+    // lazy: каждая вкладка — отдельный чанк, начальная загрузка не тянет весь код панели.
+    Page: LazyExoticComponent<ComponentType<PageProps>>;
 }
 
 const metas = import.meta.glob<{ default: unknown }>('./*/metadata.json', { eager: true });
-const pages = import.meta.glob<{ default: ComponentType<PageProps> }>('./*/index.tsx', { eager: true });
+const pages = import.meta.glob<{ default: ComponentType<PageProps> }>('./*/index.tsx');
 
 // './users/metadata.json' → 'users'
 const folderOf = (path: string) => path.split('/')[1];
@@ -73,6 +76,12 @@ function toMeta(name: string, raw: unknown): TabMeta {
     if (m.short !== undefined && (typeof m.short !== 'string' || m.short.trim() === '')) {
         throw new Error(`tabs/${name}/metadata.json: "short" должно быть непустой строкой`);
     }
+    if (m.badge !== undefined && (typeof m.badge !== 'string' || m.badge.trim() === '')) {
+        throw new Error(`tabs/${name}/metadata.json: "badge" должно быть непустой строкой`);
+    }
+    if (m.badgeTitle !== undefined && (typeof m.badgeTitle !== 'string' || m.badgeTitle.trim() === '')) {
+        throw new Error(`tabs/${name}/metadata.json: "badgeTitle" должно быть непустой строкой`);
+    }
     if (m.requiresMultiNetwork !== undefined && typeof m.requiresMultiNetwork !== 'boolean') {
         throw new Error(`tabs/${name}/metadata.json: "requiresMultiNetwork" должно быть boolean`);
     }
@@ -90,6 +99,8 @@ function toMeta(name: string, raw: unknown): TabMeta {
         id:     str('id'),
         label:  str('label'),
         short:  m.short as string | undefined,
+        badge:  m.badge as string | undefined,
+        badgeTitle: m.badgeTitle as string | undefined,
         icon:   str('icon'),
         group:  group as TabGroupId,
         order:  m.order as number | undefined,
@@ -104,14 +115,14 @@ export const TABS: TabDef[] = Object.entries(metas)
     .map(([path, mod]) => {
         const name = folderOf(path);
         const meta = toMeta(name, mod.default);
-        const page = pages[`./${name}/index.tsx`]?.default;
-        if (!page) {
+        const load = pages[`./${name}/index.tsx`];
+        if (!load) {
             throw new Error(`tabs/${name}: нет index.tsx рядом с metadata.json`);
         }
         if (!ICONS[meta.icon]) {
             throw new Error(`tabs/${name}: иконка "${meta.icon}" не зарегистрирована в ICONS (components/icons.tsx)`);
         }
-        return { ...meta, Icon: ICONS[meta.icon], Page: page };
+        return { ...meta, Icon: ICONS[meta.icon], Page: lazy(load) };
     })
     // сначала по группе (как в TAB_GROUPS), внутри группы — по order
     .sort((a, b) =>

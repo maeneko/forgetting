@@ -4,6 +4,7 @@
 import { useState, useEffect, useRef } from 'react';
 import { type NodeInfo, genLabel, serversLabel, MIN_NODE_VERSION } from '../lib/shared';
 import { IcoChevronDown } from './icons';
+import { usePresence } from './ui/usePresence';
 
 // Выбор одного сервера внутри страницы: чьи графики показывать в «Мониторе».
 // Выглядит как выбор сервера в шапке страницы: кнопка с текущим сервером (точка связи, имя, IP,
@@ -23,6 +24,7 @@ export default function ServerSelect({ nodes, value, onChange, name, all, pickOf
     pickOffline?: boolean;
 }) {
     const [open, setOpen] = useState(false);
+    const { mounted, state } = usePresence(open);
     const ref = useRef<HTMLDivElement>(null);
 
     // Закрывается кликом мимо и по Escape — как меню серверов в шапке
@@ -56,8 +58,8 @@ export default function ServerSelect({ nodes, value, onChange, name, all, pickOf
                 <span className="server-current-count">{serversLabel(nodes.length)}</span>
                 <span className="server-current-caret"><IcoChevronDown /></span>
             </button>
-            {open && (
-                <div className="server-menu" id={name} role="listbox" aria-label="Серверы">
+            {mounted && (
+                <div className="server-menu" id={name} role="listbox" aria-label="Серверы" data-state={state}>
                     {all && (
                         <button type="button" role="option" aria-selected={isAll}
                             className={`server-option${isAll ? ' server-option--active' : ''}`} onClick={() => pick(ALL_SERVERS)}>

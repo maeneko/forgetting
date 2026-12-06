@@ -6,16 +6,17 @@ import {
     fetchEnabledTabs, saveEnabledTabs, announceTabs, OPTIONAL_TAB_IDS,
     type OptionalTabId,
 } from '../../../lib/shared';
-import { IcoUsers, IcoGear, IcoHistory, IcoRelay, IcoPulse, IcoTelegram } from '../../../components/icons';
+import { IcoUsers, IcoGear, IcoHistory, IcoRelay, IcoShield, IcoRotate, IcoMove, IcoPulse, IcoTelegram } from '../../../components/icons';
+import { Switch } from '../../../components/ui';
 import './tabs.css';
 
 // Раздел «Настройки → Вкладки»: какие вкладки показывать в меню панели.
 // «Пользователи» и «Настройки» — база, они есть всегда; здесь строки-напоминания
 // с тихой пометкой «Всегда» (не «мёртвый» тумблер). Мастер-ключи отдельной строки не имеют:
-// это второй раздел внутри «Пользователей», рядом с VPN-ключами. «Журнал», «Релеи», «Монитор»
-// и «Прокси» — дополнительный функционал: выключенная вкладка исчезает и из сайдбара, и из
-// мобильного меню (App читает тот же список). Список общий для всех операторов и живёт на
-// сервере (GET/PUT /ui/tabs).
+// это второй раздел внутри «Пользователей», рядом с VPN-ключами. «Журнал», «Релеи», «Сети»,
+// «Ротация», «Перенос», «Монитор» и «Прокси» — дополнительный функционал: выключенная вкладка
+// исчезает и из сайдбара, и из мобильного меню (App читает тот же список). Список общий для всех
+// операторов и живёт на сервере (GET/PUT /ui/tabs).
 //
 // Переключатель срабатывает сразу (оптимистично): меню перестраивается, не дожидаясь ответа.
 // Не сохранилось — возвращаем как было и показываем одну тихую строку с «Повторить»; удачное
@@ -31,37 +32,17 @@ const BASE: BaseRow[] = [
     { id: 'settings',   name: 'Настройки',    Icon: IcoGear },
 ];
 const OPTIONAL: OptRow[] = [
-    { id: 'connlog', name: 'Журнал', hint: 'Журнал подключений выбранного сервера', Icon: IcoHistory },
-    { id: 'relays',  name: 'Релеи',   hint: 'Пересылка портов между серверами',      Icon: IcoRelay },
-    { id: 'monitor', name: 'Монитор', hint: 'Живые метрики и графики, требует Prometheus', Icon: IcoPulse },
-    { id: 'proxy',   name: 'Прокси',  hint: 'Telegram MTProto-прокси на ноде',        Icon: IcoTelegram },
+    { id: 'connlog',  name: 'Журнал',  hint: 'Журнал подключений выбранного сервера',              Icon: IcoHistory },
+    { id: 'relays',   name: 'Релеи',   hint: 'Пересылка портов между серверами',                   Icon: IcoRelay },
+    { id: 'networks', name: 'Сети',    hint: 'Каналы awg1, sen0 и sen1, пиры и точки входа',       Icon: IcoShield },
+    { id: 'rotation', name: 'Ротация', hint: 'Расписание смены I1 и параметров',                   Icon: IcoRotate },
+    { id: 'migrate',  name: 'Перенос', hint: 'Перенос панели и SEN-устройств между серверами',     Icon: IcoMove },
+    { id: 'monitor',  name: 'Монитор', hint: 'Живые метрики и графики, требует Prometheus',        Icon: IcoPulse },
+    { id: 'proxy',    name: 'Прокси',  hint: 'Telegram MTProto-прокси на ноде',                    Icon: IcoTelegram },
 ];
 
 // Что не удалось — от этого зависит «Повторить»: перечитать список или ещё раз записать его.
 type Failed = { kind: 'load' } | { kind: 'save'; list: OptionalTabId[] };
-
-function Switch({ on, disabled, label, onChange }: {
-    on: boolean;
-    disabled?: boolean;
-    label: string;
-    onChange?: (on: boolean) => void;
-}) {
-    return (
-        <button
-            type="button"
-            role="switch"
-            aria-checked={on}
-            aria-label={label}
-            className="tabs-switch"
-            disabled={disabled}
-            onClick={() => onChange?.(!on)}
-        >
-            {/* Дорожка и бегунок — отдельными слоями: кнопка — тач-цель (44×32, на тач 48×44),
-                а рисуется внутри дорожка 40×24 */}
-            <span className="tabs-track" aria-hidden="true"><span className="tabs-thumb" /></span>
-        </button>
-    );
-}
 
 export default function TabsSection({ token }: { token: string }) {
     const [enabled, setEnabled] = useState<OptionalTabId[] | null>(null);   // null — ещё загружаем
@@ -184,6 +165,7 @@ export default function TabsSection({ token }: { token: string }) {
                         </span>
                         <span className="st-row-ctl">
                             <Switch
+                                compact
                                 on={!loading && enabled.includes(id)}
                                 disabled={loading}
                                 label={name}

@@ -64,6 +64,10 @@ func TestGolden(t *testing.T) {
 		{"rotation_120x40", func(t *testing.T, w, h int) Model { return goldenModel(t, ScreenRotation, w, h) }, 120, 40},
 		{"migration_80x24", func(t *testing.T, w, h int) Model { return goldenModel(t, ScreenMigration, w, h) }, 80, 24},
 		{"migration_120x40", func(t *testing.T, w, h int) Model { return goldenModel(t, ScreenMigration, w, h) }, 120, 40},
+		{"panel_80x24", func(t *testing.T, w, h int) Model { return goldenModel(t, ScreenPanel, w, h) }, 80, 24},
+		{"panel_120x40", func(t *testing.T, w, h int) Model { return goldenModel(t, ScreenPanel, w, h) }, 120, 40},
+		{"maintenance_80x24", func(t *testing.T, w, h int) Model { return goldenModel(t, ScreenMaintenance, w, h) }, 80, 24},
+		{"maintenance_120x40", func(t *testing.T, w, h int) Model { return goldenModel(t, ScreenMaintenance, w, h) }, 120, 40},
 		{"error_80x24", errorModel, 80, 24},
 		{"error_120x40", errorModel, 120, 40},
 	}

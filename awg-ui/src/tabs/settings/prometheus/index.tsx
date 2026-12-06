@@ -5,6 +5,7 @@ import { useState, useEffect, useCallback, useRef } from 'react';
 import { apiFetch, copyText, getServerId, announcePrometheus, type PageProps } from '../../../lib/shared';
 import { IcoCopy, IcoPlus, IcoTrash } from '../../../components/icons';
 import './prometheus.css';
+import { Chip } from '../../../components/ui';
 
 // Установка встроенного Prometheus (раздел «Prometheus» вкладки «Настройки»; графики — во вкладке «Монитор»).
 // Кнопка просит awg-ctrl сервера поставить его (`awg-ctrl monitor install`, root; сама панель пакетов
@@ -127,9 +128,9 @@ export default function PrometheusInstall({ token, showMsg }: PageProps) {
                     </span>
                 </span>
                 <span className="st-row-ctl">
-                    <span className={`chip chip--${status.ready ? 'online' : 'offline'}`}>
-                        <span className="chip-dot" />{doing === 'install' ? 'ставится' : doing === 'remove' ? 'удаляется' : settle !== null ? (status.ready ? 'отключается' : 'подключается') : status.ready ? 'работает' : 'не подключён'}
-                    </span>
+                    <Chip tone={status.ready ? 'success' : 'neutral'} dot>
+                        {doing === 'install' ? 'ставится' : doing === 'remove' ? 'удаляется' : settle !== null ? (status.ready ? 'отключается' : 'подключается') : status.ready ? 'работает' : 'не подключён'}
+                    </Chip>
                     {status.can_install && (status.ready ? (
                         <button className="btn btn--danger" onClick={() => run('remove')} disabled={working}>
                             <IcoTrash /> {doing === 'remove' ? 'Удаляем…' : 'Удалить'}

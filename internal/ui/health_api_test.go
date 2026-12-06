@@ -337,7 +337,7 @@ func TestHealthAPIUnreachable(t *testing.T) {
 	if len(servers) != 2 {
 		t.Fatalf("servers: %d", len(servers))
 	}
-	want := `{"id":2,"name":"Сингапур","online":false,"up":null,"peers":null,"peers_online":null,` +
+	want := `{"id":2,"name":"Сингапур","gen":null,"compatible":true,"online":false,"up":null,"peers":null,"peers_online":null,` +
 		`"rx_bytes":null,"tx_bytes":null,"cores":null,"load":null,"mem_total_bytes":null,` +
 		`"mem_available_bytes":null,"cpu_percent":null,"source":"none","error":"ctrl недоступен"}`
 	if got := string(jsjson.MustMarshal(servers[1])); got != want {
@@ -354,6 +354,45 @@ func TestHealthAPIUnreachable(t *testing.T) {
 	}
 	if n := numAt(t, doc, "summary", "peers"); n != 42 {
 		t.Errorf("peers = %v (недоступный сервер не прибавляет 0)", n)
+	}
+}
+
+// Поколение и совместимость: живой /api/metrics отдаёт gen, у недоступной ноды берём кэш
+// панели. Неизвестное поколение — compatible:true (null, а не «2.0»).
+func TestHealthAPIGenAndCompatible(t *testing.T) {
+	a, h := newHealthTest(t)
+	addMonitorNode(t, a, 1, "Новая")
+	addMonitorNode(t, a, 2, "Старая")
+	addMonitorKey(t, a, 1, "awgk_gen", 1, 2)
+
+	live := healthMetrics(true, 1, 1, 10, 20, 2, []any{0.1}, 100, 50, nil)
+	live = append(live, jsjson.KV{Key: "gen", Val: "3.1"})
+	fake := newFakeHealthCtrl()
+	fake.set(1, live)
+	fake.setDown(2)
+	h.ctrl = fake.ctrlFor
+
+	// У недоступной ноды health-кэша нет, но поколение из auth/state уже известно.
+	a.nodes.mu.Lock()
+	a.nodes.state[2] = &nodeState{gen: "2"}
+	a.nodes.mu.Unlock()
+
+	_, doc := healthCall(t, a, h, "awgk_gen")
+	servers := healthServers(t, doc)
+	if len(servers) != 2 {
+		t.Fatalf("servers: %d", len(servers))
+	}
+	if g, _ := field(servers[0], "gen").(string); g != "3.1" {
+		t.Errorf("живой gen = %v", field(servers[0], "gen"))
+	}
+	if b, _ := field(servers[0], "compatible").(bool); !b {
+		t.Errorf("3.1: compatible = %v", field(servers[0], "compatible"))
+	}
+	if g, _ := field(servers[1], "gen").(string); g != "2" {
+		t.Errorf("кэш gen = %v", field(servers[1], "gen"))
+	}
+	if b, _ := field(servers[1], "compatible").(bool); b {
+		t.Errorf("2.0: compatible = %v", field(servers[1], "compatible"))
 	}
 }
 

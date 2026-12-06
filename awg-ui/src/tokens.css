@@ -98,7 +98,7 @@ LICENSE file in the root directory of this source tree.
     --ease-emphasized-decelerate: cubic-bezier(.05, .7, .1, 1);
     --ease-emphasized-accelerate: cubic-bezier(.3, 0, .8, .15);
     --duration-short1:  50ms;
-    --duration-short2:  100ms;
+    --duration-short2:  120ms;
     --duration-short3:  150ms;
     --duration-short4:  200ms;
     --duration-medium1: 250ms;
@@ -141,9 +141,10 @@ LICENSE file in the root directory of this source tree.
     --status-warning: var(--warn-dot);
     --status-error:   var(--error-dot);
 
-    /* ── Движение примитивов: 150–200 мс, не дольше ── */
+    /* ── Движение примитивов: fast — hover/press, base — появление, exit — закрытие ── */
     --motion-fast: 150ms;
     --motion-base: 200ms;
+    --motion-exit: 140ms;
 
     /* ── Safe-area: вырезы и домашний индикатор ── */
     --safe-top:    env(safe-area-inset-top, 0px);
@@ -165,6 +166,7 @@ LICENSE file in the root directory of this source tree.
         --duration-medium4: 1ms;
         --motion-fast: 1ms;
         --motion-base: 1ms;
+        --motion-exit: 1ms;
     }
 }
 

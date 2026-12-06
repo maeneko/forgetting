@@ -2,13 +2,14 @@
   "id": "rotation",
   "label": "Ротация",
   "short": "Ротация",
-  "icon": "pulse",
+  "badge": "Экспериментальная",
+  "badgeTitle": "Это экспериментальная функция: ротация каналов и параметров появилась недавно, планировщик по умолчанию выключен; перед боевым запуском проверяйте на копии.",
+  "icon": "rotate",
   "group": "server",
   "order": 8.5,
   "requiresMultiNetwork": true,
-  "hidden": true,
   "chrome": {
-    "serverBar": false,
+    "serverBar": true,
     "restart": false
   }
 }

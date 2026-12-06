@@ -43,6 +43,19 @@ function sumUp(rows: Row[]): Row | undefined {
 }
 
 const RANGES: [string, string][] = [['1h', '1 час'], ['6h', '6 часов'], ['24h', '24 часа'], ['7d', '7 дней'], ['30d', '30 дней']];
+// На телефоне периоды листаются окном из двух кнопок: стрелки сдвигают окно на одну.
+const RANGE_WINDOW = 2;
+
+const IcoPeriodPrev = () => (
+    <svg width="20" height="20" viewBox="0 -960 960 960" fill="currentColor" aria-hidden="true">
+        <path d="m432-480 156 156q11 11 11 28t-11 28q-11 11-28 11t-28-11L348-452q-6-6-8.5-13t-2.5-15q0-8 2.5-15t8.5-13l184-184q11-11 28-11t28 11q11 11 11 28t-11 28L432-480Z" />
+    </svg>
+);
+const IcoPeriodNext = () => (
+    <svg width="20" height="20" viewBox="0 -960 960 960" fill="currentColor" aria-hidden="true">
+        <path d="M504-480 348-636q-11-11-11-28t11-28q11-11 28-11t28 11l184 184q6 6 8.5 13t2.5 15q0 8-2.5 15t-8.5 13L404-268q-11 11-28 11t-28-11q-11-11-11-28t11-28l156-156Z" />
+    </svg>
+);
 
 const nf = (v: number, d = 1) => v.toLocaleString('ru-RU', { maximumFractionDigits: d });
 // Скорость в битах/с → «12,4 Мбит/с»
@@ -76,6 +89,8 @@ function vol(b: number): string {
 export default function MonitorPage({ token }: PageProps) {
     const [status, setStatus]   = useState<Status | null>(null);
     const [range, setRange]     = useState('1h');
+    // Начало мобильного окна периодов (0..RANGES.length-2). Выбор периода окно не двигает.
+    const [rangeStart, setRangeStart] = useState(0);
     const [ov, setOv]           = useState<Overview | null>(null);
     const [ovErr, setOvErr]     = useState('');
     const [loading, setLoading] = useState(false);
@@ -175,10 +190,23 @@ export default function MonitorPage({ token }: PageProps) {
                 сервера в шапке, «Все серверы» — сводка по всем */}
             <div className="mon-toolbar">
                 <div className="mon-filters" role="group" aria-label="Период">
-                    {RANGES.map(([id, label]) => (
-                        <button key={id} type="button" className={`mon-range${range === id ? ' mon-range--on' : ''}`}
+                    {/* Телефон: окно из двух кнопок + стрелки. На ≥600px стрелки скрыты,
+                        а mon-range--off ничего не прячет — все пять кнопок как раньше. */}
+                    <button type="button" className="mon-range-arrow" aria-label="Предыдущие периоды"
+                        disabled={rangeStart === 0}
+                        onClick={() => setRangeStart(s => Math.max(0, s - 1))}>
+                        <IcoPeriodPrev />
+                    </button>
+                    {RANGES.map(([id, label], i) => (
+                        <button key={id} type="button"
+                            className={`mon-range${range === id ? ' mon-range--on' : ''}${i < rangeStart || i >= rangeStart + RANGE_WINDOW ? ' mon-range--off' : ''}`}
                             aria-pressed={range === id} onClick={() => setRange(id)}>{label}</button>
                     ))}
+                    <button type="button" className="mon-range-arrow" aria-label="Следующие периоды"
+                        disabled={rangeStart >= RANGES.length - RANGE_WINDOW}
+                        onClick={() => setRangeStart(s => Math.min(RANGES.length - RANGE_WINDOW, s + 1))}>
+                        <IcoPeriodNext />
+                    </button>
                 </div>
                 {nodes.length > 0 && (
                     <ServerSelect name="mon-server-menu" nodes={nodes} value={view} onChange={setView} all pickOffline />
@@ -231,7 +259,7 @@ export default function MonitorPage({ token }: PageProps) {
                         </span>
                     </div>
                 </div>
-                <div className="mon-tile">
+                <div className="mon-tile mon-tile--load">
                     <span className="mon-tile-label">Нагрузка</span>
                     <div className="mon-tile-rates">
                         <div className="mon-tile-meter">

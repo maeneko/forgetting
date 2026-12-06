@@ -1,21 +1,28 @@
 // Copyright (c) 2026 Ivan Vasilev
 // This source code is licensed under the MIT license found in the
 // LICENSE file in the root directory of this source tree.
-import { Fragment, useCallback, useEffect, useId, useRef, useState, type Dispatch, type SetStateAction } from 'react';
+import {
+    useEffect, useId, useRef, useState,
+    type CSSProperties, type Dispatch, type ReactNode, type SetStateAction,
+} from 'react';
 import axios from 'axios';
 import { apiFetch, getServerId, limitDate, type PageProps } from '../../lib/shared';
-import { IcoHistory, IcoPulse, IcoRefresh } from '../../components/icons';
+import { IcoChevronDown, IcoHistory, IcoPulse, IcoRefresh } from '../../components/icons';
 import {
-    Card, Chip, Dialog, EmptyState, KeyValue, Segmented, Sheet, Skeleton, StatusDot,
-    type ChipTone, type SegmentedOption,
+    Card, Chip, Dialog, EmptyState, Field, KeyValue, Segmented, Skeleton, StatusDot, Switch,
+    type ChipTone,
 } from '../../components/ui';
 import './rotation.css';
 
-// Вкладка «Ротация»: политика ротации sen-сети и история запусков.
+// Вкладка «Ротация»: одна колонка — политика сервера с расписанием и последние
+// запуски. Сервер выбирается глобально в шапке (ServerSwitcher), вкладка
+// перемонтируется App при смене. Всё, что нужно для ручного запуска, — одна кнопка
+// «Запустить сейчас»: сначала dry-run, причины отказа — строкой в карточке,
+// подтверждение — только для готового плана.
 // API: GET /ui/rotation?server&channel → { resolved, policies, next_at, runs };
-//      PUT /ui/rotation/policy; POST /ui/rotation/runs/:id/{pause,resume,skip,abort}.
-// policies в ответе — объект по уровням (global/server/channel), а не список:
-// каждый ключ — политика этого уровня для запрошенного сервера/канала или null.
+//      PUT /ui/rotation/policy; POST /ui/rotation/start {server_id, dry_run};
+//      GET /ui/rotation/runs/:id; POST /ui/rotation/runs/:id/{pause,resume,skip,abort}.
+// policies в ответе — объект по уровням (global/server/channel), а не список.
 
 type Scope = 'global' | 'server' | 'channel';
 type Preset = 'safe' | 'full' | 'custom';
@@ -65,6 +72,8 @@ interface PolicySet {
 interface RotationData {
     server_id: number | null;
     channel: string;
+    // Глобальный выключатель функции. Поля может не быть (старый сервер) — тогда true.
+    enabled: boolean;
     resolved: Policy | null;
     policies: PolicySet;
     next_at: number | null;
@@ -125,27 +134,6 @@ interface RunDetail {
     progress: RunProgress | null;
 }
 
-// Терминальные состояния запуска в хранилище: skipped/aborted/done/failed.
-// Результат (ok/partial/failed) — отдельное поле Run.result.
-const TERMINAL_RUN = new Set(['skipped', 'aborted', 'done', 'failed']);
-const RUN_POLL_MS = 3000;
-
-const DEVICE_STATE: Record<string, { label: string; tone: ChipTone }> = {
-    pending:   { label: 'ждёт',              tone: 'neutral' },
-    applied:   { label: 'применено',         tone: 'accent' },
-    confirmed: { label: 'подтверждено',      tone: 'success' },
-    timeout:   { label: 'нет подтверждения', tone: 'warning' },
-    failed:    { label: 'ошибка',            tone: 'error' },
-};
-
-const COUNTERS: { key: keyof RunProgress; label: string; tone: string }[] = [
-    { key: 'pending',   label: 'ждут',              tone: 'pending' },
-    { key: 'applied',   label: 'применено',         tone: 'applied' },
-    { key: 'confirmed', label: 'подтверждено',      tone: 'ok' },
-    { key: 'timeout',   label: 'без подтверждения', tone: 'warn' },
-    { key: 'failed',    label: 'ошибки',            tone: 'error' },
-];
-
 interface NetSlot {
     name: string;
     kind?: string;
@@ -164,6 +152,31 @@ interface NetServer {
     last_seen?: number | null;
 }
 
+// Терминальные состояния запуска в хранилище: skipped/aborted/done/failed.
+const TERMINAL_RUN = new Set(['skipped', 'aborted', 'done', 'failed']);
+const RUN_POLL_MS = 3000;
+
+const HOUR_MIN = 60;
+const HOUR_MAX = 120;
+const COHORT_MIN = 1;
+const COHORT_MAX = 10;
+
+const DEVICE_STATE: Record<string, { label: string; tone: ChipTone }> = {
+    pending:   { label: 'ждёт',              tone: 'neutral' },
+    applied:   { label: 'применено',         tone: 'accent' },
+    confirmed: { label: 'подтверждено',      tone: 'success' },
+    timeout:   { label: 'нет подтверждения', tone: 'warning' },
+    failed:    { label: 'ошибка',            tone: 'error' },
+};
+
+const COUNTERS: { key: keyof RunProgress; label: string; tone: string }[] = [
+    { key: 'pending',   label: 'ждут',              tone: 'pending' },
+    { key: 'applied',   label: 'применено',         tone: 'applied' },
+    { key: 'confirmed', label: 'подтверждено',      tone: 'ok' },
+    { key: 'timeout',   label: 'без подтверждения', tone: 'warn' },
+    { key: 'failed',    label: 'ошибки',            tone: 'error' },
+];
+
 // ── Справочники формы ───────────────────────────────────────────────────────
 
 const COMPONENTS: { id: ComponentId; label: string; short: string; hint: string; structural: boolean }[] = [
@@ -179,9 +192,12 @@ const COMPONENTS: { id: ComponentId; label: string; short: string; hint: string;
 const COMPONENT_IDS = COMPONENTS.map(c => c.id);
 const COMPONENT_BY_ID = Object.fromEntries(COMPONENTS.map(c => [c.id, c])) as
     Record<ComponentId, (typeof COMPONENTS)[number]>;
-const SAFE_COMPONENTS: ComponentId[] = ['i1', 'endpoint'];
+const SAFE_COMPONENTS: ComponentId[] = ['i1'];
 const LOCAL_COMPONENTS = COMPONENTS.filter(c => !c.structural);
 const STRUCTURAL_COMPONENTS = COMPONENTS.filter(c => c.structural);
+const LOCAL_IDS: ComponentId[] = LOCAL_COMPONENTS.map(c => c.id);
+const STRUCTURAL_IDS = new Set<ComponentId>(STRUCTURAL_COMPONENTS.map(c => c.id));
+const isStructuralId = (id: string): boolean => STRUCTURAL_IDS.has(id as ComponentId);
 
 const DAYS: { id: string; label: string }[] = [
     { id: 'mon', label: 'Пн' },
@@ -204,7 +220,7 @@ const PRESET_LABEL: Record<Preset, string> = {
     safe: 'безопасный', full: 'полный', custom: 'свой набор',
 };
 const PRESET_HINT: Record<Preset, string> = {
-    safe: 'I1 и точка входа: меняются на месте, идентичность сервера не трогают.',
+    safe: 'I1: меняется сразу на всём канале, ключи, порт и подсеть не трогаются.',
     full: 'Все восемь компонентов, включая ключ сервера, порт и подсеть.',
     custom: 'Выберите компоненты сами. Структурные меняются только через резервный канал.',
 };
@@ -232,14 +248,15 @@ const ACTION_DONE: Record<RunAction, string> = {
     skip: 'Запуск пропущен',
     abort: 'Запуск прерван',
 };
-// Действия только для состояний из контракта; терминальные — без кнопок.
 const actionsFor = (state: string): RunAction[] =>
-    state === 'running' ? ['pause', 'abort']
+    state === 'running' ? ['pause', 'skip', 'abort']
         : state === 'paused' ? ['resume', 'abort']
         : state === 'queued' ? ['skip', 'abort']
         : [];
 
 const NBSP = '\u00A0';
+// Единая причина для всего, что выключено в лайт-режиме (структурная ротация не в 0.6).
+const SOON_TIP = 'В разработке';
 
 // ── Форма ───────────────────────────────────────────────────────────────────
 
@@ -266,15 +283,33 @@ const DEFAULT_FORM: FormState = {
     enabled: true,
     preset: 'safe',
     components: [...SAFE_COMPONENTS],
-    min: '60',
-    max: '120',
+    min: String(HOUR_MIN),
+    max: String(HOUR_MAX),
     days: [],
     hours: [],
-    cohort: '3',
+    cohort: '1',
 };
 
 const presetComponents = (preset: Preset): ComponentId[] =>
     preset === 'full' ? [...COMPONENT_IDS] : preset === 'safe' ? [...SAFE_COMPONENTS] : [];
+
+const hasStructural = (f: FormState): boolean =>
+    f.preset === 'full' || f.components.some(id => STRUCTURAL_IDS.has(id));
+
+// Лайт-режим: full и структурные компоненты нельзя ни показать выбранными, ни отправить.
+// «Полный» превращается в свой набор из четырёх локальных; custom теряет структурные.
+const lightForm = (f: FormState): FormState => {
+    if (!hasStructural(f)) return f;
+    const locals = f.components.filter(id => !STRUCTURAL_IDS.has(id));
+    return {
+        ...f,
+        preset: 'custom',
+        components: locals.length > 0 ? locals : [...LOCAL_IDS],
+    };
+};
+
+const policyHasStructural = (p: Policy | null | undefined): boolean =>
+    !!p && (p.preset === 'full' || (p.components ?? []).some(id => STRUCTURAL_IDS.has(id as ComponentId)));
 
 const formFromPolicy = (p: Policy | null | undefined): FormState => {
     if (!p) return { ...DEFAULT_FORM, components: [...DEFAULT_FORM.components], days: [], hours: [] };
@@ -286,12 +321,12 @@ const formFromPolicy = (p: Policy | null | undefined): FormState => {
         enabled: p.enabled !== false,
         preset,
         components,
-        min: String(p.interval_min_hours || 60),
-        max: String(p.interval_max_hours || 120),
+        min: String(p.interval_min_hours || HOUR_MIN),
+        max: String(p.interval_max_hours || HOUR_MAX),
         days: (p.days ?? []).filter(d => DAY_IDS.includes(d)),
         hours: [...new Set((p.hours ?? []).filter(h => Number.isInteger(h) && h >= 0 && h <= 23))]
             .sort((a, b) => a - b),
-        cohort: String(p.cohort_total || 3),
+        cohort: String(preset === 'safe' ? 1 : p.cohort_total || 3),
     };
 };
 
@@ -307,9 +342,11 @@ const formSignature = (f: FormState): string => JSON.stringify({
     cohort: f.cohort,
 });
 
-function componentsForPayload(f: FormState): ComponentId[] {
-    if (f.preset === 'custom') return COMPONENT_IDS.filter(id => f.components.includes(id));
-    return presetComponents(f.preset);
+function componentsForPayload(f: FormState, structuralEnabled: boolean): ComponentId[] {
+    const base = f.preset === 'custom'
+        ? COMPONENT_IDS.filter(id => f.components.includes(id))
+        : presetComponents(f.preset);
+    return structuralEnabled ? base : base.filter(id => !STRUCTURAL_IDS.has(id));
 }
 
 interface FormContext {
@@ -318,24 +355,28 @@ interface FormContext {
     channel: string;
 }
 
-function validateForm(f: FormState, ctx: FormContext): FormErrors {
+function validateForm(f: FormState, ctx: FormContext, structuralEnabled: boolean): FormErrors {
     const errors: FormErrors = {};
     const min = Number(f.min);
     const max = Number(f.max);
     const cohort = Number(f.cohort);
 
     if (!f.min.trim() || !Number.isFinite(min)) errors.min = 'Укажите минимум';
-    else if (min < 60 || min > 120) errors.min = 'От 60 до 120';
+    else if (min < HOUR_MIN || min > HOUR_MAX) errors.min = `От ${HOUR_MIN} до ${HOUR_MAX}`;
 
     if (!f.max.trim() || !Number.isFinite(max)) errors.max = 'Укажите максимум';
-    else if (max < 60 || max > 120) errors.max = 'От 60 до 120';
+    else if (max < HOUR_MIN || max > HOUR_MAX) errors.max = `От ${HOUR_MIN} до ${HOUR_MAX}`;
     else if (Number.isFinite(min) && min > max) errors.max = 'Максимум меньше минимума';
 
-    if (!f.cohort.trim() || !Number.isFinite(cohort)) errors.cohort = 'Укажите размер';
-    else if (!Number.isInteger(cohort) || cohort < 1 || cohort > 10) errors.cohort = 'Целое от 1 до 10';
+    if (!f.cohort.trim() || !Number.isFinite(cohort)) errors.cohort = 'Укажите число волн';
+    else if (!Number.isInteger(cohort) || cohort < COHORT_MIN || cohort > COHORT_MAX) {
+        errors.cohort = `Целое от ${COHORT_MIN} до ${COHORT_MAX}`;
+    }
 
-    if (f.preset === 'custom' && componentsForPayload(f).length === 0) {
-        errors.components = 'Выберите хотя бы один компонент';
+    if (f.preset === 'custom' && componentsForPayload(f, structuralEnabled).length === 0) {
+        errors.components = structuralEnabled
+            ? 'Выберите хотя бы один компонент'
+            : 'Выберите хотя бы один локальный компонент';
     }
 
     if (ctx.scope !== 'global' && ctx.serverId === null) {
@@ -351,6 +392,11 @@ function validateForm(f: FormState, ctx: FormContext): FormErrors {
 
 const pad2 = (n: number) => String(n).padStart(2, '0');
 const cohortNumber = (index: number) => (Number.isFinite(index) ? index : 0) + 1;
+const clampInt = (raw: string, min: number, max: number): number => {
+    const n = Number(raw);
+    if (!Number.isFinite(n)) return min;
+    return Math.min(max, Math.max(min, Math.round(n)));
+};
 
 function intervalLabel(min: number, max: number): string {
     if (!Number.isFinite(min) || !Number.isFinite(max)) return '—';
@@ -399,11 +445,17 @@ function runDuration(r: Run): string {
     return `${Math.floor(sec / 3600)}${NBSP}ч ${Math.floor((sec % 3600) / 60)}${NBSP}мин`;
 }
 
-function runTime(r: Run): string {
-    if (!r.started_at) return r.state === 'queued' ? 'Ещё не начинался' : 'Время начала неизвестно';
+function runStamp(ts: number | null | undefined): string {
+    if (!ts || !Number.isFinite(ts)) return '—';
+    const d = new Date(ts * 1000);
+    if (Number.isNaN(d.getTime())) return '—';
+    return `${pad2(d.getDate())}.${pad2(d.getMonth() + 1)} ${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+}
+
+function runWhen(r: Run): string {
+    if (!r.started_at) return r.state === 'queued' ? 'ещё не начинался' : 'время неизвестно';
     const dur = runDuration(r);
-    return `Начало ${limitDate(r.started_at)}`
-        + (r.finished_at ? ` · конец ${limitDate(r.finished_at)}${dur ? ` · ${dur}` : ''}` : '');
+    return runStamp(r.started_at) + (dur ? ` · ${dur}` : '');
 }
 
 function plural(n: number, one: string, few: string, many: string): string {
@@ -412,6 +464,14 @@ function plural(n: number, one: string, few: string, many: string): string {
         : m10 >= 2 && m10 <= 4 && (m100 < 12 || m100 > 14) ? few : many;
 }
 const runsWord = (n: number) => `${n}${NBSP}${plural(n, 'запуск', 'запуска', 'запусков')}`;
+const wavesWord = (n: number) => `${n}${NBSP}${plural(n, 'волна', 'волны', 'волн')}`;
+
+// I1 меняет весь канал сразу: в истории и статусе это не «волна», а весь канал.
+const runWholeChannel = (run: Run) =>
+    (run.components?.length === 1 && run.components[0] === 'i1');
+const runScopeLabel = (run: Run) =>
+    runWholeChannel(run) ? 'весь канал' : `волна ${cohortNumber(run.cohort_index)}`;
+const devicesWord = (n: number) => `${n}${NBSP}${plural(n, 'устройство', 'устройства', 'устройств')}`;
 
 function serverName(servers: NetServer[], id: number): string {
     return servers.find(s => s.server_id === id)?.name || `#${id}`;
@@ -426,15 +486,9 @@ function resultMeta(result: string): { label: string; tone: ChipTone } | null {
 }
 
 function sourceLabel(p: Policy, servers: NetServer[]): string {
-    if (p.scope === 'global') return 'глобально';
-    if (p.scope === 'server') return `сервер ${serverName(servers, p.server_id)}`;
-    return `канал ${p.channel || '—'}`;
-}
-
-function sourceTitle(p: Policy, servers: NetServer[]): string {
-    if (p.scope === 'channel') return `Канал ${p.channel} · сервер ${serverName(servers, p.server_id)}`;
-    if (p.scope === 'server') return `Сервер ${serverName(servers, p.server_id)}`;
-    return 'Общая политика панели';
+    if (p.scope === 'global') return 'общая политика';
+    if (p.scope === 'server') return `политика сервера ${serverName(servers, p.server_id)}`;
+    return `политика канала ${p.channel || '—'}`;
 }
 
 function apiError(e: unknown): string {
@@ -455,21 +509,8 @@ function cleanReason(text: unknown): string {
     return stripped.charAt(0).toUpperCase() + stripped.slice(1);
 }
 
-function componentLabel(id: string, short = false): string {
-    const meta = COMPONENT_BY_ID[id as ComponentId];
-    if (!meta) return id || '—';
-    return short ? meta.short : meta.label;
-}
-
-function componentLabelList(ids: string[]): string {
-    return ids.length > 0 ? ids.map(id => componentLabel(id)).join(', ') : 'нет';
-}
-
-function runTimeShort(ts: number | null | undefined): string {
-    if (!ts || !Number.isFinite(ts)) return '';
-    const d = new Date(ts * 1000);
-    if (Number.isNaN(d.getTime())) return '';
-    return `${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}`;
+function componentLabel(id: string): string {
+    return COMPONENT_BY_ID[id as ComponentId]?.label ?? (id || '—');
 }
 
 // 400 — битое тело, 404 — сервер, 409 — конфликт с причиной; run_id и
@@ -546,6 +587,7 @@ function normalizeRotation(raw: any): RotationData {
     return {
         server_id: typeof raw?.server_id === 'number' ? raw.server_id : null,
         channel: typeof raw?.channel === 'string' ? raw.channel : '',
+        enabled: raw?.enabled !== false,
         resolved: policy(raw?.resolved),
         policies: {
             global: policy(rawPolicies?.global),
@@ -560,56 +602,196 @@ function normalizeRotation(raw: any): RotationData {
     };
 }
 
-// ── Небольшие примитивы вкладки ─────────────────────────────────────────────
+// ── Мелкие блоки ────────────────────────────────────────────────────────────
 
-function Switch({ on, disabled, label, onChange }: {
-    on: boolean;
-    disabled?: boolean;
-    label: string;
-    onChange: (on: boolean) => void;
+// ── Локальные примитивы вкладки ─────────────────────────────────────────────
+// Повторяющиеся строки формы, чипы компонентов и запусков, полосы прогресса и кнопки
+// действий. Внешний вид и классы прежние — меняется только точка сборки.
+
+function FormField(props: {
+    label: ReactNode;
+    aside?: ReactNode;
+    hint?: ReactNode;
+    children: ReactNode;
+    className?: string;
+}) {
+    return (
+        <Field
+            className="rot-field"
+            headClassName="rot-field-head"
+            labelClassName="rot-label"
+            hintClassName="rot-hint"
+            errorClassName="rot-err"
+            {...props}
+        />
+    );
+}
+
+function ErrorLine({ children, role = 'alert', className = '' }: {
+    children: ReactNode;
+    role?: 'alert' | 'note';
+    className?: string;
+}) {
+    return <p className={`rot-err ${className}`.trim()} role={role}>{children}</p>;
+}
+
+function Hint({ children }: { children: ReactNode }) {
+    return <p className="rot-hint">{children}</p>;
+}
+
+function Pill({ pressed, onClick, children, ariaLabel }: {
+    pressed: boolean;
+    onClick: () => void;
+    children: ReactNode;
+    ariaLabel?: string;
 }) {
     return (
         <button
             type="button"
-            role="switch"
-            aria-checked={on}
-            aria-label={label}
-            className="rot-switch"
-            disabled={disabled}
-            onClick={() => onChange(!on)}
+            className="rot-pill"
+            aria-pressed={pressed}
+            aria-label={ariaLabel}
+            onClick={onClick}
         >
-            <span className="rot-switch-track" aria-hidden="true">
-                <span className="rot-switch-thumb" />
-            </span>
+            {children}
         </button>
+    );
+}
+
+// Заблокированный компонент нарисован выключенным (opacity), но остаётся фокусируемым:
+// так «В разработке» видно и с клавиатуры. Нативный disabled фокус не даёт, а его
+// подсказку часть браузеров не показывает вовсе. Клик гасим здесь же.
+function ComponentCheck({ id, checked, onToggle, disabled = false }: {
+    id: ComponentId;
+    checked: boolean;
+    onToggle: (id: ComponentId) => void;
+    disabled?: boolean;
+}) {
+    const meta = COMPONENT_BY_ID[id];
+    const descId = useId();
+    return (
+        <>
+            <label
+                className={`rot-check${disabled ? ' rot-check--disabled tip-wrap' : ''}`}
+                title={disabled ? undefined : meta.hint}
+                data-tip={disabled ? SOON_TIP : undefined}
+            >
+                <input
+                    type="checkbox"
+                    checked={checked}
+                    aria-disabled={disabled || undefined}
+                    aria-describedby={disabled ? descId : undefined}
+                    onChange={() => { if (!disabled) onToggle(id); }}
+                />
+                <span>{meta.label}</span>
+            </label>
+            {disabled && <span className="rot-sr" id={descId}>{SOON_TIP}. {meta.hint}</span>}
+        </>
+    );
+}
+
+function ComponentChips({ ids, tone, short = false, limit, className = 'rot-comp-chips' }: {
+    ids: string[];
+    tone?: (id: string) => ChipTone;
+    short?: boolean;
+    limit?: number;
+    className?: string;
+}) {
+    if (ids.length === 0) return null;
+    const shown = limit ? ids.slice(0, limit) : ids;
+    return (
+        <div className={className}>
+            {shown.map(id => (
+                <Chip key={id} tone={tone?.(id)} title={COMPONENT_BY_ID[id as ComponentId]?.hint}>
+                    {short ? COMPONENT_BY_ID[id as ComponentId]?.short ?? id : componentLabel(id)}
+                </Chip>
+            ))}
+            {limit && ids.length > limit && (
+                <Chip title={ids.map(componentLabel).join(', ')}>+{ids.length - limit}</Chip>
+            )}
+        </div>
+    );
+}
+
+function RunStateChips({ run }: { run: Run }) {
+    const meta = stateMeta(run.state);
+    const result = resultMeta(run.result);
+    return (
+        <>
+            <Chip tone={meta.tone} dot>{meta.label}</Chip>
+            {result && result.label !== meta.label && <Chip tone={result.tone}>{result.label}</Chip>}
+        </>
+    );
+}
+
+function RunBar({ progress, side = false }: { progress: RunProgress; side?: boolean }) {
+    const label = COUNTERS.map(c => `${c.label}: ${progress[c.key]}`).join(', ')
+        + `, всего: ${progress.total}`;
+    return (
+        <div className={`rot-bar${side ? ' rot-bar--side' : ''}`} role="img" aria-label={label}>
+            {progress.total > 0 && COUNTERS.map(c => {
+                const n = progress[c.key];
+                return n > 0
+                    ? <span key={c.key} className={`rot-bar-seg is-${c.tone}`} style={{ flexGrow: n }} />
+                    : null;
+            })}
+        </div>
+    );
+}
+
+function RunActionButtons({ run, variant, busy, onAction }: {
+    run: Run;
+    variant: 'row' | 'panel';
+    busy: boolean;
+    onAction: (run: Run, action: RunAction) => void;
+}) {
+    const actions = actionsFor(run.state);
+    return (
+        <>
+            {actions.map(a => (
+                <button
+                    key={a}
+                    type="button"
+                    className={variant === 'row'
+                        ? `btn btn--text rot-run-btn${a === 'abort' ? ' rot-run-btn--danger' : ''}`
+                        : `btn ${a === 'abort' ? 'btn--danger' : a === 'skip' ? 'btn--outline' : 'btn--tonal'}`}
+                    disabled={busy}
+                    aria-label={`${ACTION_LABEL[a]} · запуск #${run.id}`}
+                    onClick={() => onAction(run, a)}
+                >
+                    {ACTION_LABEL[a]}
+                </button>
+            ))}
+        </>
+    );
+}
+
+function HistoryEmpty({ children }: { children: ReactNode }) {
+    return (
+        <p className="rot-history-empty">
+            <IcoHistory />
+            {children}
+        </p>
+    );
+}
+
+function SideRunHead({ title, run }: { title?: string; run: Run }) {
+    return (
+        <div className="rot-side-run-head">
+            {title && <span className="rot-side-sec-title">{title}</span>}
+            <span className="rot-side-run-id">#{run.id}</span>
+            <RunStateChips run={run} />
+        </div>
     );
 }
 
 function LoadError({ text, onRetry }: { text: string; onRetry: () => void }) {
     return (
-        <Card>
-            <EmptyState
-                icon={<IcoRefresh />}
-                title="Не удалось загрузить"
-                text={text}
-                actions={
-                    <button type="button" className="btn btn--tonal" onClick={onRetry}>
-                        <IcoRefresh /> Повторить
-                    </button>
-                }
-            />
-        </Card>
-    );
-}
-
-function SkeletonCard({ rows = 4 }: { rows?: number }) {
-    return (
-        <Card>
-            <div className="rot-skel-body" aria-hidden="true">
-                <Skeleton height={20} width="38%" />
-                {Array.from({ length: rows }, (_, i) => (
-                    <Skeleton key={i} height={i % 3 === 0 ? 44 : 16} width={i % 3 === 0 ? '100%' : `${72 - i * 9}%`} />
-                ))}
+        <Card className="rot-load-error" title="Не удалось загрузить" hint={text}>
+            <div>
+                <button type="button" className="btn btn--tonal" onClick={onRetry}>
+                    <IcoRefresh /> Повторить
+                </button>
             </div>
         </Card>
     );
@@ -619,149 +801,166 @@ function RotationSkeleton() {
     return (
         <div className="rot-skel" role="status" aria-live="polite">
             <span className="rot-sr">Загрузка политик ротации…</span>
-            <SkeletonCard rows={3} />
-            <SkeletonCard rows={4} />
+            <Skeleton height={72} />
+            <Skeleton height={320} />
+            <Skeleton height={140} />
         </div>
     );
 }
 
-// ── Область политики ────────────────────────────────────────────────────────
+// ── Ползунки (MD3) ──────────────────────────────────────────────────────────
+// Два нативных input type=range друг над другом: клавиатура и aria-атрибуты — от браузера,
+// перетаскивание — по видимым ручкам. HTML-ручка 20 px, зона нажатия 44 px (прозрачная часть).
 
-function ContextCard({
-    scope, onScope, servers, serverId, onServer, channel, onChannel,
-    multiNetwork, loading, onRefresh,
-}: {
-    scope: Scope;
-    onScope: (s: Scope) => void;
-    servers: NetServer[];
-    serverId: number | null;
-    onServer: (id: number | null) => void;
-    channel: string;
-    onChannel: (name: string) => void;
-    multiNetwork: boolean;
-    loading: boolean;
-    onRefresh: () => void;
+const rangeVars = (vars: Record<string, string | number>): CSSProperties => vars as CSSProperties;
+
+function IntervalRange({ min, max, onChange }: {
+    min: number;
+    max: number;
+    onChange: (min: number, max: number) => void;
 }) {
-    const hasServers = servers.length > 0;
-    const options: SegmentedOption<Scope>[] = [
-        { value: 'global', label: 'Глобально' },
-        { value: 'server', label: 'Сервер', disabled: !hasServers },
-        {
-            value: 'channel',
-            label: (
-                <span title={!multiNetwork ? 'Несколько сетей выключены в этой установке' : undefined}>
-                    Канал
-                </span>
-            ),
-            disabled: !hasServers || !multiNetwork,
-        },
-    ];
+    const [active, setActive] = useState<'min' | 'max' | null>(null);
+    const from = (min - HOUR_MIN) / (HOUR_MAX - HOUR_MIN);
+    const to = (max - HOUR_MIN) / (HOUR_MAX - HOUR_MIN);
+    const bubble = active === 'min'
+        ? { pos: from, text: `${min}${NBSP}ч` }
+        : active === 'max'
+            ? { pos: to, text: `${max}${NBSP}ч` }
+            : null;
 
-    const selected = servers.find(s => s.server_id === serverId) ?? null;
-    const slots = selected?.slots ?? [];
-    const slot = slots.find(s => s.name === channel) ?? null;
-    const channelMeta = slot
-        ? [slot.kind, slot.listen_port ? `порт ${slot.listen_port}` : '', slot.subnet]
-            .filter(Boolean).join(' · ')
-        : '';
+    const release = () => setActive(null);
 
     return (
-        <Card
-            className="rot-context"
-            title="Область политики"
-            hint="Общая, на сервер или на отдельный канал — действует самая точная включённая."
-            actions={
-                <button
-                    type="button"
-                    className="btn btn--tonal rot-refresh"
-                    onClick={onRefresh}
-                    disabled={loading}
-                    aria-label={loading ? 'Обновляем данные ротации' : 'Обновить данные ротации'}
-                >
-                    <IcoRefresh /> <span className="rot-refresh-label">{loading ? 'Обновляем…' : 'Обновить'}</span>
-                </button>
-            }
-        >
-            <Segmented
-                value={scope}
-                options={options}
-                onChange={onScope}
-                ariaLabel="Область политики"
-                className="rot-scope"
-            />
-
-            {scope !== 'global' && hasServers && (
-                <div className="rot-context-grid">
-                    <label className="rot-field">
-                        <span className="rot-label">Сервер</span>
-                        <select
-                            className="field"
-                            value={serverId ?? ''}
-                            onChange={e => onServer(e.target.value === '' ? null : Number(e.target.value))}
+        <div className="rot-slider">
+            <div className="rot-dual" data-active={active ?? undefined}>
+                <span className="rot-dual-track" aria-hidden="true">
+                    <span
+                        className="rot-dual-fill"
+                        style={rangeVars({
+                            '--from': `${from * 100}%`,
+                            '--to': `${to * 100}%`,
+                        })}
+                    />
+                </span>
+                <input
+                    type="range"
+                    className="rot-range rot-range--min"
+                    min={HOUR_MIN}
+                    max={HOUR_MAX}
+                    step={1}
+                    value={min}
+                    aria-label="Интервал от, часов"
+                    aria-valuetext={`${min} часов`}
+                    onPointerDown={() => setActive('min')}
+                    onPointerUp={release}
+                    onPointerCancel={release}
+                    onFocus={() => setActive('min')}
+                    onBlur={release}
+                    onChange={e => {
+                        const v = Number(e.target.value);
+                        onChange(Math.min(v, max), max);
+                    }}
+                />
+                <input
+                    type="range"
+                    className="rot-range rot-range--max"
+                    min={HOUR_MIN}
+                    max={HOUR_MAX}
+                    step={1}
+                    value={max}
+                    aria-label="Интервал до, часов"
+                    aria-valuetext={`${max} часов`}
+                    onPointerDown={() => setActive('max')}
+                    onPointerUp={release}
+                    onPointerCancel={release}
+                    onFocus={() => setActive('max')}
+                    onBlur={release}
+                    onChange={e => {
+                        const v = Number(e.target.value);
+                        onChange(min, Math.max(v, min));
+                    }}
+                />
+                {bubble && (
+                    <span className="rot-bubble-rail" aria-hidden="true">
+                        <span
+                            className="rot-bubble"
+                            style={rangeVars({ '--pos': `${bubble.pos * 100}%` })}
                         >
-                            {servers.map(s => (
-                                <option key={s.server_id} value={s.server_id}>
-                                    {s.name}{s.online ? '' : ' · нет связи'}
-                                </option>
-                            ))}
-                        </select>
-                    </label>
-
-                    {scope === 'channel' && (
-                        <label className="rot-field">
-                            <span className="rot-label">Канал</span>
-                            <select
-                                className="field"
-                                value={channel}
-                                disabled={slots.length === 0}
-                                onChange={e => onChannel(e.target.value)}
-                            >
-                                {slots.length === 0 && <option value="">У сервера нет каналов</option>}
-                                {slots.map(s => (
-                                    <option key={s.name} value={s.name}>
-                                        {s.name}{s.name === selected?.active_slot ? ' · основной' : ''}
-                                    </option>
-                                ))}
-                            </select>
-                        </label>
-                    )}
-                </div>
-            )}
-
-            {scope !== 'global' && selected && (
-                <>
-                    <div className="rot-context-status">
-                        <StatusDot
-                            status={selected.online ? 'online' : 'offline'}
-                            label={selected.online ? 'на связи' : 'нет связи'}
-                        />
-                        {scope === 'channel' && slot && (
-                            <span className="rot-context-meta">
-                                {slot.name}{channelMeta ? ` · ${channelMeta}` : ''}
-                            </span>
-                        )}
-                        {scope === 'channel' && slot && slot.name === selected.active_slot && (
-                            <Chip tone="accent">основной канал</Chip>
-                        )}
-                    </div>
-                    {!selected.online && (
-                        <p className="rot-note">
-                            Сервер не на связи: заполнить форму можно, но сохранение может
-                            завершиться ошибкой сервера, пока он не ответит.
-                        </p>
-                    )}
-                </>
-            )}
-        </Card>
+                            {bubble.text}
+                        </span>
+                    </span>
+                )}
+            </div>
+            <div className="rot-range-legend" aria-hidden="true">
+                <span>от <b>{min}</b>{NBSP}ч</span>
+                <span>до <b>{max}</b>{NBSP}ч</span>
+            </div>
+        </div>
     );
 }
 
-// ── Форма политики ──────────────────────────────────────────────────────────
+function WavesSlider({ value, onChange }: { value: number; onChange: (v: number) => void }) {
+    const [active, setActive] = useState(false);
+    const pos = (value - COHORT_MIN) / (COHORT_MAX - COHORT_MIN);
+    const ticks = Array.from({ length: COHORT_MAX - COHORT_MIN + 1 }, (_, i) => COHORT_MIN + i);
 
-function PolicyForm({
-    form, setForm, errors, saveError, dirty, saving, loading, hint, cohortNote,
-    onSave, onReset,
+    return (
+        <div className="rot-slider">
+            <div className="rot-single">
+                <span className="rot-single-track" aria-hidden="true">
+                    <span className="rot-single-fill" style={rangeVars({ '--to': `${pos * 100}%` })} />
+                </span>
+                <input
+                    type="range"
+                    className="rot-range rot-range--single"
+                    min={COHORT_MIN}
+                    max={COHORT_MAX}
+                    step={1}
+                    value={value}
+                    aria-label="Количество волн"
+                    aria-valuetext={wavesWord(value)}
+                    onPointerDown={() => setActive(true)}
+                    onPointerUp={() => setActive(false)}
+                    onPointerCancel={() => setActive(false)}
+                    onFocus={() => setActive(true)}
+                    onBlur={() => setActive(false)}
+                    onChange={e => onChange(Number(e.target.value))}
+                />
+                {active && (
+                    <span className="rot-bubble-rail" aria-hidden="true">
+                        <span
+                            className="rot-bubble"
+                            style={rangeVars({ '--pos': `${pos * 100}%` })}
+                        >
+                            {wavesWord(value)}
+                        </span>
+                    </span>
+                )}
+            </div>
+            <div className="rot-scale" aria-hidden="true">
+                {ticks.map(t => (
+                    <span
+                        key={t}
+                        className={t <= value ? 'is-on' : undefined}
+                        style={rangeVars({ '--pos': `${((t - COHORT_MIN) / (COHORT_MAX - COHORT_MIN)) * 100}%` })}
+                    >
+                        {t}
+                    </span>
+                ))}
+            </div>
+        </div>
+    );
+}
+
+// ── Карточка политики ───────────────────────────────────────────────────────
+
+function PolicyCard({
+    scope, hint, form, setForm, errors, saveError, dirty, saving, loading,
+    startBlocked, startError, startChecking, activeRunId, structuralEnabled, lightNotice,
+    rotationOn, onSave, onReset, onStart, onOpenRun,
 }: {
+    scope: Scope;
+    hint: string;
     form: FormState;
     setForm: Dispatch<SetStateAction<FormState>>;
     errors: FormErrors;
@@ -769,29 +968,58 @@ function PolicyForm({
     dirty: boolean;
     saving: boolean;
     loading: boolean;
-    hint: string;
-    cohortNote: string;
+    startBlocked: PlanBlock[];
+    startError: string;
+    startChecking: boolean;
+    activeRunId: number | null;
+    structuralEnabled: boolean;
+    lightNotice: boolean;
+    rotationOn: boolean;
     onSave: () => void;
     onReset: () => void;
+    onStart: () => void;
+    onOpenRun: (id: number) => void;
 }) {
-    const toggleComponent = (id: ComponentId) => setForm(f => ({
-        ...f,
-        components: f.components.includes(id)
-            ? f.components.filter(x => x !== id)
-            : [...f.components, id],
-    }));
+    const id = useId();
+    const [schedule, setSchedule] = useState(false);
+    const min = clampInt(form.min, HOUR_MIN, HOUR_MAX);
+    const max = Math.max(min, clampInt(form.max, HOUR_MIN, HOUR_MAX));
+    const cohort = clampInt(form.cohort, COHORT_MIN, COHORT_MAX);
+    // I1 — операция всего канала: волны для него не имеют смысла.
+    const i1Only = (() => {
+        const ids = componentsForPayload(form, structuralEnabled);
+        return ids.length === 1 && ids[0] === 'i1';
+    })();
 
-    const choosePreset = (preset: Preset) => setForm(f => ({
-        ...f,
-        preset,
-        components: preset === 'custom' && f.components.length === 0
-            ? presetComponents(f.preset)
-            : f.components,
-    }));
+    const toggleComponent = (cid: ComponentId) => {
+        if (!structuralEnabled && STRUCTURAL_IDS.has(cid)) return;
+        setForm(f => ({
+            ...f,
+            components: f.components.includes(cid)
+                ? f.components.filter(x => x !== cid)
+                : [...f.components, cid],
+        }));
+    };
 
-    const toggleDay = (id: string) => setForm(f => ({
+    const choosePreset = (preset: Preset) => {
+        if (preset === 'full' && !structuralEnabled) return;
+        setForm(f => ({
+            ...f,
+            preset,
+            components: preset === 'custom' && f.components.length === 0
+                ? presetComponents(f.preset)
+                : f.components,
+        }));
+    };
+
+    const presetOptions = PRESETS.map(p => {
+        const disabled = p.value === 'custom' || (p.value === 'full' && !structuralEnabled);
+        return { ...p, disabled, tip: disabled ? SOON_TIP : undefined };
+    });
+
+    const toggleDay = (day: string) => setForm(f => ({
         ...f,
-        days: f.days.includes(id) ? f.days.filter(d => d !== id) : [...f.days, id],
+        days: f.days.includes(day) ? f.days.filter(d => d !== day) : [...f.days, day],
     }));
 
     const toggleHour = (hour: number) => setForm(f => ({
@@ -801,110 +1029,162 @@ function PolicyForm({
             : [...f.hours, hour].sort((a, b) => a - b),
     }));
 
+    const summary = [
+        intervalLabel(min, max),
+        daysLabel(form.days),
+        hoursLabel(form.hours),
+        i1Only ? null : wavesWord(cohort),
+    ].filter(Boolean).join(' · ');
+
+    const actions = scope === 'global' ? undefined : activeRunId !== null ? (
+        <button type="button" className="btn btn--tonal" onClick={() => onOpenRun(activeRunId)}>
+            Открыть запуск
+        </button>
+    ) : (
+        <button
+            type="button"
+            className="btn btn--primary"
+            onClick={onStart}
+            disabled={startChecking || saving || !rotationOn}
+            title={rotationOn ? undefined : 'Ротация полностью отключена'}
+        >
+            <PlayIcon />
+            {startChecking ? 'Проверяем…' : 'Запустить сейчас'}
+        </button>
+    );
+
     return (
         <Card
-            className="rot-form-card"
+            className="rot-policy"
             title="Политика"
             hint={hint}
-            actions={dirty ? <Chip tone="accent">изменено</Chip> : undefined}
+            actions={actions}
         >
-            <div className="rot-form">
-                <div className="rot-switch-row">
-                    <span className="rot-switch-text">
-                        <span className="rot-row-name">Ротация включена</span>
-                        <span className="rot-row-hint">Выключенная политика не запускается по расписанию</span>
-                    </span>
-                    <Switch
-                        on={form.enabled}
-                        label="Ротация включена"
-                        onChange={on => setForm(f => ({ ...f, enabled: on }))}
-                    />
-                </div>
-
-                <section className="rot-sec">
-                    <h3 className="rot-sec-title">Что менять</h3>
-                    <Segmented
-                        value={form.preset}
-                        options={PRESETS}
-                        onChange={choosePreset}
-                        ariaLabel="Набор компонентов"
-                        className="rot-preset"
-                    />
-                    <p className="rot-sec-hint">{PRESET_HINT[form.preset]}</p>
-
-                    {form.preset === 'custom' && (
-                        <div className="rot-comps">
-                            <div className="rot-comp-group" role="group" aria-label="Меняются на месте">
-                                <span className="rot-group-title">На месте</span>
-                                {LOCAL_COMPONENTS.map(c => (
-                                    <label className="rot-check" key={c.id} title={c.hint}>
-                                        <input
-                                            type="checkbox"
-                                            checked={form.components.includes(c.id)}
-                                            onChange={() => toggleComponent(c.id)}
-                                        />
-                                        <span>{c.label}</span>
-                                    </label>
-                                ))}
-                            </div>
-                            <div className="rot-comp-group" role="group" aria-label="Через резервный канал">
-                                <span className="rot-group-title">Через резервный канал</span>
-                                {STRUCTURAL_COMPONENTS.map(c => (
-                                    <label className="rot-check" key={c.id} title={c.hint}>
-                                        <input
-                                            type="checkbox"
-                                            checked={form.components.includes(c.id)}
-                                            onChange={() => toggleComponent(c.id)}
-                                        />
-                                        <span>{c.label}</span>
-                                    </label>
-                                ))}
-                            </div>
-                        </div>
+            {(startBlocked.length > 0 || startError) && (
+                <div className="rot-inline" role="status">
+                    <p className="rot-inline-title">
+                        {startBlocked.length > 0 ? 'Сейчас запуск не начнётся' : 'Запуск не удался'}
+                    </p>
+                    {startBlocked.length > 0 ? (
+                        <ul className="rot-inline-list">
+                            {startBlocked.map((b, i) => (
+                                <li key={i}>
+                                    {b.component && <b>{componentLabel(b.component)}</b>}
+                                    <span>{cleanReason(b.reason)}</span>
+                                </li>
+                            ))}
+                        </ul>
+                    ) : (
+                        <p className="rot-inline-text">{startError}</p>
                     )}
-                    {errors.components && <p className="rot-err" role="alert">{errors.components}</p>}
-                </section>
+                </div>
+            )}
 
-                <section className="rot-sec">
-                    <h3 className="rot-sec-title">Когда запускать</h3>
-                    <div className="rot-row">
-                        <label className={`rot-field${errors.min ? ' rot-field--bad' : ''}`}>
-                            <span className="rot-label">Интервал от, ч</span>
-                            <input
-                                type="number"
-                                className="field"
-                                inputMode="numeric"
-                                min={60}
-                                max={120}
-                                step={1}
-                                value={form.min}
-                                aria-invalid={errors.min ? true : undefined}
-                                onChange={e => setForm(f => ({ ...f, min: e.target.value }))}
-                            />
-                            {errors.min && <span className="rot-err">{errors.min}</span>}
-                        </label>
-                        <label className={`rot-field${errors.max ? ' rot-field--bad' : ''}`}>
-                            <span className="rot-label">Интервал до, ч</span>
-                            <input
-                                type="number"
-                                className="field"
-                                inputMode="numeric"
-                                min={60}
-                                max={120}
-                                step={1}
-                                value={form.max}
-                                aria-invalid={errors.max ? true : undefined}
-                                onChange={e => setForm(f => ({ ...f, max: e.target.value }))}
-                            />
-                            {errors.max && <span className="rot-err">{errors.max}</span>}
-                        </label>
+            <fieldset className="rot-lock" disabled={!rotationOn}>
+                <div className="rot-enable">
+                <span className="rot-enable-text">
+                    <span className="rot-enable-name">
+                        Политика {form.enabled ? 'включена' : 'выключена'}
+                    </span>
+                </span>
+                <Switch
+                    on={form.enabled}
+                    label={form.enabled ? 'Выключить политику' : 'Включить политику'}
+                    disabled={!rotationOn}
+                    onChange={on => setForm(f => ({ ...f, enabled: on }))}
+                />
+            </div>
+
+            <div className="rot-group">
+                <span className="rot-label">Что менять</span>
+                <Segmented
+                    value={form.preset}
+                    options={presetOptions}
+                    onChange={choosePreset}
+                    ariaLabel="Набор компонентов"
+                    className="rot-preset"
+                />
+                {structuralEnabled ? (
+                    <Hint>{PRESET_HINT[form.preset]}</Hint>
+                ) : lightNotice ? (
+                    <p className="rot-warn" role="status">
+                        Структурная ротация и «Свой» в разработке: доступен только I1.
+                    </p>
+                ) : (
+                    <p className="rot-hint">
+                        Структурная ротация и «Свой» в разработке: доступен только I1.
+                    </p>
+                )}
+
+                {form.preset === 'custom' && (
+                    <div className="rot-comps">
+                        <div className="rot-comp-group" role="group" aria-label="Меняются на месте">
+                            <span className="rot-group-title">На месте</span>
+                            {LOCAL_COMPONENTS.map(c => (
+                                <ComponentCheck
+                                    key={c.id}
+                                    id={c.id}
+                                    checked={form.components.includes(c.id)}
+                                    onToggle={toggleComponent}
+                                />
+                            ))}
+                        </div>
+                        <div className="rot-comp-group" role="group" aria-label="Через резервный канал">
+                            <span
+                                className={`rot-group-title${!structuralEnabled ? ' tip-wrap' : ''}`}
+                                data-tip={!structuralEnabled ? SOON_TIP : undefined}
+                            >
+                                Через резервный канал{!structuralEnabled && ' · временно отключено'}
+                            </span>
+                            {STRUCTURAL_COMPONENTS.map(c => (
+                                <ComponentCheck
+                                    key={c.id}
+                                    id={c.id}
+                                    checked={form.components.includes(c.id)}
+                                    onToggle={toggleComponent}
+                                    disabled={!structuralEnabled}
+                                />
+                            ))}
+                        </div>
                     </div>
-                    <p className="rot-sec-hint">От 60 до 120 часов; минимум не больше максимума.</p>
+                )}
+                {errors.components && <ErrorLine>{errors.components}</ErrorLine>}
+            </div>
 
-                    <div className="rot-fieldset">
-                        <div className="rot-fieldset-head">
-                            <span className="rot-label">Дни недели</span>
-                            {form.days.length > 0 && (
+            <div className="rot-sched">
+                <button
+                    type="button"
+                    className="rot-disc"
+                    aria-expanded={schedule}
+                    aria-controls={`${id}-sched`}
+                    onClick={() => setSchedule(v => !v)}
+                >
+                    <span className="rot-disc-title">Расписание</span>
+                    <span className="rot-disc-sum">{summary}</span>
+                    <IcoChevronDown />
+                </button>
+
+                {schedule && (
+                    <div className="rot-sched-body" id={`${id}-sched`}>
+                        <FormField
+                            label="Интервал между запусками"
+                            aside={<span className="rot-value">{intervalLabel(min, max)}</span>}
+                            hint={<>От {HOUR_MIN} до {HOUR_MAX}{NBSP}часов. {i1Only ? 'Один запуск меняет I1 на всём канале.' : 'Один запуск меняет одну волну.'}</>}
+                        >
+                            <IntervalRange
+                                min={min}
+                                max={max}
+                                onChange={(nextMin, nextMax) => setForm(f => ({
+                                    ...f,
+                                    min: String(nextMin),
+                                    max: String(nextMax),
+                                }))}
+                            />
+                        </FormField>
+
+                        <FormField
+                            label="Дни недели"
+                            aside={form.days.length > 0 ? (
                                 <button
                                     type="button"
                                     className="rot-clear"
@@ -912,28 +1192,25 @@ function PolicyForm({
                                 >
                                     Любой день
                                 </button>
-                            )}
-                        </div>
-                        <div className="rot-pills rot-pills--days" role="group" aria-label="Дни недели">
-                            {DAYS.map(d => (
-                                <button
-                                    key={d.id}
-                                    type="button"
-                                    className="rot-pill"
-                                    aria-pressed={form.days.includes(d.id)}
-                                    onClick={() => toggleDay(d.id)}
-                                >
-                                    {d.label}
-                                </button>
-                            ))}
-                        </div>
-                        <p className="rot-sec-hint">Ничего не выбрано — любой день.</p>
-                    </div>
+                            ) : undefined}
+                            hint="Ничего не выбрано — любой день."
+                        >
+                            <div className="rot-pills rot-pills--days" role="group" aria-label="Дни недели">
+                                {DAYS.map(d => (
+                                    <Pill
+                                        key={d.id}
+                                        pressed={form.days.includes(d.id)}
+                                        onClick={() => toggleDay(d.id)}
+                                    >
+                                        {d.label}
+                                    </Pill>
+                                ))}
+                            </div>
+                        </FormField>
 
-                    <div className="rot-fieldset">
-                        <div className="rot-fieldset-head">
-                            <span className="rot-label">Часы запуска</span>
-                            {form.hours.length > 0 && (
+                        <FormField
+                            label="Часы запуска"
+                            aside={form.hours.length > 0 ? (
                                 <button
                                     type="button"
                                     className="rot-clear"
@@ -941,569 +1218,371 @@ function PolicyForm({
                                 >
                                     Любой час
                                 </button>
-                            )}
-                        </div>
-                        <div className="rot-pills rot-pills--hours" role="group" aria-label="Часы запуска">
-                            {HOURS.map(h => (
-                                <button
-                                    key={h}
-                                    type="button"
-                                    className="rot-pill"
-                                    aria-pressed={form.hours.includes(h)}
-                                    aria-label={`Час ${pad2(h)}`}
-                                    onClick={() => toggleHour(h)}
-                                >
-                                    {pad2(h)}
-                                </button>
-                            ))}
-                        </div>
-                        <p className="rot-sec-hint">Ничего не выбрано — любой час.</p>
-                    </div>
-                </section>
-
-                <section className="rot-sec">
-                    <h3 className="rot-sec-title">Когорты</h3>
-                    <div className="rot-cohort-row">
-                        <label className={`rot-field rot-cohort-field${errors.cohort ? ' rot-field--bad' : ''}`}>
-                            <span className="rot-label">Сколько когорт, от 1 до 10</span>
-                            <input
-                                type="number"
-                                className="field"
-                                inputMode="numeric"
-                                min={1}
-                                max={10}
-                                step={1}
-                                value={form.cohort}
-                                aria-invalid={errors.cohort ? true : undefined}
-                                onChange={e => setForm(f => ({ ...f, cohort: e.target.value }))}
-                            />
-                            {errors.cohort && <span className="rot-err">{errors.cohort}</span>}
-                        </label>
-                        <p className="rot-cohort-hint">{cohortNote}</p>
-                    </div>
-                </section>
-
-                <footer className="rot-save">
-                    {errors.context && <p className="rot-err" role="alert">{errors.context}</p>}
-                    {saveError && <p className="rot-err" role="alert">{saveError}</p>}
-                    <div className="rot-save-btns">
-                        {dirty && (
-                            <button type="button" className="btn btn--text" onClick={onReset} disabled={saving}>
-                                Отменить изменения
-                            </button>
-                        )}
-                        <button
-                            type="button"
-                            className="btn btn--primary"
-                            onClick={onSave}
-                            disabled={saving || loading}
+                            ) : undefined}
+                            hint="Ничего не выбрано — любой час."
                         >
-                            {saving ? 'Сохраняем…' : 'Сохранить'}
-                        </button>
+                            <div className="rot-pills rot-pills--hours" role="group" aria-label="Часы запуска">
+                                {HOURS.map(h => (
+                                    <Pill
+                                        key={h}
+                                        pressed={form.hours.includes(h)}
+                                        ariaLabel={`Час ${pad2(h)}`}
+                                        onClick={() => toggleHour(h)}
+                                    >
+                                        {pad2(h)}
+                                    </Pill>
+                                ))}
+                            </div>
+                        </FormField>
+
+                        {i1Only ? (
+                            <p className="rot-hint">I1 меняется сразу на всём канале — волны не нужны.</p>
+                        ) : (
+                            <FormField
+                                label="Количество волн"
+                                aside={<span className="rot-value">{wavesWord(cohort)}</span>}
+                                hint="Волны идут по кругу: один запуск обрабатывает одну."
+                            >
+                                <WavesSlider
+                                    value={cohort}
+                                    onChange={next => setForm(f => ({ ...f, cohort: String(next) }))}
+                                />
+                            </FormField>
+                        )}
                     </div>
-                </footer>
+                )}
             </div>
+
+            <footer className="rot-foot">
+                <div className="rot-foot-msg">
+                    {errors.context && <ErrorLine>{errors.context}</ErrorLine>}
+                    {saveError && <ErrorLine>{saveError}</ErrorLine>}
+                    {!errors.context && !saveError && dirty && (
+                        <span className="rot-dirty">Есть несохранённые изменения</span>
+                    )}
+                </div>
+                <div className="rot-foot-btns">
+                    {dirty && (
+                        <button type="button" className="btn btn--text" onClick={onReset} disabled={saving}>
+                            Сбросить
+                        </button>
+                    )}
+                    <button
+                        type="button"
+                        className={`btn ${dirty ? 'btn--primary' : 'btn--tonal'}`}
+                        onClick={onSave}
+                        disabled={saving || loading}
+                    >
+                        {saving ? 'Сохраняем…' : 'Сохранить'}
+                    </button>
+                </div>
+            </footer>
+            </fieldset>
         </Card>
     );
 }
 
-// ── Действующая политика ────────────────────────────────────────────────────
+const SIDE_SOURCE: Record<Scope, string> = {
+    global: 'всех серверах',
+    server: 'всём сервере',
+    channel: 'канале',
+};
 
-function ResolvedPolicy({ policy, nextAt, servers }: {
-    policy: Policy;
+// Правая колонка: то, что сейчас происходит, — без дублей формы. Политика, следующий
+// запуск, активный запуск с прогрессом (опрос идёт из общего эффекта страницы) или последний.
+function StatusPanel({
+    scope, body, loading, error, resolved, matched, nextAt, waveTotal,
+    activeId, detail, onOpenRun, rotationOn,
+    featureSaving, featureError, onToggleFeature,
+    busy, refreshing, onAction, onRefresh, onOpenHistory,
+}: {
+    scope: Scope;
+    body: RotationData | null;
+    loading: boolean;
+    error: string;
+    resolved: Policy | null;
+    matched: Policy | null;
     nextAt: number | null;
-    servers: NetServer[];
+    waveTotal: number | null;
+    activeId: number | null;
+    detail: RunDetail | null;
+    onOpenRun: (id: number) => void;
+    rotationOn: boolean;
+    featureSaving: boolean;
+    featureError: string;
+    onToggleFeature: (on: boolean) => void;
+    busy: boolean;
+    refreshing: boolean;
+    onAction: (run: Run, action: RunAction) => void;
+    onRefresh: () => void;
+    onOpenHistory: () => void;
 }) {
+    if (!body) {
+        return (
+            <Card className="rot-side-card" title="Текущее состояние">
+                {loading ? (
+                    <div className="rot-side-skel" aria-hidden="true">
+                        <Skeleton height={20} width="55%" />
+                        <Skeleton height={16} width="85%" />
+                        <Skeleton height={16} width="70%" />
+                        <Skeleton height={48} />
+                    </div>
+                ) : (
+                    <EmptyState
+                        icon={<IcoPulse />}
+                        title="Нет данных"
+                        text={error || 'Выберите сервер, чтобы увидеть состояние ротации.'}
+                    />
+                )}
+            </Card>
+        );
+    }
+
+    // Общая политика — шаблон: активные и прошлые запуски принадлежат серверам,
+    // поэтому в режиме «По умолчанию» их не показываем.
+    const activeRun = scope === 'global' ? null : body.active_run;
+    const lastRun = scope === 'global' ? null : body.runs[0] ?? null;
+    const source = scope === 'global' ? body.policies.global : resolved ?? matched;
+    const hasPolicy = !!source;
+    const enabled = resolved ? resolved.enabled !== false : matched ? matched.enabled !== false : false;
+    const preset = source ? PRESET_LABEL[source.preset] ?? 'набор' : null;
     const now = Math.floor(Date.now() / 1000);
-    const next = policy.next_at || nextAt || null;
-    const enabled = policy.enabled !== false;
-    const components = policy.components?.length ? policy.components : presetComponents(policy.preset);
-    const cohortTotal = policy.cohort_total || 3;
 
-    const nextValue = !enabled
-        ? 'Ротация выключена'
-        : next === null
-            ? 'Время не назначено'
-            : next <= now
-                ? 'Пора запускать'
-                : next - now < 60
-                    ? 'меньше минуты'
-                    : `через ${untilLabel(next)}`;
+    let dot: 'online' | 'offline' | 'warning' | 'error' = 'offline';
+    let label = 'Ожидание';
+    let hint = enabled
+        ? 'Автоматика включена — ждём следующий запуск.'
+        : 'Автоматическая ротация выключена.';
 
-    const nextDate = !enabled
-        ? 'Запусков по этой политике не будет'
-        : next !== null
-            ? limitDate(next)
-            : '—';
+    if (activeRun) {
+        if (activeRun.state === 'paused') {
+            dot = 'warning';
+            label = 'Пауза';
+            hint = 'Запуск приостановлен — продолжите его в истории.';
+        } else if (activeRun.state === 'failed') {
+            dot = 'error';
+            label = 'Ошибка';
+            hint = 'Запуск остановился с ошибкой.';
+        } else {
+            dot = 'online';
+            label = 'Идёт запуск';
+            hint = 'Сервер применяет изменения одной волне.';
+        }
+    } else if (!hasPolicy) {
+        label = 'Не настроено';
+        hint = 'Сохраните политику, чтобы включить ротацию.';
+    } else if (!rotationOn) {
+        dot = 'offline';
+        label = 'Отключено';
+        hint = 'Ротация полностью отключена: расписание и ручные запуски не работают.';
+    } else if (!enabled) {
+        label = 'Ожидание';
+        hint = 'Политика сохранена, но выключена.';
+    } else if (lastRun?.result === 'failed') {
+        dot = 'error';
+        label = 'Ошибка';
+        hint = 'Последний запуск завершился с ошибкой.';
+    } else {
+        hint = 'Автоматика включена — ждём следующий запуск.';
+    }
+
+    let nextValue: string;
+    let nextDate: string;
+    if (!rotationOn) {
+        nextValue = 'Ротация отключена';
+        nextDate = 'Функция выключена';
+    } else if (!hasPolicy) {
+        nextValue = 'Ротация выключена';
+        nextDate = 'Политика не задана';
+    } else if (!enabled) {
+        nextValue = 'Ротация выключена';
+        nextDate = 'Запусков по расписанию не будет';
+    } else if (nextAt === null) {
+        nextValue = 'Время не назначено';
+        nextDate = '—';
+    } else if (nextAt <= now) {
+        nextValue = 'Пора запускать';
+        nextDate = limitDate(nextAt);
+    } else {
+        nextValue = `через ${untilLabel(nextAt)}`;
+        nextDate = limitDate(nextAt);
+    }
+    const nextIdle = !rotationOn || !hasPolicy || !enabled || nextAt === null;
+
+    const activeDetail = detail && activeRun && detail.run?.id === activeRun.id ? detail : null;
+    const progress = activeDetail?.progress ?? null;
+    const activeDevices = activeDetail?.devices ?? [];
+    const activeComponents = activeRun?.components ?? [];
+    // Действия панели и истории берут одно и то же состояние и один askAction.
+    const runForActions = activeRun;
+    const controls = runForActions ? actionsFor(runForActions.state) : [];
 
     return (
-        <div className="rot-resolved">
-            <div className="rot-resolved-head">
-                <Chip tone={enabled ? 'success' : 'neutral'} dot>
-                    {enabled ? 'включена' : 'выключена'}
-                </Chip>
-                <Chip tone="accent">{PRESET_LABEL[policy.preset] ?? 'набор'}</Chip>
-                <Chip tone="neutral" title={sourceTitle(policy, servers)}>
-                    {sourceLabel(policy, servers)}
-                </Chip>
+        <Card className="rot-side-card" title="Текущее состояние">
+            {/* Глобальный выключатель — сверху, рядом со статусом: он относится
+                ко всей функции, а не к текущему запуску или политике. */}
+            <div className={`rot-side-feature${rotationOn ? '' : ' rot-side-feature--off'}`}>
+                <div className="rot-side-feature-main">
+                    <span className="rot-side-feature-text">
+                        <span className="rot-side-feature-name">Функция ротации</span>
+                    </span>
+                    <Switch
+                        on={rotationOn}
+                        label={rotationOn ? 'Выключить функцию ротации' : 'Включить функцию ротации'}
+                        disabled={featureSaving}
+                        onChange={onToggleFeature}
+                    />
+                </div>
+                {!rotationOn && (
+                    <p className="rot-feature-status" role="status">
+                        Ротация полностью отключена
+                    </p>
+                )}
+                {featureError && <ErrorLine>{featureError}</ErrorLine>}
             </div>
 
-            <div className={`rot-next${enabled && next !== null ? '' : ' rot-next--idle'}`}>
+            <div className="rot-side-state">
+                <StatusDot status={dot} label={label} />
+                <p className="rot-side-hint">{hint}</p>
+            </div>
+
+            <div className={`rot-next${nextIdle ? ' rot-next--idle' : ''}`}>
                 <span className="rot-next-label">Следующий запуск</span>
                 <span className="rot-next-value">{nextValue}</span>
                 <span className="rot-next-date">{nextDate}</span>
             </div>
 
+            {scope === 'global' && (
+                <p className="rot-side-note">
+                    Общая политика — шаблон: ручной запуск идёт по политике сервера или канала.
+                </p>
+            )}
+
             <KeyValue
+                className="rot-side-kv"
                 items={[
-                    { label: 'Интервал', value: intervalLabel(policy.interval_min_hours || 60, policy.interval_max_hours || 120) },
-                    { label: 'Дни', value: daysLabel(policy.days) },
-                    { label: 'Часы', value: hoursLabel(policy.hours) },
-                    { label: 'Очередь когорт', value: `${cohortNumber(policy.cohort_index)} из ${cohortTotal}` },
+                    { label: 'Действует на', value: source ? SIDE_SOURCE[source.scope] : '—' },
+                    { label: 'Пресет', value: preset ?? '—' },
+                    { label: 'Включена', value: hasPolicy ? (enabled ? 'да' : 'нет') : '—' },
                 ]}
-                ariaLabel="Параметры действующей политики"
+                ariaLabel="Действующая политика"
             />
 
-            <div className="rot-comp-block">
-                <span className="rot-label">Компоненты</span>
-                {components.length > 0 ? (
-                    <div className="rot-comp-chips">
-                        {components.map(id => (
-                            <Chip key={id} title={COMPONENT_BY_ID[id]?.hint}>
-                                {COMPONENT_BY_ID[id]?.label ?? id}
-                            </Chip>
-                        ))}
-                    </div>
-                ) : (
-                    <p className="rot-sec-hint">Компоненты не выбраны.</p>
-                )}
-            </div>
-        </div>
-    );
-}
-
-// ── Запуск: подготовка, план и прогресс ────────────────────────────────────
-
-function StartCard({
-    server, channel, source, channelNote, supported, unsupported, blockers, planBlocked,
-    reasonFor, planLoading, planError, startError, startUnsupported,
-    starting, dirty, onPreview, onStart, onPickServer,
-}: {
-    server: NetServer | null;
-    channel: string;
-    source: string;
-    channelNote: string;
-    supported: string[];
-    unsupported: string[];
-    blockers: string[];
-    planBlocked: boolean;
-    reasonFor: (id: string) => string | null;
-    planLoading: boolean;
-    planError: string;
-    startError: string;
-    startUnsupported: string[];
-    starting: boolean;
-    dirty: boolean;
-    onPreview: () => void;
-    onStart: () => void;
-    onPickServer?: () => void;
-}) {
-    const blocked = blockers.length > 0;
-    const canStart = !blocked && !planBlocked;
-
-    return (
-        <Card
-            className="rot-start"
-            title="Запуск"
-            hint="Проверка плана ничего не меняет; сам запуск идёт сразу по сохранённой политике и обрабатывает одну когорту."
-            actions={
-                <>
-                    <button
-                        type="button"
-                        className="btn btn--tonal"
-                        onClick={onPreview}
-                        disabled={blocked || planLoading || starting}
-                    >
-                        {planLoading ? 'Проверяем…' : 'Проверить план'}
-                    </button>
-                    <button
-                        type="button"
-                        className="btn btn--primary"
-                        onClick={onStart}
-                        disabled={!canStart || starting}
-                    >
-                        {starting ? 'Запускаем…' : 'Запустить ротацию'}
-                    </button>
-                </>
-            }
-        >
-            <div className="rot-start-body">
-                <div className="rot-start-target">
-                    <div className="rot-start-target-text">
-                        <span className="rot-start-name">
-                            {server ? server.name : 'Сервер не выбран'}
-                        </span>
-                        <span className="rot-start-sub">
-                            {channel ? `канал ${channel}` : 'канал не определён'}
-                            {source ? ` · ${source}` : ''}
-                        </span>
-                    </div>
-                    {server && (
-                        <StatusDot
-                            status={server.online ? 'online' : 'offline'}
-                            label={server.online ? 'на связи' : 'нет связи'}
-                        />
-                    )}
-                </div>
-
-                {channelNote && <p className="rot-start-channel-note">{channelNote}</p>}
-
-                {(supported.length > 0 || unsupported.length > 0) && (
-                    <div className="rot-matrix">
-                        <div className="rot-matrix-col">
-                            <span className="rot-matrix-title">Меняется на этом канале</span>
-                            <div className="rot-comp-chips">
-                                {supported.length > 0 ? supported.map(id => (
-                                    <Chip key={id} title={COMPONENT_BY_ID[id as ComponentId]?.hint}>
-                                        {componentLabel(id)}
-                                    </Chip>
-                                )) : <span className="rot-muted">ничего</span>}
-                            </div>
-                        </div>
-                        <div className="rot-matrix-col">
-                            <span className="rot-matrix-title">В 0.6 недоступно</span>
-                            <div className="rot-comp-chips">
-                                {unsupported.length > 0 ? unsupported.map(id => {
-                                    const reason = reasonFor(id);
-                                    return (
-                                        <Chip
-                                            key={id}
-                                            className="rot-chip-off"
-                                            title={reason ?? 'Панель не меняет этот компонент в 0.6'}
-                                        >
-                                            {componentLabel(id)}
-                                        </Chip>
-                                    );
-                                }) : <span className="rot-muted">нет</span>}
-                            </div>
-                        </div>
-                    </div>
-                )}
-
-                {blocked && (
-                    <div className="rot-start-blocked" role="status">
-                        <p className="rot-start-blocked-title">Запуск недоступен</p>
-                        <ul className="rot-blocked-list">
-                            {blockers.map((text, i) => <li key={i}>{text}</li>)}
-                        </ul>
-                        {onPickServer && (
-                            <div>
-                                <button type="button" className="btn btn--text" onClick={onPickServer}>
-                                    Выбрать сервер
-                                </button>
-                            </div>
-                        )}
-                    </div>
-                )}
-
-                {!blocked && planBlocked && (
-                    <div className="rot-start-blocked" role="status">
-                        <p className="rot-start-blocked-title">Проверка плана: запуск не начнётся</p>
-                        <p className="rot-start-blocked-text">
-                            Причины — в плане ниже. Когда они исчезнут, проверьте план снова.
-                        </p>
-                    </div>
-                )}
-
-                {dirty && !blocked && (
-                    <p className="rot-sec-hint">
-                        В форме есть несохранённые изменения — запуск пойдёт по сохранённой политике.
+            {scope !== 'global' && (activeRun ? (
+                <section className="rot-side-sec" aria-label="Активный запуск">
+                    <SideRunHead title="Активный запуск" run={activeRun} />
+                    <p className="rot-side-meta">
+                        {runScopeLabel(activeRun)}{!runWholeChannel(activeRun) && waveTotal ? ` из ${waveTotal}` : ''}
+                        {activeRun.started_at ? ` · начат ${runStamp(activeRun.started_at)}` : ''}
+                        {activeDevices.length > 0 ? ` · ${devicesWord(activeDevices.length)}` : ''}
                     </p>
-                )}
 
-                {planError && <p className="rot-err" role="alert">Проверка не удалась: {planError}</p>}
-
-                {startError && (
-                    <div className="rot-start-blocked" role="alert">
-                        <p className="rot-start-blocked-title">Запуск не удался</p>
-                        <p className="rot-start-blocked-text">{startError}</p>
-                        {startUnsupported.length > 0 && (
-                            <p className="rot-start-blocked-text">
-                                Не поддерживается на этом канале: {componentLabelList(startUnsupported)}.
-                            </p>
-                        )}
-                    </div>
-                )}
-            </div>
-        </Card>
-    );
-}
-
-function PlanCard({ preview, at, stale, onHide }: {
-    preview: StartPreview;
-    at: number;
-    stale: boolean;
-    onHide: () => void;
-}) {
-    const plan = preview.plan;
-    const ok = preview.would_start;
-    const blocked = preview.blocked;
-    const unsupported = plan?.unsupported ?? [];
-    const devices = plan?.cohort.devices ?? [];
-
-    return (
-        <Card
-            className="rot-plan"
-            title="План запуска"
-            hint={`Проверено в ${runTimeShort(at)} · сервер ничего не менял`}
-            actions={
-                <button type="button" className="btn btn--text" onClick={onHide}>
-                    Скрыть
-                </button>
-            }
-        >
-            <div className="rot-plan-body">
-                <div className="rot-verdict">
-                    <Chip tone={ok ? 'success' : 'error'} dot>
-                        {ok ? 'Запуск начнётся' : 'Запуск не начнётся'}
-                    </Chip>
-                    <p className="rot-verdict-text">
-                        {ok
-                            ? 'Сервер применит компоненты к когорте и начнёт ждать подтверждения от устройств.'
-                            : 'Сервер откажет в запуске — причины перечислены ниже.'}
-                    </p>
-                    {stale && (
-                        <p className="rot-verdict-stale">
-                            Политика в форме изменена, но не сохранена — запуск пойдёт по сохранённой.
-                        </p>
+                    {progress ? (
+                        <>
+                            <RunBar progress={progress} side />
+                            <dl className="rot-side-progress">
+                                <div><dt>Применено</dt><dd>{progress.applied}</dd></div>
+                                <div><dt>Подтверждено</dt><dd>{progress.confirmed}</dd></div>
+                                <div><dt>Ошибки</dt><dd>{progress.failed}</dd></div>
+                                <div><dt>Всего</dt><dd>{progress.total}</dd></div>
+                            </dl>
+                        </>
+                    ) : (
+                        <Hint>Ждём отчёт сервера о прогрессе.</Hint>
                     )}
-                </div>
 
-                {plan ? (
-                    <>
-                        <KeyValue
-                            items={[
-                                {
-                                    label: 'Набор',
-                                    value: PRESET_LABEL[plan.preset as Preset] ?? (plan.preset || '—'),
-                                },
-                                {
-                                    label: 'Когорта',
-                                    value: `${cohortNumber(plan.cohort.index)} из ${plan.cohort.total || '—'}`,
-                                },
-                                {
-                                    label: 'Устройства',
-                                    value: devices.length > 0
-                                        ? `${devices.length} ${plural(devices.length, 'устройство', 'устройства', 'устройств')}: `
-                                            + devices.map(id => `#${id}`).join(', ')
-                                        : 'в когорте нет устройств',
-                                },
-                                { label: 'Поддерживается', value: componentLabelList(plan.supported) },
-                                { label: 'В 0.6 недоступно', value: componentLabelList(plan.unsupported) },
-                            ]}
-                            ariaLabel="План запуска"
-                        />
-
-                        <div className="rot-comp-block">
-                            <span className="rot-label">Компоненты плана</span>
-                            {plan.components.length > 0 ? (
-                                <div className="rot-comp-chips">
-                                    {plan.components.map(id => (
-                                        <Chip
-                                            key={id}
-                                            tone={unsupported.includes(id) ? 'neutral' : 'accent'}
-                                            className={unsupported.includes(id) ? 'rot-chip-off' : ''}
-                                            title={unsupported.includes(id)
-                                                ? 'В 0.6 панель не меняет этот компонент'
-                                                : COMPONENT_BY_ID[id as ComponentId]?.hint}
-                                        >
-                                            {componentLabel(id)}
-                                        </Chip>
-                                    ))}
-                                </div>
-                            ) : (
-                                <p className="rot-sec-hint">План без компонентов.</p>
-                            )}
-                        </div>
-                    </>
-                ) : (
-                    <p className="rot-sec-hint">Сервер не вернул состав плана.</p>
-                )}
-
-                {blocked.length > 0 && (
-                    <div className="rot-blocked">
-                        <span className="rot-label">Почему не начнётся</span>
-                        <ul className="rot-blocked-list">
-                            {blocked.map((b, i) => (
-                                <li className="rot-blocked-item" key={i}>
-                                    {b.component && (
-                                        <span className="rot-blocked-comp">{componentLabel(b.component)}</span>
-                                    )}
-                                    <span className="rot-blocked-reason">{cleanReason(b.reason)}</span>
-                                </li>
-                            ))}
-                        </ul>
-                    </div>
-                )}
-            </div>
-        </Card>
-    );
-}
-
-function LiveRunCard({
-    detail, fallbackRun, loading, error, at, onRefresh, onHide,
-}: {
-    detail: RunDetail | null;
-    fallbackRun: Run | null;
-    loading: boolean;
-    error: string;
-    at: number;
-    onRefresh: () => void;
-    onHide: (() => void) | null;
-}) {
-    const run = detail?.run ?? fallbackRun;
-    if (!run) return null;
-
-    const meta = stateMeta(run.state);
-    const result = resultMeta(run.result);
-    const active = !TERMINAL_RUN.has(run.state);
-    const progress = detail?.progress ?? null;
-    const devices = detail?.devices ?? [];
-    const total = progress?.total ?? 0;
-    const components = run.components ?? [];
-
-    return (
-        <Card
-            className="rot-live"
-            title={`Запуск #${run.id}`}
-            hint={[
-                run.slot ? `канал ${run.slot}` : '',
-                run.started_at ? `начат ${limitDate(run.started_at)}` : '',
-            ].filter(Boolean).join(' · ')}
-            actions={
-                <>
-                    <button
-                        type="button"
-                        className="btn btn--tonal rot-refresh"
-                        onClick={onRefresh}
-                        disabled={loading}
-                        aria-label={loading ? 'Обновляем прогресс запуска' : 'Обновить прогресс запуска'}
-                    >
-                        <IcoRefresh />
-                        <span className="rot-refresh-label">{loading ? 'Обновляем…' : 'Обновить'}</span>
-                    </button>
-                    {!active && onHide && (
-                        <button type="button" className="btn btn--text" onClick={onHide}>
-                            Скрыть
-                        </button>
-                    )}
-                </>
-            }
-        >
-            <div className="rot-live-body">
-                <div className="rot-live-head">
-                    <Chip tone={meta.tone} dot>{meta.label}</Chip>
-                    {result && result.label !== meta.label && <Chip tone={result.tone}>{result.label}</Chip>}
-                    <span className="rot-live-count">
-                        {total > 0
-                            ? `${total} ${plural(total, 'устройство', 'устройства', 'устройств')}`
-                            : 'устройства ещё не отмечены'}
-                    </span>
-                </div>
-
-                {components.length > 0 && (
-                    <div className="rot-comp-chips">
-                        {components.map(id => (
-                            <Chip key={id} title={COMPONENT_BY_ID[id]?.hint}>
-                                {COMPONENT_BY_ID[id]?.label ?? id}
-                            </Chip>
-                        ))}
-                    </div>
-                )}
-
-                {progress ? (
-                    <>
-                        <div
-                            className="rot-bar"
-                            role="img"
-                            aria-label={`Подтверждено ${progress.confirmed}, применено ${progress.applied}, `
-                                + `без подтверждения ${progress.timeout}, ошибок ${progress.failed}, `
-                                + `ждут ${progress.pending} из ${progress.total}`}
+                    <ComponentChips ids={activeComponents} />
+                    {activeRun.error && <ErrorLine>{cleanReason(activeRun.error)}</ErrorLine>}
+                    <div>
+                        <button
+                            type="button"
+                            className="btn btn--text rot-side-open"
+                            onClick={() => onOpenRun(activeRun.id)}
                         >
-                            {total > 0 && COUNTERS.map(c => {
-                                const n = progress[c.key];
-                                return n > 0
-                                    ? <span key={c.key} className={`rot-bar-seg is-${c.tone}`} style={{ flexGrow: n }} />
-                                    : null;
-                            })}
-                        </div>
-
-                        <ul className="rot-counters">
-                            {COUNTERS.map(c => (
-                                <li key={c.key} className="rot-counter">
-                                    <span className="rot-counter-value">{progress[c.key]}</span>
-                                    <span className="rot-counter-label">
-                                        <i className={`rot-counter-dot is-${c.tone}`} aria-hidden="true" />
-                                        {c.label}
-                                    </span>
-                                </li>
-                            ))}
-                        </ul>
-                    </>
-                ) : (
-                    <div className="rot-live-wait" aria-hidden="true">
-                        <Skeleton height={10} />
-                        <Skeleton height={44} />
+                            Открыть прогресс
+                        </button>
                     </div>
+                </section>
+            ) : (
+                <section className="rot-side-sec" aria-label="Последний запуск">
+                    <span className="rot-side-sec-title">Последний запуск</span>
+                    {lastRun ? (
+                        <>
+                            <SideRunHead run={lastRun} />
+                            <p className="rot-side-meta">
+                                {runScopeLabel(lastRun)} · {runWhen(lastRun)}
+                            </p>
+                            {lastRun.error && <ErrorLine>{cleanReason(lastRun.error)}</ErrorLine>}
+                        </>
+                    ) : (
+                        <Hint>Запусков ещё не было.</Hint>
+                    )}
+                </section>
+            ))}
+
+            <section
+                className="rot-side-sec"
+                aria-label="Управление"
+                aria-busy={busy || refreshing || undefined}
+            >
+                <div className="rot-side-sec-head">
+                    <span className="rot-side-sec-title">Управление</span>
+                    {busy && <span className="rot-side-busy" role="status">Выполняем…</span>}
+                </div>
+
+                <div className="rot-side-actions">
+                    {runForActions && controls.length > 0 ? (
+                        <RunActionButtons
+                            run={runForActions}
+                            variant="panel"
+                            busy={busy}
+                            onAction={onAction}
+                        />
+                    ) : (
+                        <>
+                            <button
+                                type="button"
+                                className={`btn btn--tonal rot-side-refresh${refreshing ? ' is-busy' : ''}`}
+                                onClick={onRefresh}
+                                disabled={refreshing || !rotationOn}
+                            >
+                                <IcoRefresh />
+                                {refreshing ? 'Обновляем…' : 'Обновить'}
+                            </button>
+                            {scope !== 'global' && (
+                                <button type="button" className="btn btn--text" onClick={onOpenHistory} disabled={!rotationOn}>
+                                    <IcoHistory /> Открыть историю
+                                </button>
+                            )}
+                        </>
+                    )}
+                </div>
+
+                {activeRun && controls.length === 0 && (
+                    <Hint>Запуск завершён — обновите состояние.</Hint>
                 )}
-
-                {devices.length > 0 ? (
-                    <ul className="rot-devices">
-                        {devices.map(d => {
-                            const dm = DEVICE_STATE[d.state] ?? { label: d.state || 'неизвестно', tone: 'neutral' as ChipTone };
-                            const times = [
-                                d.applied_at ? `применено ${runTimeShort(d.applied_at)}` : '',
-                                d.confirmed_at ? `подтверждено ${runTimeShort(d.confirmed_at)}` : '',
-                            ].filter(Boolean).join(' · ');
-                            return (
-                                <li className="rot-device" key={d.device_id}>
-                                    <div className="rot-device-head">
-                                        <span className="rot-device-id">#{d.device_id}</span>
-                                        <Chip tone={dm.tone} dot>{dm.label}</Chip>
-                                        {times && <span className="rot-device-time">{times}</span>}
-                                    </div>
-                                    {d.last_error && <p className="rot-device-error">Ошибка: {d.last_error}</p>}
-                                </li>
-                            );
-                        })}
-                    </ul>
-                ) : progress ? (
-                    <p className="rot-sec-hint">Сервер ещё не отметил устройства запуска.</p>
-                ) : null}
-
-                {run.error && <p className="rot-device-error" role="note">Ошибка запуска: {run.error}</p>}
-                {error && <p className="rot-err" role="alert">Не удалось обновить: {error}</p>}
-
-                <p className="rot-poll-note">
-                    {active ? 'Прогресс обновляется каждые 3 с' : 'Запуск завершён'}
-                    {at ? ` · обновлено в ${runTimeShort(at)}` : ''}
-                </p>
-
-                <span className="rot-sr" aria-live="polite">
-                    {`Запуск ${run.id}: ${meta.label}`
-                        + `${result && result.label !== meta.label ? `, ${result.label}` : ''}. `
-                        + `Подтверждено ${progress?.confirmed ?? 0} из ${progress?.total ?? 0}.`}
-                </span>
-            </div>
+            </section>
         </Card>
     );
 }
 
-function StartDialog({ server, channel, policy, preview, starting, error, onCancel, onConfirm }: {
+function PlayIcon() {
+    return (
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+            <path d="M8 5v14l11-7z" />
+        </svg>
+    );
+}
+
+// ── Подтверждение запуска ───────────────────────────────────────────────────
+
+function StartDialog({
+    server, channel, mismatchedChannel, preview, starting, error, onCancel, onConfirm,
+}: {
     server: NetServer | null;
     channel: string;
-    policy: Policy | null;
-    preview: StartPreview | null;
+    mismatchedChannel: string;
+    preview: StartPreview;
     starting: boolean;
     error: string;
     onCancel: () => void;
@@ -1511,39 +1590,71 @@ function StartDialog({ server, channel, policy, preview, starting, error, onCanc
 }) {
     const titleId = useId();
     const textId = useId();
-    const plan = preview?.plan ?? null;
-    const components = plan?.components
-        ?? (policy ? (policy.components?.length ? policy.components : presetComponents(policy.preset)) : []);
-    const cohortIndex = plan?.cohort.index ?? policy?.cohort_index ?? 0;
-    const cohortTotal = plan?.cohort.total ?? policy?.cohort_total ?? 3;
-    const devices = plan ? plan.cohort.devices.length : null;
+    const plan = preview.plan;
+    const devices = plan?.cohort.devices ?? [];
+    const total = plan?.cohort.total ?? 0;
+    const index = plan?.cohort.index ?? 0;
+    const components = plan?.components ?? [];
+    const unsupported = plan?.unsupported ?? [];
+    const i1Only = components.length === 1 && components[0] === 'i1';
 
     return (
-        <Dialog onClose={onCancel} labelledBy={titleId} describedBy={textId} role="alertdialog">
-            <h2 className="ui-dialog-title" id={titleId}>Запустить ротацию?</h2>
+        <Dialog onClose={onCancel} labelledBy={titleId} describedBy={textId} role="alertdialog" className="rot-dialog">
+            <h2 className="ui-dialog-title" id={titleId}>Запустить сейчас?</h2>
             <p className="ui-dialog-text" id={textId}>
-                {server ? `Сервер «${server.name}»` : 'Сервер'}{channel ? `, канал ${channel}` : ''}.
-                {' '}Один запуск изменит{' '}
-                {devices === null
-                    ? 'одну когорту'
-                    : devices === 0
-                        ? 'пустую когорту — менять будет нечего'
-                        : `${devices} ${plural(devices, 'устройство', 'устройства', 'устройств')}`}
-                {' '}— когорта {cohortNumber(cohortIndex)} из {cohortTotal}.
+                {server ? `Сервер «${server.name}»` : 'Сервер'}
+                {channel ? ` · канал ${channel}` : ''}.{' '}
+                {i1Only
+                    ? 'Один запуск сменит I1 сразу на всём канале — '
+                    : 'Один запуск изменит одну волну — '}
+                {devices.length > 0 ? devicesWord(devices.length) : i1Only ? 'в канале нет устройств' : 'в волне нет устройств'}
+                {!i1Only && total > 0 ? `, волна ${cohortNumber(index)} из ${total}` : ''}.
             </p>
-            {components.length > 0 && (
-                <div className="rot-confirm-comps">
-                    {components.map(id => (
-                        <Chip key={id} title={COMPONENT_BY_ID[id as ComponentId]?.hint}>
-                            {componentLabel(id)}
-                        </Chip>
-                    ))}
-                </div>
+
+            <div className="rot-facts">
+                <span className="rot-fact">
+                    <span className="rot-fact-label">Набор</span>
+                    <span className="rot-fact-value">
+                        {PRESET_LABEL[plan?.preset as Preset] ?? plan?.preset ?? '—'}
+                    </span>
+                </span>
+                <span className="rot-fact">
+                    <span className="rot-fact-label">Волна</span>
+                    <span className="rot-fact-value">
+                        {i1Only ? 'весь канал' : total > 0 ? `${cohortNumber(index)} из ${total}` : '—'}
+                    </span>
+                </span>
+                <span className="rot-fact">
+                    <span className="rot-fact-label">Устройства</span>
+                    <span className="rot-fact-value">
+                        {devices.length > 0
+                            ? devices.slice(0, 8).map(d => `#${d}`).join(', ')
+                                + (devices.length > 8 ? ` +${devices.length - 8}` : '')
+                            : '—'}
+                    </span>
+                </span>
+            </div>
+
+            <ComponentChips
+                ids={components}
+                tone={id => (unsupported.includes(id) ? 'neutral' : 'accent')}
+            />
+
+            {unsupported.length > 0 && (
+                <p className="rot-warn">
+                    В 0.6 не меняются: {unsupported.map(componentLabel).join(', ')}.
+                </p>
+            )}
+            {mismatchedChannel && (
+                <p className="rot-warn">
+                    Ручной запуск идёт по активному каналу {mismatchedChannel}, а не по выбранному.
+                </p>
             )}
             <p className="ui-dialog-hint">
-                Изменения начнутся сразу. Прервать запуск можно кнопкой «Прервать» в истории.
+                Изменения начнутся сразу. Прервать запуск можно в истории.
             </p>
-            {error && <p className="rot-err" role="alert">{error}</p>}
+            {error && <ErrorLine>{error}</ErrorLine>}
+
             <div className="ui-dialog-actions">
                 <button type="button" className="btn btn--text" onClick={onCancel} disabled={starting}>
                     Отмена
@@ -1556,9 +1667,158 @@ function StartDialog({ server, channel, policy, preview, starting, error, onCanc
     );
 }
 
-// ── История запусков ────────────────────────────────────────────────────────
+// ── Прогресс запуска ────────────────────────────────────────────────────────
 
-function RunActionsDialog({ run, action, onCancel, onConfirm }: {
+function RunDialog({
+    detail, fallback, loading, error, at, onClose,
+}: {
+    detail: RunDetail | null;
+    fallback: Run | null;
+    loading: boolean;
+    error: string;
+    at: number;
+    onClose: () => void;
+}) {
+    const titleId = useId();
+    const run = detail?.run ?? fallback;
+
+    if (!run) {
+        return (
+            <Dialog onClose={onClose} labelledBy={titleId} className="rot-dialog">
+                <h2 className="ui-dialog-title" id={titleId}>Запуск</h2>
+                <p className="ui-dialog-text">Сервер не вернул данные запуска.</p>
+                {error && <ErrorLine>{error}</ErrorLine>}
+                <div className="ui-dialog-actions">
+                    <button type="button" className="btn btn--primary" onClick={onClose}>Закрыть</button>
+                </div>
+            </Dialog>
+        );
+    }
+
+    const meta = stateMeta(run.state);
+    const active = !TERMINAL_RUN.has(run.state);
+    const progress = detail?.progress ?? null;
+    const devices = detail?.devices ?? [];
+
+    return (
+        <Dialog onClose={onClose} labelledBy={titleId} className="rot-dialog">
+            <h2 className="ui-dialog-title" id={titleId}>Запуск #{run.id}</h2>
+            <div className="rot-live-head">
+                <RunStateChips run={run} />
+                <span className="rot-live-count">
+                    {run.started_at ? `${runStamp(run.started_at)}${run.slot ? ` · канал ${run.slot}` : ''}` : 'ещё не начинался'}
+                </span>
+            </div>
+
+            {progress ? (
+                <>
+                    <RunBar progress={progress} />
+                    <ul className="rot-stats">
+                        {COUNTERS.map(c => (
+                            <li key={c.key} className="rot-stat">
+                                <span className="rot-stat-value">{progress[c.key]}</span>
+                                <span className="rot-stat-label">
+                                    <i className={`rot-dot is-${c.tone}`} aria-hidden="true" />
+                                    {c.label}
+                                </span>
+                            </li>
+                        ))}
+                    </ul>
+                </>
+            ) : (
+                <Hint>Сервер ещё не отметил устройства запуска.</Hint>
+            )}
+
+            {devices.length > 0 && (
+                <ul className="rot-devices" aria-label="Устройства запуска">
+                    {devices.map(d => {
+                        const dm = DEVICE_STATE[d.state] ?? { label: d.state || 'неизвестно', tone: 'neutral' as ChipTone };
+                        const times = [
+                            d.applied_at ? `применено ${runStamp(d.applied_at)}` : '',
+                            d.confirmed_at ? `подтверждено ${runStamp(d.confirmed_at)}` : '',
+                        ].filter(Boolean).join(' · ');
+                        return (
+                            <li className="rot-device" key={d.device_id}>
+                                <span className="rot-device-id">#{d.device_id}</span>
+                                <Chip tone={dm.tone} dot>{dm.label}</Chip>
+                                {times && <span className="rot-device-time">{times}</span>}
+                                {d.last_error && <p className="rot-device-error">Ошибка: {d.last_error}</p>}
+                            </li>
+                        );
+                    })}
+                </ul>
+            )}
+
+            {run.error && <ErrorLine role="note">Ошибка запуска: {cleanReason(run.error)}</ErrorLine>}
+            {error && <ErrorLine>Не удалось обновить: {error}</ErrorLine>}
+            <p className="ui-dialog-hint">
+                {active ? 'Прогресс обновляется каждые 3 секунды' : 'Запуск завершён'}
+                {at ? ` · обновлено в ${runStamp(at)}` : ''}
+                {loading ? ' · обновляем…' : ''}
+            </p>
+
+            <span className="rot-sr" aria-live="polite">
+                {`Запуск ${run.id}: ${meta.label}. Подтверждено ${progress?.confirmed ?? 0} из ${progress?.total ?? 0}.`}
+            </span>
+
+            <div className="ui-dialog-actions">
+                <button type="button" className={`btn ${active ? 'btn--text' : 'btn--primary'}`} onClick={onClose}>
+                    {active ? 'Свернуть' : 'Готово'}
+                </button>
+            </div>
+        </Dialog>
+    );
+}
+
+// ── История ─────────────────────────────────────────────────────────────────
+
+function HistoryList({ runs, busyId, onAsk }: {
+    runs: Run[];
+    busyId: number | null;
+    onAsk: (run: Run, action: RunAction) => void;
+}) {
+    return (
+        <ol className="rot-runs">
+            {runs.map(run => {
+                const components = run.components ?? [];
+                const actions = actionsFor(run.state);
+                return (
+                    <li className="rot-run" key={run.id}>
+                        <span className="rot-run-head">
+                            <span className="rot-run-id">#{run.id}</span>
+                            <RunStateChips run={run} />
+                        </span>
+                        <span className="rot-run-wave">{runScopeLabel(run)}</span>
+                        <span className="rot-run-time">{runWhen(run)}</span>
+                        {components.length > 0 ? (
+                            <ComponentChips
+                                ids={components}
+                                short
+                                limit={3}
+                                className="rot-run-comps"
+                            />
+                        ) : (
+                            <span className="rot-run-comps rot-muted">без компонентов</span>
+                        )}
+                        {actions.length > 0 && (
+                            <span className="rot-run-acts">
+                                <RunActionButtons
+                                    run={run}
+                                    variant="row"
+                                    busy={busyId === run.id}
+                                    onAction={onAsk}
+                                />
+                            </span>
+                        )}
+                        {run.error && <p className="rot-run-error">Ошибка: {cleanReason(run.error)}</p>}
+                    </li>
+                );
+            })}
+        </ol>
+    );
+}
+
+function ConfirmRunDialog({ run, action, onCancel, onConfirm }: {
     run: Run;
     action: RunAction;
     onCancel: () => void;
@@ -1568,7 +1828,7 @@ function RunActionsDialog({ run, action, onCancel, onConfirm }: {
     const textId = useId();
     const abort = action === 'abort';
     return (
-        <Dialog onClose={onCancel} labelledBy={titleId} describedBy={textId} role="alertdialog">
+        <Dialog onClose={onCancel} labelledBy={titleId} describedBy={textId} role="alertdialog" className="rot-dialog">
             <h2 className="ui-dialog-title" id={titleId}>
                 {action === 'skip' ? 'Пропустить запуск?' : 'Прервать запуск?'}
             </h2>
@@ -1591,187 +1851,19 @@ function RunActionsDialog({ run, action, onCancel, onConfirm }: {
     );
 }
 
-function RunActionsSheet({ run, onClose, onAction }: {
-    run: Run;
-    onClose: () => void;
-    onAction: (action: RunAction) => void;
-}) {
-    const actions = actionsFor(run.state);
-    const meta = stateMeta(run.state);
-    return (
-        <Sheet onClose={onClose} title={`Запуск #${run.id}`}>
-            <p className="rot-sheet-note">
-                {meta.label} · когорта {cohortNumber(run.cohort_index)} · {runTime(run)}
-            </p>
-            <div className="rot-sheet-actions">
-                {actions.map(a => (
-                    <button
-                        key={a}
-                        type="button"
-                        className={`btn ${a === 'abort' ? 'btn--danger' : 'btn--primary'} btn--full`}
-                        onClick={() => onAction(a)}
-                    >
-                        {ACTION_LABEL[a]}
-                    </button>
-                ))}
-            </div>
-        </Sheet>
-    );
-}
-
-function RunCard({ run, onActions }: { run: Run; onActions: (run: Run) => void }) {
-    const meta = stateMeta(run.state);
-    const result = resultMeta(run.result);
-    const components = run.components ?? [];
-    const actions = actionsFor(run.state);
-
-    return (
-        <article className="rot-run-card">
-            <header className="rot-run-card-head">
-                <span className="rot-run-card-id">#{run.id}</span>
-                <Chip tone={meta.tone} dot>{meta.label}</Chip>
-                {result && result.label !== meta.label && <Chip tone={result.tone}>{result.label}</Chip>}
-            </header>
-            <p className="rot-run-card-time">{runTime(run)}</p>
-            <div className="rot-run-card-meta">
-                <span>Когорта {cohortNumber(run.cohort_index)}</span>
-                <span>Политика #{run.policy_id}</span>
-            </div>
-            {components.length > 0 ? (
-                <div className="rot-comp-chips">
-                    {components.map(id => (
-                        <Chip key={id} title={COMPONENT_BY_ID[id]?.hint}>
-                            {COMPONENT_BY_ID[id]?.label ?? id}
-                        </Chip>
-                    ))}
-                </div>
-            ) : (
-                <p className="rot-run-card-empty">Компоненты не указаны</p>
-            )}
-            {run.error && <p className="rot-run-card-error" role="note">Ошибка: {run.error}</p>}
-            {actions.length > 0 && (
-                <button
-                    type="button"
-                    className="btn btn--tonal btn--full"
-                    aria-label={`Действия с запуском #${run.id}`}
-                    onClick={() => onActions(run)}
-                >
-                    Действия
-                </button>
-            )}
-        </article>
-    );
-}
-
-function RunTable({ runs, busyId, onAsk }: {
-    runs: Run[];
-    busyId: number | null;
-    onAsk: (run: Run, action: RunAction) => void;
-}) {
-    return (
-        <div className="table-card rot-table-wrap">
-            <table className="rot-table">
-                <caption className="rot-sr">История запусков ротации</caption>
-                <thead>
-                    <tr>
-                        <th>Запуск</th>
-                        <th>Состояние</th>
-                        <th>Результат</th>
-                        <th>Когорта</th>
-                        <th>Компоненты</th>
-                        <th>Начало и конец</th>
-                        <th><span className="rot-sr">Действия</span></th>
-                    </tr>
-                </thead>
-                <tbody>
-                    {runs.map(run => {
-                        const meta = stateMeta(run.state);
-                        const result = resultMeta(run.result);
-                        const components = run.components ?? [];
-                        const actions = actionsFor(run.state);
-                        const shown = components.slice(0, 3);
-                        const rest = components.length - shown.length;
-                        return (
-                            <Fragment key={run.id}>
-                                <tr>
-                                    <td>
-                                        <span className="rot-run-id">#{run.id}</span>
-                                        <span className="rot-run-policy">политика #{run.policy_id}</span>
-                                    </td>
-                                    <td><Chip tone={meta.tone} dot>{meta.label}</Chip></td>
-                                    <td>{result ? <Chip tone={result.tone}>{result.label}</Chip> : <span className="rot-muted">—</span>}</td>
-                                    <td className="rot-run-cohort">{cohortNumber(run.cohort_index)}</td>
-                                    <td>
-                                        {components.length > 0 ? (
-                                            <span className="rot-mini-chips">
-                                                {shown.map(id => (
-                                                    <Chip key={id} title={COMPONENT_BY_ID[id]?.hint}>
-                                                        {COMPONENT_BY_ID[id]?.short ?? id}
-                                                    </Chip>
-                                                ))}
-                                                {rest > 0 && (
-                                                    <Chip title={components.map(id => COMPONENT_BY_ID[id]?.label ?? id).join(', ')}>
-                                                        +{rest}
-                                                    </Chip>
-                                                )}
-                                            </span>
-                                        ) : (
-                                            <span className="rot-muted">—</span>
-                                        )}
-                                    </td>
-                                    <td>
-                                        <span className="rot-time">{run.started_at ? limitDate(run.started_at) : '—'}</span>
-                                        <span className="rot-time rot-time--sub">
-                                            {run.finished_at ? limitDate(run.finished_at) : '—'}
-                                            {runDuration(run) ? ` · ${runDuration(run)}` : ''}
-                                        </span>
-                                    </td>
-                                    <td>
-                                        {actions.length > 0 ? (
-                                            <span className="rot-run-actions">
-                                                {actions.map(a => (
-                                                    <button
-                                                        key={a}
-                                                        type="button"
-                                                        className={`btn btn--text rot-run-btn${a === 'abort' ? ' rot-run-btn--danger' : ''}`}
-                                                        disabled={busyId === run.id}
-                                                        aria-label={`${ACTION_LABEL[a]} · запуск #${run.id}`}
-                                                        onClick={() => onAsk(run, a)}
-                                                    >
-                                                        {ACTION_LABEL[a]}
-                                                    </button>
-                                                ))}
-                                            </span>
-                                        ) : (
-                                            <span className="rot-muted">—</span>
-                                        )}
-                                    </td>
-                                </tr>
-                                {run.error && (
-                                    <tr className="rot-run-error">
-                                        <td colSpan={7}>Ошибка: {run.error}</td>
-                                    </tr>
-                                )}
-                            </Fragment>
-                        );
-                    })}
-                </tbody>
-            </table>
-        </div>
-    );
-}
-
 // ── Экран ───────────────────────────────────────────────────────────────────
 
 export default function RotationPage({ token, showMsg }: PageProps) {
-    const [scope, setScope] = useState<Scope>('global');
+    // 0.6.0: временно действует только серверная политика. Область фиксирована:
+    // канальный и глобальный уровни сохранены в API/БД, но в UI недоступны.
+    const scope: Scope = 'server';
+    // Сервер — глобальный выбор в шапке (ServerSwitcher). App перемонтирует вкладку
+    // с key=tab:serverId, поэтому локального выбора внутри страницы нет.
+    const serverId = getServerId();
     const [servers, setServers] = useState<NetServer[]>([]);
-    const [multiNetwork, setMultiNetwork] = useState(true);
     const [baseLoaded, setBaseLoaded] = useState(false);
     const [baseLoading, setBaseLoading] = useState(true);
     const [baseError, setBaseError] = useState('');
-    const [serverId, setServerId] = useState<number | null>(null);
-    const [channel, setChannel] = useState('');
 
     const [data, setData] = useState<{ key: string; body: RotationData } | null>(null);
     const [rotLoading, setRotLoading] = useState(false);
@@ -1783,28 +1875,28 @@ export default function RotationPage({ token, showMsg }: PageProps) {
     const [errors, setErrors] = useState<FormErrors>({});
     const [saveError, setSaveError] = useState('');
     const [saving, setSaving] = useState(false);
+    // Глобальный выключатель функции ротации (GET/PUT /ui/rotation/enabled) —
+    // отдельно от enabled политики: форма политики остаётся доступной.
+    const [rotationOn, setRotationOn] = useState(true);
+    const [featureSaving, setFeatureSaving] = useState(false);
+    const [featureError, setFeatureError] = useState('');
 
     const [acting, setActing] = useState<number | null>(null);
     const [confirm, setConfirm] = useState<{ run: Run; action: RunAction } | null>(null);
-    const [sheetRun, setSheetRun] = useState<Run | null>(null);
-    const [narrow, setNarrow] = useState(() => window.matchMedia('(max-width: 599px)').matches);
     const [, setClock] = useState(0);
 
-    // Запуск: план, подтверждение, прогресс.
-    const [plan, setPlan] = useState<{ key: string; preview: StartPreview; at: number } | null>(null);
-    const [planLoading, setPlanLoading] = useState(false);
-    const [planError, setPlanError] = useState('');
-    const [startError, setStartError] = useState('');
-    const [startUnsupported, setStartUnsupported] = useState<string[]>([]);
+    // Запуск: dry-run → подтверждение → прогресс.
+    const [preview, setPreview] = useState<StartPreview | null>(null);
+    const [startChecking, setStartChecking] = useState(false);
     const [starting, setStarting] = useState(false);
-    const [askStart, setAskStart] = useState(false);
+    const [startError, setStartError] = useState('');
+    const [startBlocked, setStartBlocked] = useState<PlanBlock[]>([]);
     const [runFocus, setRunFocus] = useState<number | null>(null);
     const [runDetail, setRunDetail] = useState<RunDetail | null>(null);
     const [runError, setRunError] = useState('');
     const [runAt, setRunAt] = useState(0);
     const [runLoading, setRunLoading] = useState(false);
     const [detailSeq, setDetailSeq] = useState(0);
-    const [activeData, setActiveData] = useState<{ key: number; body: RotationData } | null>(null);
 
     const pendingInit = useRef(true);
     const dirty = formSignature(form) !== baseline;
@@ -1815,78 +1907,33 @@ export default function RotationPage({ token, showMsg }: PageProps) {
         return () => clearInterval(t);
     }, []);
 
-    // Телефон: история — карточки, действия запуска — нижним листом.
-    useEffect(() => {
-        const mq = window.matchMedia('(max-width: 599px)');
-        const h = () => setNarrow(mq.matches);
-        mq.addEventListener('change', h);
-        return () => mq.removeEventListener('change', h);
-    }, []);
-
-    const loadBase = useCallback(async () => {
+    const loadBase = async () => {
         setBaseLoading(true);
         setBaseError('');
         try {
-            const [net, caps] = await Promise.all([
-                apiFetch('GET', '/ui/networks', token),
-                apiFetch('GET', '/ui/capabilities', token).catch(() => null),
-            ]);
+            const net = await apiFetch('GET', '/ui/networks', token);
             const list: NetServer[] = Array.isArray(net?.servers) ? net.servers : [];
             setServers(list);
-            if (caps && typeof caps.multi_network === 'boolean') setMultiNetwork(caps.multi_network);
             setBaseLoaded(true);
         } catch (e) {
             setBaseError(apiError(e));
         } finally {
             setBaseLoading(false);
         }
-    }, [token]);
+    };
 
     useEffect(() => {
         if (token) void loadBase();
-    }, [token, loadBase]);
+    }, [token]);
 
-    // Сервер по умолчанию: выбранный в шапке, иначе первый на связи, иначе первый.
-    useEffect(() => {
-        if (!baseLoaded) return;
-        setServerId(prev => {
-            if (prev !== null && servers.some(s => s.server_id === prev)) return prev;
-            const fromHeader = getServerId();
-            if (fromHeader !== null && servers.some(s => s.server_id === fromHeader)) return fromHeader;
-            return servers.find(s => s.online)?.server_id ?? servers[0]?.server_id ?? null;
-        });
-    }, [baseLoaded, servers]);
+    // Сервер выбран в шапке; App перемонтирует вкладку при его смене, поэтому здесь
+    // достаточно ключа по серверу для перезагрузки политики и истории.
+    const rotationKey = `server:${serverId === null ? 'none' : serverId}`;
 
-    // Канал по умолчанию — активный канал сервера, иначе первый в профиле.
-    useEffect(() => {
-        if (!servers.length) { setChannel(''); return; }
-        const server = servers.find(s => s.server_id === serverId);
-        const names = (server?.slots ?? []).map(s => s.name);
-        setChannel(prev => {
-            if (names.includes(prev)) return prev;
-            const active = server?.active_slot;
-            if (active && names.includes(active)) return active;
-            return names[0] ?? '';
-        });
-    }, [servers, serverId]);
-
-    const rotationKey = scope === 'global'
-        ? 'global'
-        : `${scope}:${serverId === null ? 'none' : serverId}:${scope === 'channel' ? channel : ''}`;
-
-    // Данные области: global — без параметров, server — сервер, channel — сервер и канал.
     useEffect(() => {
         if (!token) return;
-        if (scope !== 'global' && serverId === null) return;
-        if (scope === 'channel' && !channel) {
-            setData(null);
-            setRotLoading(false);
-            setRotError('');
-            return;
-        }
-        const query = scope === 'global'
-            ? ''
-            : `?server=${serverId}${scope === 'channel' ? `&channel=${encodeURIComponent(channel)}` : ''}`;
+        if (serverId === null) return;
+        const query = `?server=${serverId}`;
         let alive = true;
         setRotLoading(true);
         setRotError('');
@@ -1904,13 +1951,11 @@ export default function RotationPage({ token, showMsg }: PageProps) {
         return () => { alive = false; };
     }, [token, rotationKey, reloadSeq]);
 
-    // Смена области — новый запуск: старый план и прогресс к ней не относятся.
+    // Смена области — другой контекст: старые причины и прогресс к ней не относятся.
     useEffect(() => {
-        setPlan(null);
-        setPlanError('');
+        setPreview(null);
         setStartError('');
-        setStartUnsupported([]);
-        setAskStart(false);
+        setStartBlocked([]);
         setRunFocus(null);
         setRunDetail(null);
         setRunError('');
@@ -1918,23 +1963,49 @@ export default function RotationPage({ token, showMsg }: PageProps) {
     }, [rotationKey]);
 
     const body = data && data.key === rotationKey ? data.body : null;
+
+    // Сервер — источник истины для глобального выключателя: после каждой загрузки
+    // берём enabled из ответа (старый сервер без поля считается включённым).
+    useEffect(() => {
+        if (!body) return;
+        setRotationOn(body.enabled);
+        setFeatureError('');
+    }, [body]);
+
     const policies = body?.policies;
     const resolved = body?.resolved ?? null;
     const runs = body?.runs ?? [];
     const matched = policies ? policies[scope] ?? null : null;
+    // Пока данных нет — лайт по умолчанию; структурный режим только если сервер
+    // действительно прислал хотя бы один структурный компонент в supported.
+    const structuralEnabled = !!body && body.supported_components.some(isStructuralId);
+    const lightNotice = !structuralEnabled && policyHasStructural(matched);
+    const selectedServer = servers.find(s => s.server_id === serverId) ?? null;
+    const activeSlot = selectedServer?.active_slot ?? '';
 
     // Заполнение формы сохранённой политикой — один раз на контекст (не затирает правки
     // при фоновом обновлении после действий с запусками).
     useEffect(() => {
         if (!pendingInit.current || rotLoading || rotError) return;
         if (!body) return;
-        const next = formFromPolicy(matched);
+        const raw = formFromPolicy(matched);
+        const next = structuralEnabled ? raw : lightForm(raw);
         setForm(next);
         setBaseline(formSignature(next));
         setErrors({});
         setSaveError('');
         pendingInit.current = false;
-    }, [body, rotLoading, rotError, matched, rotationKey]);
+    }, [body, rotLoading, rotError, matched, rotationKey, structuralEnabled]);
+
+    // Если структурный режим выключился после загрузки (или политику поменяли),
+    // не оставляем в форме полный набор и структурные галочки.
+    useEffect(() => {
+        if (structuralEnabled) return;
+        setForm(f => {
+            const next = lightForm(f);
+            return formSignature(next) === formSignature(f) ? f : next;
+        });
+    }, [structuralEnabled]);
 
     // Ошибки полей снимаются, как только оператор снова меняет форму.
     useEffect(() => {
@@ -1942,70 +2013,83 @@ export default function RotationPage({ token, showMsg }: PageProps) {
         setSaveError(prev => (prev ? '' : prev));
     }, [form]);
 
-    const resetToDefaults = useCallback(() => {
-        const next = formFromPolicy(null);
-        setForm(next);
-        setBaseline(formSignature(next));
-        setErrors({});
-        setSaveError('');
-    }, []);
-
-    const canLeave = () => !dirty || window.confirm('В форме есть несохранённые изменения. Перейти и потерять их?');
-
-    const changeScope = (next: Scope) => {
-        if (next === scope || !canLeave()) return;
-        pendingInit.current = true;
-        setScope(next);
-        resetToDefaults();
-    };
-
-    const changeServer = (id: number | null) => {
-        if (id === serverId || !canLeave()) return;
-        pendingInit.current = true;
-        setServerId(id);
-        resetToDefaults();
-    };
-
-    const changeChannel = (name: string) => {
-        if (name === channel || !canLeave()) return;
-        pendingInit.current = true;
-        setChannel(name);
-        resetToDefaults();
-    };
-
     const reload = () => setReloadSeq(n => n + 1);
 
+    const openHistory = () => {
+        const el = document.querySelector('.rot-history');
+        if (!el) return;
+        const reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+        el.scrollIntoView({ behavior: reduce ? 'auto' : 'smooth', block: 'start' });
+    };
+
     const resetToSaved = () => {
-        const next = formFromPolicy(matched);
+        const raw = formFromPolicy(matched);
+        const next = structuralEnabled ? raw : lightForm(raw);
         setForm(next);
         setBaseline(formSignature(next));
         setErrors({});
         setSaveError('');
+    };
+
+    // Глобальное выключение функции: переключатель меняем сразу, при ошибке —
+    // возвращаем назад и показываем причину сообщением. Сохранение политики не трогаем.
+    const toggleFeature = async (on: boolean) => {
+        if (featureSaving || !body) return;
+        const prev = rotationOn;
+        setRotationOn(on);
+        setFeatureSaving(true);
+        setFeatureError('');
+        if (!on) {
+            setPreview(null);
+            setStartError('');
+            setStartBlocked([]);
+        }
+        try {
+            const raw = await apiFetch('PUT', '/ui/rotation/enabled', token, { enabled: on });
+            const next = raw && typeof raw.enabled === 'boolean' ? raw.enabled : on;
+            setRotationOn(next);
+            setData(d => (d && d.key === rotationKey
+                ? { ...d, body: { ...d.body, enabled: next } }
+                : d));
+            showMsg(next ? 'Функция ротации включена' : 'Функция ротации выключена');
+        } catch (e) {
+            setRotationOn(prev);
+            const msg = apiError(e);
+            setFeatureError(msg);
+            showMsg(msg);
+        } finally {
+            setFeatureSaving(false);
+        }
     };
 
     const save = async () => {
-        const found = validateForm(form, { scope, serverId, channel });
+        const source = structuralEnabled ? form : lightForm(form);
+        const components = componentsForPayload(source, structuralEnabled);
+        const i1Only = components.length === 1 && components[0] === 'i1';
+        const checked = i1Only ? { ...source, cohort: '1' } : source;
+        const found = validateForm(checked, { scope, serverId, channel: '' }, structuralEnabled);
         setErrors(found);
         if (Object.keys(found).length) return;
 
         setSaving(true);
         setSaveError('');
         const payload = {
-            scope,
-            server_id: scope === 'global' ? 0 : (serverId ?? 0),
-            channel: scope === 'channel' ? channel : '',
-            enabled: form.enabled,
-            preset: form.preset,
-            components: componentsForPayload(form),
-            interval_min_hours: Number(form.min),
-            interval_max_hours: Number(form.max),
-            days: DAY_IDS.filter(d => form.days.includes(d)),
-            hours: [...form.hours].sort((a, b) => a - b),
-            cohort_total: Number(form.cohort),
+            scope: 'server' as const,
+            server_id: serverId ?? 0,
+            channel: '',
+            enabled: source.enabled,
+            preset: source.preset,
+            components,
+            interval_min_hours: Number(source.min),
+            interval_max_hours: Number(source.max),
+            days: DAY_IDS.filter(d => source.days.includes(d)),
+            hours: [...source.hours].sort((a, b) => a - b),
+            cohort_total: i1Only ? 1 : Number(source.cohort),
         };
         try {
             const saved = await apiFetch('PUT', '/ui/rotation/policy', token, payload) as Policy;
-            const next = formFromPolicy(saved);
+            const raw = formFromPolicy(saved);
+            const next = structuralEnabled ? raw : lightForm(raw);
             setForm(next);
             setBaseline(formSignature(next));
             setSaveError('');
@@ -2043,89 +2127,94 @@ export default function RotationPage({ token, showMsg }: PageProps) {
         else void act(run, action);
     };
 
-    const fromSheet = (run: Run, action: RunAction) => {
-        setSheetRun(null);
-        askAction(run, action);
+    // ── Запуск ──────────────────────────────────────────────────────────────
+    const activeRunId = body?.active_run?.id ?? null;
+
+    const startPreview = async () => {
+        if (!rotationOn) {
+            setStartError('Ротация полностью отключена');
+            setStartBlocked([]);
+            return;
+        }
+        if (serverId === null) {
+            setStartError('Сначала выберите сервер');
+            setStartBlocked([]);
+            return;
+        }
+        setStartChecking(true);
+        setStartError('');
+        setStartBlocked([]);
+        try {
+            const raw = await apiFetch('POST', '/ui/rotation/start', token, {
+                server_id: serverId,
+                dry_run: true,
+            });
+            const next = normalizePreview(raw);
+            if (!next.would_start) {
+                setStartBlocked(next.blocked);
+                if (next.blocked.length === 0) setStartError('Сервер сейчас не начнёт запуск.');
+                return;
+            }
+            setPreview(next);
+        } catch (e) {
+            const info = conflictInfo(e);
+            setStartError(info.message);
+            if (info.runId !== null) setRunFocus(info.runId);
+        } finally {
+            setStartChecking(false);
+        }
     };
 
-    const hasServers = servers.length > 0;
-    const selectedServer = servers.find(s => s.server_id === serverId) ?? null;
-    const missingContext = (scope !== 'global' && serverId === null)
-        || (scope === 'channel' && !channel);
-    const initialLoading = !body;
-    const refreshing = rotLoading && !!body;
-    // next_at в ответе считается для активного канала сервера; для другого канала
-    // не подставляем его к действующей политике.
-    const activeSlot = selectedServer?.active_slot ?? '';
-    const contextNextAt = scope === 'channel' && channel !== activeSlot
-        ? null
-        : body?.next_at ?? null;
-    const resolvedNextAt = resolved ? resolved.next_at ?? contextNextAt : null;
-
-    const scopeBase = scope === 'global'
-        ? 'Работает там, где у сервера или канала нет включённой политики.'
-        : scope === 'server'
-            ? `${selectedServer ? `Сервер «${selectedServer.name}»` : 'Сервер не выбран'} — перекрывает общую политику.`
-            : `${selectedServer ? `Сервер «${selectedServer.name}»` : 'Сервер не выбран'} · канал «${channel || '—'}» — перекрывает политику сервера.`;
-    const ownMissing = !!body && !matched;
-    const scopeHint = ownMissing
-        ? `${scopeBase} Политики этого уровня ещё нет — сохранение создаст её.`
-        : scopeBase;
-
-    const cohortNote = matched
-        ? `Следующая когорта — ${cohortNumber(matched.cohort_index)} из ${matched.cohort_total || 3}. Один запуск меняет одну когорту.`
-        : 'Один запуск меняет одну когорту; когорты идут по кругу.';
-
-    // ── Запуск ──────────────────────────────────────────────────────────────
-    // POST /ui/rotation/start работает с активным каналом сервера. Если оператор
-    // смотрит другой канал, поддержку компонентов и активный запуск берём из ответа
-    // без channel — иначе карточка запуска врала бы про чужой канал.
-    const needActiveData = scope === 'channel' && serverId !== null && !!activeSlot && channel !== activeSlot;
-
-    useEffect(() => {
-        if (!token || !needActiveData || serverId === null) { setActiveData(null); return; }
-        let alive = true;
-        const key = serverId;
-        apiFetch('GET', `/ui/rotation?server=${key}`, token)
-            .then(raw => { if (alive) setActiveData({ key, body: normalizeRotation(raw) }); })
-            .catch(() => { if (alive) setActiveData(null); });
-        return () => { alive = false; };
-    }, [token, needActiveData, serverId, reloadSeq]);
-
-    const job = scope === 'global'
-        ? null
-        : needActiveData
-            ? (activeData && activeData.key === serverId ? activeData.body : null)
-            : body;
-    const jobResolved = job?.resolved ?? null;
-    const jobSupported = job?.supported_components ?? [];
-    const jobUnsupported = job?.unsupported_components ?? [];
-    const jobChannel = job?.channel || activeSlot || '';
-    const activeRunId = job?.active_run?.id ?? null;
-    // Ручной запуск работает с активным каналом сервера: если оператор смотрит
-    // резервный канал, это нужно сказать прямо, иначе карточка врёт про канал.
-    const channelNote = needActiveData
-        ? `Выбран канал ${channel}, но ручной запуск идёт по активному каналу ${jobChannel || '—'}: план и поддержка компонентов относятся к нему.`
-        : '';
-
-    // Активный запуск сервера показываем сразу, даже если его начали не из этой вкладки.
-    useEffect(() => {
-        if (activeRunId === null || runFocus === activeRunId) return;
-        setRunDetail(null);
-        setRunError('');
-        setRunAt(0);
-        setRunFocus(activeRunId);
-    }, [activeRunId, runFocus]);
+    const startRun = async () => {
+        if (serverId === null) return;
+        if (!rotationOn) {
+            setPreview(null);
+            setStartError('Ротация полностью отключена');
+            return;
+        }
+        setStarting(true);
+        setStartError('');
+        try {
+            const raw = await apiFetch('POST', '/ui/rotation/start', token, {
+                server_id: serverId,
+                dry_run: false,
+            });
+            const run = raw?.run && typeof raw.run === 'object' ? raw.run as Run : null;
+            setPreview(null);
+            if (run && typeof run.id === 'number') {
+                setRunDetail({ run, devices: [], progress: null });
+                setRunAt(Math.floor(Date.now() / 1000));
+                setRunFocus(run.id);
+                showMsg(`Ротация запущена: #${run.id}`);
+            } else {
+                showMsg('Ротация запущена');
+            }
+            reload();
+        } catch (e) {
+            const info = conflictInfo(e);
+            setStartError(info.message);
+            if (info.runId !== null) {
+                setPreview(null);
+                setRunFocus(info.runId);
+            }
+            showMsg(info.message);
+            reload();
+        } finally {
+            setStarting(false);
+        }
+    };
 
     // Прогресс: опрос каждые 3 с до терминального состояния; ошибка сети не обрывает опрос.
+    // Опрашиваем активный запуск сервера (правая колонка) и запуск, открытый в диалоге.
+    const pollRunId = activeRunId ?? runFocus;
     useEffect(() => {
-        if (!token || runFocus === null) return;
+        if (!token || pollRunId === null) return;
         let alive = true;
         let timer = 0;
         setRunLoading(true);
         const tick = async () => {
             try {
-                const raw = await apiFetch('GET', `/ui/rotation/runs/${runFocus}`, token);
+                const raw = await apiFetch('GET', `/ui/rotation/runs/${pollRunId}`, token);
                 if (!alive) return;
                 const next = normalizeRunDetail(raw);
                 setRunDetail(next);
@@ -2144,332 +2233,166 @@ export default function RotationPage({ token, showMsg }: PageProps) {
         };
         void tick();
         return () => { alive = false; window.clearTimeout(timer); };
-    }, [token, runFocus, detailSeq]);
+    }, [token, pollRunId, detailSeq]);
 
-    // Завершённый запуск меняет active_run и историю — перечитываем обзор один раз.
+    // Завершённый запуск меняет active_run и историю — перечитываем один раз.
     const runTerminal = runDetail?.run ? TERMINAL_RUN.has(runDetail.run.state) : false;
     useEffect(() => {
         if (!runTerminal) return;
         setReloadSeq(n => n + 1);
     }, [runTerminal, runFocus]);
 
-    const checkPlan = useCallback(async (background = false): Promise<StartPreview | null> => {
-        if (!token || serverId === null) return null;
-        if (!background) {
-            setPlanLoading(true);
-            setPlanError('');
-            setStartError('');
-            setStartUnsupported([]);
-        }
-        try {
-            const raw = await apiFetch('POST', '/ui/rotation/start', token, {
-                server_id: serverId,
-                dry_run: true,
-            });
-            const preview = normalizePreview(raw);
-            setPlan({ key: rotationKey, preview, at: Math.floor(Date.now() / 1000) });
-            return preview;
-        } catch (e) {
-            if (!background) {
-                setPlanError(conflictInfo(e).message);
-                setPlan(null);
-            } else {
-                // Фоновая перепроверка не удалась: старый план уже может быть неверным.
-                setPlan(null);
-            }
-            return null;
-        } finally {
-            if (!background) setPlanLoading(false);
-        }
-    }, [token, serverId, rotationKey]);
-
-    // После сохранения политики или завершения запуска старый план уже неверен.
-    useEffect(() => {
-        if (reloadSeq === 0) return;
-        if (!plan || plan.key !== rotationKey) return;
-        void checkPlan(true);
-    }, [reloadSeq]);
-
-    const startRun = async () => {
-        if (serverId === null) return;
-        setStarting(true);
-        setStartError('');
-        setStartUnsupported([]);
-        try {
-            const raw = await apiFetch('POST', '/ui/rotation/start', token, {
-                server_id: serverId,
-                dry_run: false,
-            });
-            const run = raw?.run && typeof raw.run === 'object' ? raw.run as Run : null;
-            setAskStart(false);
-            if (run && typeof run.id === 'number') {
-                setRunDetail({ run, devices: [], progress: null });
-                setRunAt(Math.floor(Date.now() / 1000));
-                setRunFocus(run.id);
-                showMsg(`Ротация запущена: #${run.id}`);
-            } else {
-                showMsg('Ротация запущена');
-            }
-            reload();
-        } catch (e) {
-            const info = conflictInfo(e);
-            setAskStart(false);
-            setStartError(info.message);
-            setStartUnsupported(info.unsupported);
-            if (info.runId !== null) setRunFocus(info.runId);
-            showMsg(info.message);
-            reload();
-        } finally {
-            setStarting(false);
+    const closeRun = () => {
+        setRunFocus(null);
+        setRunError('');
+        if (activeRunId === null) {
+            setRunDetail(null);
+            setRunAt(0);
         }
     };
 
-    // Причины, при которых ни проверка, ни запуск не имеют смысла. Тексты — из
-    // состояния, которое вернул сервер, без домыслов о политике.
-    const startBlockers: string[] = [];
-    if (scope === 'global') {
-        startBlockers.push('Общая политика — шаблон: ручной запуск идёт по политике сервера или канала.');
-    } else if (serverId === null) {
-        startBlockers.push('Сервер не выбран — запускать не для чего.');
-    } else if (!selectedServer) {
-        startBlockers.push('Данные сервера ещё загружаются.');
-    } else if (!selectedServer.online) {
-        startBlockers.push('Сервер не на связи: панель не сможет применить компоненты.');
-    } else if (activeRunId !== null) {
-        startBlockers.push(`На сервере уже идёт запуск #${activeRunId} — дождитесь его завершения.`);
-    } else if (!job) {
-        startBlockers.push(initialLoading ? 'Загружаем данные сервера…' : 'Данные сервера недоступны — обновите экран.');
-    } else if (!jobResolved) {
-        startBlockers.push('Нет включённой политики — запускать нечего. Сохраните политику ниже.');
-    } else if (jobResolved.scope === 'global') {
-        startBlockers.push('Политика задана глобально и служит шаблоном: задайте политику сервера или канала.');
-    } else if (jobSupported.length === 0) {
-        startBlockers.push('На этом канале панель не умеет менять компоненты.');
-    }
+    const focusRun = runDetail?.run ?? body?.runs.find(r => r.id === runFocus)
+        ?? (body?.active_run?.id === runFocus ? body.active_run : null);
 
-    const shownPlan = plan && plan.key === rotationKey ? plan.preview : null;
-    const planBlocked = !!shownPlan && !shownPlan.would_start;
-    const planReason = (id: string): string | null => {
-        const hit = shownPlan?.blocked.find(b => b.component === id);
-        return hit ? cleanReason(hit.reason) : null;
-    };
-    const runHead = runDetail?.run ?? job?.active_run ?? null;
+    // ── Статус политики ─────────────────────────────────────────────────────
+    // resolved и next_at приходят только по серверной политике.
+    const nextAt = resolved ? resolved.next_at ?? body?.next_at ?? null : null;
+    const runPolicy = policies?.server && policies.server.id === body?.active_run?.policy_id
+        ? policies.server
+        : null;
+    const waveTotal = runPolicy?.cohort_total ?? resolved?.cohort_total ?? matched?.cohort_total ?? null;
+    const cardHint = selectedServer?.name ?? 'Сервер';
 
-    const openStart = () => {
-        if (startBlockers.length > 0 || planBlocked) return;
-        setStartError('');
-        setStartUnsupported([]);
-        setAskStart(true);
-    };
+    const startChannel = activeSlot || body?.channel || '';
+    const mismatchedChannel = '';
 
-    // Общая оболочка страницы: ошибки загрузки базового списка важнее содержимого.
+    // Канал и общая политика временно отключены на уровне API — говорим об этом
+    // строкой, а не тремя сегментами с двумя неактивными.
+    const scopeNote = selectedServer
+        ? `Действует на всех каналах сервера ${selectedServer.name}.`
+        : 'Действует на всех каналах выбранного сервера.';
+
+    const initialLoading = !body && !rotError;
+    const displayedRuns = runs.slice(0, 5);
+
+    // Общая оболочка страницы: ошибка базового списка важнее содержимого.
     if (baseError && !baseLoaded) {
         return (
             <div className="rot-page">
-                <LoadError text={baseError} onRetry={() => void loadBase()} />
+                <div className="rot-main"><LoadError text={baseError} onRetry={() => void loadBase()} /></div>
             </div>
         );
     }
-
     if (baseLoading && !baseLoaded) {
         return (
             <div className="rot-page">
-                <RotationSkeleton />
+                <div className="rot-main"><RotationSkeleton /></div>
             </div>
         );
     }
 
     return (
         <div className="rot-page">
-            <p className="rot-lead">
-                Ротация меняет ключи и параметры по расписанию. Один запуск обрабатывает
-                одну когорту устройств; политика задаёт, что и когда менять.
-            </p>
-
-            <ContextCard
-                scope={scope}
-                onScope={changeScope}
-                servers={servers}
-                serverId={serverId}
-                onServer={changeServer}
-                channel={channel}
-                onChannel={changeChannel}
-                multiNetwork={multiNetwork}
-                loading={rotLoading}
-                onRefresh={reload}
-            />
-
-            {!hasServers && (
-                <p className="rot-note">
-                    Пока в панели нет серверов, ротация настраивается только глобально.
-                </p>
-            )}
-
-            {rotError ? (
-                <LoadError text={rotError} onRetry={reload} />
-            ) : missingContext ? (
-                <Card>
-                    <EmptyState
-                        icon={<IcoPulse />}
-                        title={scope === 'channel' ? 'Канала нет' : 'Сервер не выбран'}
-                        text={scope === 'channel'
-                            ? 'У выбранного сервера нет каналов — политику канала задать не для чего.'
-                            : 'Выберите сервер, чтобы задать политику его уровня.'}
-                    />
-                </Card>
-            ) : (
-                <>
-                    <StartCard
-                        server={selectedServer}
-                        channel={jobChannel}
-                        source={jobResolved ? sourceLabel(jobResolved, servers) : ''}
-                        channelNote={channelNote}
-                        supported={jobSupported}
-                        unsupported={jobUnsupported}
-                        blockers={startBlockers}
-                        planBlocked={planBlocked}
-                        reasonFor={planReason}
-                        planLoading={planLoading}
-                        planError={planError}
-                        startError={startError}
-                        startUnsupported={startUnsupported}
-                        starting={starting}
-                        dirty={dirty}
-                        onPreview={() => { void checkPlan(); }}
-                        onStart={openStart}
-                        onPickServer={scope === 'global' && hasServers ? () => changeScope('server') : undefined}
-                    />
-
-                    {runHead && (
-                        <LiveRunCard
-                            detail={runDetail && runDetail.run?.id === runHead.id ? runDetail : null}
-                            fallbackRun={runHead}
-                            loading={runLoading}
-                            error={runError}
-                            at={runAt}
-                            onRefresh={() => setDetailSeq(n => n + 1)}
-                            onHide={TERMINAL_RUN.has(runHead.state)
-                                ? () => { setRunFocus(null); setRunDetail(null); setRunAt(0); }
-                                : null}
-                        />
-                    )}
-
-                    {plan && plan.key === rotationKey && !(runHead && !TERMINAL_RUN.has(runHead.state)) && (
-                        <PlanCard
-                            preview={plan.preview}
-                            at={plan.at}
-                            stale={dirty}
-                            onHide={() => setPlan(null)}
-                        />
-                    )}
-
-                    <div className="rot-grid" aria-busy={refreshing || undefined}>
-                        {initialLoading ? (
-                            <SkeletonCard rows={7} />
-                        ) : (
-                            <PolicyForm
-                                form={form}
-                                setForm={setForm}
-                                errors={errors}
-                                saveError={saveError}
-                                dirty={dirty}
-                                saving={saving}
-                                loading={rotLoading}
-                                hint={scopeHint}
-                                cohortNote={cohortNote}
-                                onSave={() => void save()}
-                                onReset={resetToSaved}
-                            />
-                        )}
-
-                        {initialLoading ? (
-                            <SkeletonCard rows={5} />
-                        ) : (
-                            <div className="rot-side-col">
-                                <Card
-                                    className="rot-side"
-                                    title="Действующая политика"
-                                    hint={scope === 'global' ? 'Общая политика панели' : 'С учётом наследования'}
-                                >
-                                    {resolved ? (
-                                        <ResolvedPolicy
-                                            policy={resolved}
-                                            nextAt={resolvedNextAt}
-                                            servers={servers}
-                                        />
-                                    ) : matched && matched.enabled === false ? (
-                                        <EmptyState
-                                            icon={<IcoPulse />}
-                                            title="Политика выключена"
-                                            text={scope === 'global'
-                                                ? 'Общая политика выключена: серверы и каналы без своей включённой политики не ротируются.'
-                                                : scope === 'server'
-                                                    ? 'Политика сервера выключена, и выше нет включённых правил.'
-                                                    : 'Политика канала выключена, и выше нет включённых правил.'}
-                                        />
-                                    ) : (
-                                        <EmptyState
-                                            icon={<IcoPulse />}
-                                            title={scope === 'global' ? 'Политики нет' : 'Нет включённой политики'}
-                                            text={scope === 'global'
-                                                ? 'Общего правила нет: серверы и каналы без своей политики не ротируются.'
-                                                : scope === 'server'
-                                                    ? 'У сервера нет своей политики; общая не задана или выключена.'
-                                                    : 'У канала нет политики; выше по уровням нет включённых правил.'}
-                                        />
-                                    )}
-                                </Card>
-                                <p className="rot-side-note">
-                                    Действует самый точный включённый уровень: канал перекрывает сервер,
-                                    сервер — общую политику. Выключенный уровень пропускается.
-                                </p>
-                            </div>
-                        )}
+            <div className="rot-main">
+                <section className="rot-top" aria-label="Политика сервера">
+                    <div className="rot-top-head">
+                        <span className="rot-top-title">Политика сервера</span>
+                        <div className="rot-top-tools">
+                            <button
+                                type="button"
+                                className={`btn-icon rot-refresh${rotLoading ? ' is-busy' : ''}`}
+                                onClick={reload}
+                                disabled={rotLoading || !rotationOn}
+                                aria-label={rotLoading ? 'Обновляем данные ротации' : 'Обновить данные ротации'}
+                                title={rotationOn ? 'Обновить' : 'Ротация полностью отключена'}
+                            >
+                                <IcoRefresh />
+                            </button>
+                        </div>
                     </div>
 
-                    {initialLoading ? (
-                        <SkeletonCard rows={5} />
-                    ) : (
-                        <Card
-                            className="rot-history"
-                            title="История запусков"
-                            hint={runs.length > 0
-                                ? [runsWord(runs.length), scope !== 'global' && selectedServer ? `сервер ${selectedServer.name}` : '']
-                                    .filter(Boolean).join(' · ')
-                                : undefined}
-                        >
-                            {runs.length === 0 ? (
-                                <EmptyState
-                                    icon={<IcoHistory />}
-                                    title={scope === 'global' && hasServers ? 'История ведётся по серверам' : 'Запусков ещё не было'}
-                                    text={scope === 'global' && hasServers
-                                        ? 'Общая политика применяется на конкретных серверах. Выберите «Сервер» или «Канал», чтобы увидеть запуски.'
-                                        : 'Здесь появятся запуски по этой политике: состояние, когорта и компоненты.'}
-                                />
-                            ) : narrow ? (
-                                <div className="rot-runs">
-                                    {runs.map(run => (
-                                        <RunCard key={run.id} run={run} onActions={setSheetRun} />
-                                    ))}
-                                </div>
-                            ) : (
-                                <RunTable runs={runs} busyId={acting} onAsk={askAction} />
-                            )}
-                        </Card>
-                    )}
-                </>
-            )}
+                    <div className="rot-top-body">
+                        <div className="rot-top-scope">
+                            <p className="rot-top-note" aria-live="polite">{scopeNote}</p>
+                        </div>
+                    </div>
+                </section>
 
-            {sheetRun && (
-                <RunActionsSheet
-                    run={sheetRun}
-                    onClose={() => setSheetRun(null)}
-                    onAction={action => fromSheet(sheetRun, action)}
+                {rotError ? (
+                    <LoadError text={rotError} onRetry={reload} />
+                ) : initialLoading ? (
+                    <RotationSkeleton />
+                ) : (
+                    <PolicyCard
+                        scope={scope}
+                        hint={cardHint}
+                        form={form}
+                        setForm={setForm}
+                        errors={errors}
+                        saveError={saveError}
+                        dirty={dirty}
+                        saving={saving}
+                        loading={rotLoading}
+                        startBlocked={startBlocked}
+                        startError={startError}
+                        startChecking={startChecking}
+                        activeRunId={activeRunId}
+                        structuralEnabled={structuralEnabled}
+                        lightNotice={lightNotice}
+                        rotationOn={rotationOn}
+                        onSave={() => void save()}
+                        onReset={resetToSaved}
+                        onStart={() => void startPreview()}
+                        onOpenRun={setRunFocus}
+                    />
+                )}
+
+                {!rotError && !initialLoading && (
+                    <Card
+                        className="rot-history"
+                        title="История"
+                        hint={displayedRuns.length > 0
+                            ? (runs.length > 5 ? 'пять последних' : runsWord(displayedRuns.length))
+                            : undefined}
+                    >
+                        {displayedRuns.length > 0 ? (
+                            <HistoryList runs={displayedRuns} busyId={acting} onAsk={askAction} />
+                        ) : (
+                            <HistoryEmpty>
+                                Запусков ещё не было. Первый появится здесь после «Запустить сейчас».
+                            </HistoryEmpty>
+                        )}
+                    </Card>
+                )}
+            </div>
+
+            <aside className="rot-side" aria-label="Текущее состояние">
+                <StatusPanel
+                    scope={scope}
+                    body={rotError ? null : body}
+                    loading={initialLoading}
+                    error={rotError}
+                    resolved={resolved}
+                    matched={matched}
+                    nextAt={nextAt}
+                    waveTotal={waveTotal}
+                    activeId={activeRunId}
+                    detail={runDetail}
+                    onOpenRun={setRunFocus}
+                    rotationOn={rotationOn}
+                    featureSaving={featureSaving}
+                    featureError={featureError}
+                    onToggleFeature={on => void toggleFeature(on)}
+                    busy={activeRunId !== null && acting === activeRunId}
+                    refreshing={rotLoading}
+                    onAction={askAction}
+                    onRefresh={reload}
+                    onOpenHistory={openHistory}
                 />
-            )}
+            </aside>
 
             {confirm && (
-                <RunActionsDialog
+                <ConfirmRunDialog
                     run={confirm.run}
                     action={confirm.action}
                     onCancel={() => setConfirm(null)}
@@ -2481,16 +2404,27 @@ export default function RotationPage({ token, showMsg }: PageProps) {
                 />
             )}
 
-            {askStart && (
+            {preview && !runFocus && (
                 <StartDialog
                     server={selectedServer}
-                    channel={jobChannel || channel}
-                    policy={jobResolved}
-                    preview={shownPlan}
+                    channel={startChannel}
+                    mismatchedChannel={mismatchedChannel}
+                    preview={preview}
                     starting={starting}
                     error={startError}
-                    onCancel={() => setAskStart(false)}
-                    onConfirm={() => { void startRun(); }}
+                    onCancel={() => { setPreview(null); setStartError(''); }}
+                    onConfirm={() => void startRun()}
+                />
+            )}
+
+            {runFocus !== null && (
+                <RunDialog
+                    detail={runDetail && runDetail.run?.id === runFocus ? runDetail : null}
+                    fallback={focusRun}
+                    loading={runLoading}
+                    error={runError}
+                    at={runAt}
+                    onClose={closeRun}
                 />
             )}
         </div>

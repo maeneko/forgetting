@@ -42,6 +42,34 @@ LICENSE file in the root directory of this source tree.
 }
 .mon-range--on { background: var(--primary-container); color: var(--on-primary-container); border-color: transparent; font-weight: var(--weight-medium); }
 
+/* Стрелки карусели периодов — только на телефоне (см. @media ниже); на ≥600px их нет. */
+.mon-range-arrow { display: none; }
+
+@media (max-width: 599px) {
+    /* Период — окно ровно из двух кнопок между стрелками; сдвиг — по одной кнопке. */
+    .mon-filters { width: 100%; flex-wrap: nowrap; gap: 8px; }
+    .mon-range-arrow {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        flex: 0 0 44px;
+        width: 44px; height: 44px;
+        padding: 0;
+        color: var(--on-surface);
+        background: var(--surface-bright);
+        border: 1px solid var(--outline);
+        border-radius: 50%;
+        cursor: pointer;
+        -webkit-tap-highlight-color: transparent;
+        transition: background var(--motion-fast) var(--ease-standard);
+    }
+    .mon-range-arrow:active:not(:disabled) { background: var(--surface-container-high); }
+    .mon-range-arrow:disabled { color: var(--disabled-content); border-color: var(--outline-variant); cursor: default; }
+    /* Две кнопки делят оставшуюся ширину; padding меньше, чтобы «30 дней» влезло на 320px. */
+    .mon-filters .mon-range { flex: 1 1 0; min-width: 0; padding: 0 8px; white-space: nowrap; }
+    .mon-range--off { display: none; }
+}
+
 .mon-tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(148px, 1fr)); gap: 12px; margin-bottom: 16px; }
 .mon-tile {
     display: flex; flex-direction: column; gap: 4px;
@@ -58,6 +86,45 @@ LICENSE file in the root directory of this source tree.
 .mon-tile-total { margin-top: 6px; padding-top: 10px; border-top: 1px solid var(--outline-variant); }
 .mon-tile-meter { display: flex; flex-direction: column; gap: 4px; }
 .mon-tile-dot   { width: 8px; height: 8px; border-radius: 50%; flex: none; align-self: center; }
+
+/* «Нагрузка» на телефоне: две колонки плиток оставляли бы пустую ячейку
+   справа — карточка занимает всю ширину, а её два показателя делят строку. */
+@media (max-width: 599px) {
+    .mon-tile--load { grid-column: 1 / -1; }
+    .mon-tile--load .mon-tile-rates {
+        display: grid;
+        /* minmax(0, 1fr): длинная подпись не расширяет колонку и не вылезает за карточку */
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 12px;
+    }
+    /* В режиме «Все серверы» подпись длиннее («в среднем по N») — переносим её,
+       вместо того чтобы ломать сетку и выходить за край карточки. */
+    .mon-tile--load .mon-tile-sub { white-space: normal; }
+    /* Один вид у обоих показателей: значение, под ним подпись, под ней полоска.
+       Подпись всегда идёт своей строкой (а не «прилипает» к числу, если влезла),
+       иначе полоски начинались на разной высоте. */
+    .mon-tile--load .mon-tile-rate {
+        display: flex;
+        flex-direction: column;
+        align-items: flex-start;
+        gap: 2px;
+        min-width: 0;
+        max-width: 100%;
+    }
+    /* 1fr сверху прижимает полоску к низу колонки: если одна подпись переносится
+       на две строки, полоски всё равно начинаются на одной линии. */
+    .mon-tile--load .mon-tile-meter {
+        display: grid;
+        grid-template-rows: 1fr auto;
+        row-gap: 4px;
+        min-width: 0;
+    }
+    .mon-tile--load .mon-bar { margin: 0; }
+}
+/* На самом узком экране две колонки тесны — показатели идут столбиком. */
+@media (max-width: 359px) {
+    .mon-tile--load .mon-tile-rates { grid-template-columns: 1fr; }
+}
 
 .mon-charts { display: grid; grid-template-columns: 1fr; gap: 16px; margin-bottom: 16px; }
 @media (min-width: 1000px) {
@@ -78,9 +145,18 @@ LICENSE file in the root directory of this source tree.
 .mon-legend-item { display: inline-flex; align-items: center; gap: 6px; }
 .mon-key { display: inline-block; width: 14px; height: 3px; border-radius: var(--shape-extra-small); flex: none; }
 
-.mon-plot { position: relative; }
+.mon-plot { position: relative; touch-action: pan-y; }
 .mon-plot svg { display: block; max-width: 100%; }
-.mon-plot svg:focus-visible { border-radius: var(--shape-small); }
+/* SVG с tabIndex получает браузерную рамку фокуса — убираем её и отмечаем
+   клавиатурный фокус тонкой линией под заголовком графика. */
+.mon-plot svg[tabindex]:focus,
+.mon-plot svg[tabindex]:focus-visible { outline: none; }
+.mon-chart:has(.mon-plot svg:focus-visible) .mon-chart-title {
+    text-decoration: underline;
+    text-decoration-color: var(--primary);
+    text-decoration-thickness: 1px;
+    text-underline-offset: 3px;
+}
 .mon-grid  { stroke: var(--outline-variant); stroke-width: 1; }
 .mon-tick  { fill: var(--neutral-text); font-size: var(--body-small-size); font-family: var(--font); }
 .mon-cross { stroke: var(--outline); stroke-width: 1; }
@@ -89,13 +165,30 @@ LICENSE file in the root directory of this source tree.
 .mon-tip {
     position: absolute; pointer-events: none; z-index: 2;
     display: flex; flex-direction: column; gap: 4px;
+    max-width: calc(100% - 24px);
+    overflow-wrap: anywhere;
     background: var(--surface-container);
     border: 1px solid var(--outline-variant); border-radius: var(--shape-medium);
     padding: 8px 10px; font-size: var(--body-small-size); line-height: var(--body-small-line); color: var(--neutral-text);
 }
 .mon-tip-time { color: var(--neutral-text); }
-.mon-tip-row { display: flex; align-items: center; gap: 8px; }
-.mon-tip-row b { font-weight: var(--weight-medium); font-size: var(--label-large-size); line-height: var(--label-large-line); color: var(--on-surface); }
+.mon-tip-row { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.mon-tip-row > span:last-child { min-width: 0; overflow-wrap: anywhere; }
+.mon-tip-row b { font-weight: var(--weight-medium); font-size: var(--label-large-size); line-height: var(--label-large-line); color: var(--on-surface); white-space: nowrap; }
+
+@media (max-width: 599px) {
+    /* Узкая подсказка: значение и название ряда — в две строки, чтобы «Мбит/с» не рвался. */
+    .mon-tip-row {
+        display: grid;
+        grid-template-columns: auto minmax(0, 1fr);
+        column-gap: 8px;
+        row-gap: 1px;
+        align-items: baseline;
+    }
+    .mon-tip-row .mon-key { grid-row: 1 / span 2; align-self: center; }
+    .mon-tip-row b { grid-column: 2; }
+    .mon-tip-row > span:last-child { grid-column: 2; }
+}
 
 .mon-table-wrap { overflow-x: auto; }
 .mon-table { width: 100%; border-collapse: collapse; font-size: var(--body-medium-size); line-height: var(--body-medium-line); }
@@ -106,7 +199,7 @@ LICENSE file in the root directory of this source tree.
 
 /* Полоски процессора и памяти в плитках */
 .mon-bar { display: block; width: 100%; height: 8px; border-radius: var(--shape-extra-small); overflow: hidden; background: var(--primary-container); margin: 2px 0; }
-.mon-bar i { display: block; height: 100%; border-radius: var(--shape-extra-small); background: var(--series-1); transition: width var(--duration-medium2) var(--ease-standard); }
+.mon-bar i { display: block; height: 100%; border-radius: var(--shape-extra-small); background: var(--series-1);  }
 .mon-bar i.mon-bar--warn { background: var(--warn-dot); }
 .mon-bar i.mon-bar--bad  { background: var(--error-dot); }
 

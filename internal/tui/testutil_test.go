@@ -312,6 +312,7 @@ func fixtureModelSvc(t *testing.T, opts Options) (Model, *fakeService) {
 	m.now = fixedNow
 	m.overview = ptr(fixtureOverview())
 	m.journal = ptr(service.Journal{KeepDays: 90})
+	m.recent = ptr(fs.journal)
 	m.panel = ptr(fixtureOverview().Panel)
 	m.actions = fixtureActions()
 	m.channels = fixtureChannels()

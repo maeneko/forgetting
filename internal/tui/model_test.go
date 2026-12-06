@@ -74,6 +74,134 @@ func TestMaintenanceConfirmation(t *testing.T) {
 	}
 }
 
+func TestWideOverviewHasRailQuickColumnAndContent(t *testing.T) {
+	m := fixtureModel(t, Options{NoColor: true})
+	m.screen, m.cursor = ScreenOverview, int(ScreenOverview)
+	m.width, m.height = 120, 40
+
+	view := m.View()
+	if !strings.Contains(view, "Быстрые действия") {
+		t.Fatal("нет колонки «Быстрые действия»")
+	}
+	if strings.Contains(view, "Разделы") {
+		t.Fatal("правая колонка «Разделы» вернулась")
+	}
+	if !strings.Contains(view, "▌ 1 Обзор") {
+		t.Fatal("на «Обзоре» нет левого рельса разделов")
+	}
+	if strings.Contains(view, "Детали") {
+		t.Fatal("на «Обзоре» появилась колонка «Детали»")
+	}
+	if !strings.Contains(view, "Последние подключения") {
+		t.Fatal("на «Обзоре» нет последних подключений")
+	}
+	if !strings.Contains(view, "› Обновить") {
+		t.Fatal("курсор не виден в колонке быстрых действий")
+	}
+
+	m, _ = press(m, "down")
+	if m.quickAt != 1 {
+		t.Fatalf("стрелка не сдвинула выбор: %d", m.quickAt)
+	}
+	if !strings.Contains(m.View(), "› Перезапустить VPN") {
+		t.Fatal("курсор не перешёл на вторую строку")
+	}
+	m, _ = press(m, "down")
+	if m.quickAt != 1 {
+		t.Fatalf("курсор вышел за два быстрых действия: %d", m.quickAt)
+	}
+	if strings.Contains(m.View(), "› Каналы") {
+		t.Fatal("курсор попал в разделы вместо быстрых действий")
+	}
+}
+
+func TestNarrowOverviewHasQuickActionsAboveContent(t *testing.T) {
+	m := fixtureModel(t, Options{NoColor: true})
+	m.screen, m.cursor = ScreenOverview, int(ScreenOverview)
+	m.width, m.height = 80, 24
+
+	view := m.View()
+	if !strings.Contains(view, "Быстрые действия") {
+		t.Fatal("на 80×24 нет блока быстрых действий")
+	}
+	if strings.Contains(view, "Разделы") {
+		t.Fatal("на 80×24 появился отдельный блок «Разделы»")
+	}
+	if !strings.Contains(view, "Обновить") || !strings.Contains(view, "Перезапустить VPN") {
+		t.Fatal("на 80×24 потерялись быстрые действия")
+	}
+	for _, label := range []string{"Каналы", "Ротация", "Перенос", "Журнал", "Панель", "Обслуживание"} {
+		if !strings.Contains(view, label) {
+			t.Fatalf("на 80×24 потерялся раздел %q", label)
+		}
+	}
+	if strings.Index(view, "Быстрые действия") > strings.Index(view, "Сервисы") {
+		t.Fatal("блок быстрых действий должен стоять до статуса")
+	}
+}
+
+func TestOverviewRestartUsesServiceAction(t *testing.T) {
+	m, fs := fixtureModelSvc(t, Options{NoColor: true})
+	m.screen, m.cursor = ScreenOverview, int(ScreenOverview)
+	m.width, m.height = 80, 24
+
+	m, _ = press(m, "R")
+	if m.confirm == nil || m.confirm.kind != confirmMaintenance {
+		t.Fatalf("R не открыл подтверждение перезапуска: %+v", m.confirm)
+	}
+	m, _ = press(m, "right")
+	updated, cmd := m.Update(key("enter"))
+	m = updated.(Model)
+	m = runCmd(t, m, cmd)
+
+	fs.mu.Lock()
+	performed := append([]service.ActionID(nil), fs.performed...)
+	fs.mu.Unlock()
+	if len(performed) != 1 || performed[0] != service.ActionRestartVPN {
+		t.Fatalf("перезапуск не выполнен через Maintenance: %v", performed)
+	}
+	if !strings.Contains(m.status, "Готово") {
+		t.Fatalf("статус после перезапуска: %q", m.status)
+	}
+}
+
+func TestOverviewRestartUnavailableWhenServiceStopped(t *testing.T) {
+	m := fixtureModel(t, Options{NoColor: true})
+	m.screen, m.cursor = ScreenOverview, int(ScreenOverview)
+	m.width, m.height = 80, 24
+	m.overview.Services[0].Status = service.StatusStopped
+
+	if m.restartAvailable() {
+		t.Fatal("перезапуск доступен при остановленном сервисе")
+	}
+	m, _ = press(m, "R")
+	if m.confirm != nil {
+		t.Fatal("открылось подтверждение недоступного действия")
+	}
+	if !strings.Contains(m.status, "недоступен") {
+		t.Fatalf("статус без причины: %q", m.status)
+	}
+	if !strings.Contains(m.View(), "R недоступен") {
+		t.Fatal("нижняя панель не показывает недоступность R")
+	}
+}
+
+func TestRecentJournalErrorIsNotOverviewError(t *testing.T) {
+	m := fixtureModel(t, Options{NoColor: true})
+	m.screen, m.cursor = ScreenOverview, int(ScreenOverview)
+	m.width, m.height = 80, 24
+	m.recent = nil
+	updated, _ := m.Update(recentMsg{err: errUnavailable})
+	m = updated.(Model)
+
+	if m.err != nil || m.errs[ScreenOverview] != nil {
+		t.Fatal("ошибка журнала стала ошибкой обзора")
+	}
+	if !strings.Contains(m.View(), "журнал недоступен") {
+		t.Fatal("нет честной подписи о недоступном журнале")
+	}
+}
+
 func TestRefreshAndQuit(t *testing.T) {
 	m := fixtureModel(t, Options{NoColor: true})
 	if _, busy := press(m, "r"); !busy {

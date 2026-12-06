@@ -46,7 +46,7 @@ func TestMigratedConfigIsByteIdentical(t *testing.T) {
 		"INSERT INTO device_peers (device_id, server_id, peer_pub, ip, psk) VALUES (5, 0, 'WG', '10.9.0.5', 'PSK0'), (5, 1, 'WG', '10.9.0.9', 'PSK1')",
 		`INSERT INTO server_profiles (server_id, profile, updated_at) VALUES
 			(0, '{"name":"VPN","endpoint":"198.51.100.1:47619","server_pub":"S0","dns":["1.1.1.1"],"mtu":1376,"gen":"3.1","awg":{"Jc":"4"}}', 1),
-			(1, '{"name":"Нода","endpoint":"192.0.2.2:47619","server_pub":"S1","gen":"2"}', 1)`,
+			(1, '{"name":"Нода","endpoint":"192.0.2.2:47619","server_pub":"S1","gen":"3.1"}', 1)`,
 	} {
 		if _, err := old.db.Exec(q); err != nil {
 			t.Fatalf("%s: %v", q, err)

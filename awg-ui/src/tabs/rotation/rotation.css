@@ -3,226 +3,227 @@ Copyright (c) 2026 Ivan Vasilev
 This source code is licensed under the MIT license found in the
 LICENSE file in the root directory of this source tree.
 */
-/* Стили вкладки «Ротация». Общая система (Card, Chip, Segmented, Skeleton, EmptyState,
-   Dialog, Sheet, btn, field, table-card) — в App.css и components/ui/ui.css; здесь только
-   блоки вкладки с префиксом .rot-: область, форма политики, действующая политика и история.
+/* Стили вкладки «Ротация». Общая система (Card, Chip, Segmented, Skeleton, Dialog,
+   btn, field) — в App.css и components/ui/ui.css; здесь только одна колонка вкладки:
+   область, карточка политики с расписанием, ползунки MD3 и история запусков.
    Слоистость — тональностью поверхностей, без градиентов и декоративных полос. */
 
 .rot-page {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 320px;
+    align-items: start;
+    gap: var(--space-6);
+    width: 100%;
+    min-width: 0;
+}
+.rot-main {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-5);
+    min-width: 0;
+}
+.rot-side {
+    position: sticky;
+    top: var(--space-1);
+    align-self: start;
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-3);
+    min-width: 0;
+}
+
+.rot-muted { color: var(--neutral-text); }
+
+/* ── Верх: политика сервера, сервер, обновить ─────────────────────────────── */
+/* Блок из двух строк: заголовок с кнопкой обновления и строка выбора —
+   сегменты с пояснением слева, сервер справа. Никакого абсолютного
+   позиционирования: на узком экране части просто переносятся друг под друга. */
+.rot-top {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding: 12px 14px 14px;
+    background: var(--surface-sunken);
+    border-radius: var(--radius-inner);
+    min-width: 0;
+}
+.rot-top-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 8px var(--space-3);
+    min-width: 0;
+}
+.rot-top-title {
+    font-size: var(--title-small-size);
+    line-height: var(--title-small-line);
+    font-weight: var(--weight-medium);
+    color: var(--on-surface-variant);
+}
+.rot-top-tools {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin-left: auto;
+}
+
+.rot-top-body {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-start;
+    gap: 12px 16px;
+    min-width: 0;
+}
+.rot-top-scope {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    flex: 1 1 auto;
+    min-width: 0;
+}
+.rot-top-note {
+    margin: 0;
+    font-size: var(--body-small-size);
+    line-height: var(--body-small-line);
+    color: var(--neutral-text);
+    overflow-wrap: anywhere;
+}
+
+.rot-refresh.btn-icon {
+    width: 40px;
+    height: 40px;
+    color: var(--on-surface-variant);
+    background: var(--surface-card);
+}
+.rot-refresh.btn-icon:disabled {
+    color: var(--disabled-content);
+    background: var(--disabled-container);
+    cursor: default;
+}
+.rot-refresh.is-busy svg { animation: motion-spin .9s linear infinite; }
+
+/* ── Карточка политики ────────────────────────────────────────────────────── */
+.rot-policy { gap: var(--space-4); }
+/* Выключенная функция блокирует всю форму политики: fieldset гасит кнопки,
+   переключатели, сегменты и ползунки. Глобальный выключатель остаётся снаружи. */
+.rot-lock {
     display: flex;
     flex-direction: column;
     gap: var(--space-4);
     min-width: 0;
-}
-
-.rot-lead {
     margin: 0;
-    max-width: 78ch;
-    font-size: var(--body-large-size);
-    line-height: var(--body-large-line);
-    color: var(--on-surface-variant);
+    padding: 0;
+    border: 0;
 }
-
-.rot-note {
-    margin: 0;
-    padding: 12px 16px;
-    background: var(--surface-container);
-    border-radius: var(--shape-large);
-    font-size: var(--body-medium-size);
-    line-height: var(--body-medium-line);
-    color: var(--on-surface-variant);
+.rot-lock:disabled .rot-slider,
+.rot-lock:disabled .rot-disc {
+    opacity: .55;
 }
+.rot-policy .ui-card-head { align-items: center; }
 
-/* ── Область политики ─────────────────────────────────────────────────────── */
-.rot-scope { align-self: flex-start; }
-
-.rot-context-grid {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(220px, 320px));
-    justify-content: start;
-    gap: var(--space-3);
-}
-
-.rot-field {
+/* Причины отказа — здесь же, без второго шага и отдельной карточки. */
+.rot-inline {
     display: flex;
     flex-direction: column;
     gap: 6px;
+    padding: 12px 14px;
+    background: var(--error-container);
+    color: var(--on-error-container);
+    border-radius: var(--radius-inner);
+    animation: motion-fade var(--motion-fast) var(--ease-standard);
+}
+.rot-inline-title {
+    margin: 0;
+    font-size: var(--body-medium-size);
+    line-height: var(--body-medium-line);
+    font-weight: var(--weight-medium);
+}
+.rot-inline-list {
+    margin: 0;
+    padding-left: 18px;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    font-size: var(--body-small-size);
+    line-height: var(--body-small-line);
+}
+.rot-inline-list li { overflow-wrap: anywhere; }
+.rot-inline-list b {
+    margin-right: 6px;
+    font-weight: var(--weight-medium);
+}
+.rot-inline-text {
+    margin: 0;
+    font-size: var(--body-small-size);
+    line-height: var(--body-small-line);
+    overflow-wrap: anywhere;
+}
+
+/* Включена / выключена */
+.rot-enable {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-4);
+    padding: 10px 12px 10px 14px;
+    background: var(--surface-sunken);
+    border-radius: var(--radius-inner);
+}
+.rot-enable-text {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
     min-width: 0;
 }
-.rot-field .field { width: 100%; }
+.rot-enable-name {
+    font-size: var(--body-medium-size);
+    line-height: var(--body-medium-line);
+    font-weight: var(--weight-medium);
+    color: var(--on-surface);
+}
 
+/* ── Что менять ───────────────────────────────────────────────────────────── */
+.rot-group,
+.rot-field {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-2);
+    min-width: 0;
+}
+.rot-group { gap: 10px; }
 .rot-label {
     font-size: var(--body-small-size);
     line-height: var(--body-small-line);
     font-weight: var(--weight-medium);
     color: var(--on-surface-variant);
 }
-
-.rot-context-status {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: var(--space-2) var(--space-3);
-    min-width: 0;
-}
-.rot-context-meta {
+.rot-value {
     font-size: var(--body-small-size);
     line-height: var(--body-small-line);
-    color: var(--on-surface-variant);
+    color: var(--neutral-text);
+    font-variant-numeric: tabular-nums;
+    text-align: right;
+}
+.rot-hint {
+    margin: 0;
+    font-size: var(--body-small-size);
+    line-height: var(--body-small-line);
+    color: var(--neutral-text);
     overflow-wrap: anywhere;
 }
-
-/* ── Сетка формы и действующей политики ───────────────────────────────────── */
-.rot-grid {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr);
-    gap: var(--space-4);
-    align-items: start;
-    min-width: 0;
-}
-@media (min-width: 1000px) {
-    .rot-grid { grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); }
-}
-
-.rot-side-col {
-    display: flex;
-    flex-direction: column;
-    gap: var(--space-3);
-    min-width: 0;
-}
-.rot-side-note {
-    margin: 0;
-    padding: 0 var(--space-1);
-    max-width: 40ch;
-    font-size: var(--body-small-size);
-    line-height: var(--body-small-line);
-    color: var(--neutral-text);
-}
-@media (min-width: 1000px) {
-    .rot-side-col { position: sticky; top: var(--space-1); }
-}
-
-/* ── Форма политики ───────────────────────────────────────────────────────── */
-.rot-form {
-    display: flex;
-    flex-direction: column;
-    gap: var(--space-5);
-    min-width: 0;
-}
-
-.rot-switch-row {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: var(--space-4);
-    padding: 12px 14px 12px 16px;
-    background: var(--surface-sunken);
-    border-radius: var(--radius-inner);
-}
-.rot-switch-text {
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
-    min-width: 0;
-}
-.rot-row-name {
-    font-size: var(--body-medium-size);
-    line-height: var(--body-medium-line);
-    font-weight: var(--weight-medium);
-    color: var(--on-surface);
-}
-.rot-row-hint {
-    font-size: var(--body-small-size);
-    line-height: var(--body-small-line);
-    color: var(--neutral-text);
-}
-
-/* Переключатель: тач-цель 52×44, дорожка 44×24 внутри. */
-.rot-switch {
-    position: relative;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    flex: 0 0 auto;
-    width: 52px;
-    height: 44px;
-    padding: 0;
-    border: 0;
-    border-radius: var(--shape-full);
-    background: none;
-    cursor: pointer;
-    -webkit-tap-highlight-color: transparent;
-}
-.rot-switch-track {
-    position: relative;
-    display: block;
-    box-sizing: border-box;
-    width: 44px;
-    height: 24px;
-    border: 2px solid var(--outline);
-    border-radius: var(--shape-full);
-    background: var(--surface-container-highest);
-    transition: background var(--duration-short3) var(--ease-standard),
-                border-color var(--duration-short3) var(--ease-standard);
-}
-.rot-switch[aria-checked="true"] .rot-switch-track {
-    border-color: transparent;
-    background: var(--primary);
-}
-.rot-switch-thumb {
-    position: absolute;
-    top: 50%;
-    left: 4px;
-    width: 16px;
-    height: 16px;
-    border-radius: 50%;
-    background: var(--on-surface-variant);
-    transform: translate(0, -50%);
-    transition: transform var(--duration-short3) var(--ease-standard),
-                background var(--duration-short3) var(--ease-standard);
-}
-.rot-switch[aria-checked="true"] .rot-switch-thumb {
-    background: var(--on-primary);
-    transform: translate(16px, -50%);
-}
-.rot-switch:disabled { cursor: default; }
-.rot-switch:disabled .rot-switch-track {
-    border-color: transparent;
-    background: var(--disabled-container);
-}
-.rot-switch:disabled .rot-switch-thumb { background: var(--disabled-content); }
-
-.rot-sec {
-    display: flex;
-    flex-direction: column;
-    gap: var(--space-3);
-    min-width: 0;
-}
-.rot-sec-title {
-    font-size: var(--title-small-size);
-    line-height: var(--title-small-line);
-    font-weight: var(--weight-medium);
-    color: var(--on-surface);
-}
-.rot-sec-hint {
-    margin: 0;
-    font-size: var(--body-small-size);
-    line-height: var(--body-small-line);
-    color: var(--neutral-text);
-}
-
 .rot-preset { align-self: flex-start; }
 
-/* Свой набор: две группы чекбоксов, на телефоне — в одну колонку. */
 .rot-comps {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: var(--space-4);
+    gap: var(--space-3) var(--space-4);
+    padding-top: 2px;
 }
 .rot-comp-group {
     display: flex;
     flex-direction: column;
-    gap: var(--space-2);
+    gap: 6px;
     min-width: 0;
 }
 .rot-group-title {
@@ -260,58 +261,286 @@ LICENSE file in the root directory of this source tree.
     margin: 0;
     accent-color: var(--primary);
 }
-
-.rot-row {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: var(--space-3);
-    align-items: start;
+.rot-check--disabled,
+.rot-check--disabled:hover {
+    opacity: .55;
+    border-color: var(--outline-variant);
+    background: var(--surface-sunken);
+    color: var(--on-surface);
+    cursor: default;
 }
+.rot-check--disabled:has(input:checked) {
+    background: var(--surface-sunken);
+    color: var(--on-surface);
+}
+/* Причина блокировки — .tip-wrap на самой строке: нативный title на disabled-контроле
+   не срабатывает в части браузеров, а здесь подсказка видна и с клавиатуры (:focus-within).
+   display перекрывает .tip-wrap { display: inline-flex } — строка остаётся строкой. */
+.rot-check.tip-wrap { display: flex; }
+.rot-check.tip-wrap:focus-within::after { opacity: 1; }
 
-.rot-field--bad .field { border-color: var(--error); }
-.rot-err {
-    margin: 0;
+/* Заголовок группы: подсказка только по тексту и от левого края, чтобы не вылезти за карточку. */
+.rot-group-title.tip-wrap { width: fit-content; max-width: 100%; }
+.rot-group-title.tip-wrap::after { left: 0; transform: none; }
+
+/* ── Расписание: раскрывающийся блок ──────────────────────────────────────── */
+.rot-sched { min-width: 0; }
+.rot-disc {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    width: 100%;
+    min-height: 44px;
+    padding: 10px 12px 10px 14px;
+    border: 1px solid var(--outline-variant);
+    border-radius: var(--radius-inner);
+    background: var(--surface-sunken);
+    color: var(--on-surface);
+    font-family: var(--font);
+    text-align: left;
+    cursor: pointer;
+    transition: border-color var(--motion-fast) var(--ease-standard),
+                background var(--motion-fast) var(--ease-standard);
+}
+.rot-disc:hover { border-color: var(--outline); }
+.rot-disc-title {
+    flex: none;
+    font-size: var(--body-medium-size);
+    line-height: var(--body-medium-line);
+    font-weight: var(--weight-medium);
+}
+.rot-disc-sum {
+    flex: 1 1 auto;
+    min-width: 0;
     font-size: var(--body-small-size);
     line-height: var(--body-small-line);
-    color: var(--error);
+    color: var(--neutral-text);
     overflow-wrap: anywhere;
 }
+.rot-disc svg {
+    flex: none;
+    color: var(--on-surface-variant);
+    transition: transform var(--motion-fast) var(--ease-standard);
+}
+.rot-disc[aria-expanded="true"] svg { transform: rotate(180deg); }
 
-.rot-fieldset {
+.rot-sched-body {
     display: flex;
     flex-direction: column;
-    gap: var(--space-2);
-    min-width: 0;
+    gap: var(--space-5);
+    padding: var(--space-4) 2px 2px;
+    animation: motion-fade var(--motion-fast) var(--ease-standard);
 }
-.rot-fieldset-head {
+.rot-field-head {
     display: flex;
     align-items: baseline;
     justify-content: space-between;
     gap: var(--space-3);
+    min-width: 0;
 }
-.rot-clear {
-    min-height: 32px;
-    padding: 4px 6px;
+
+/* ── Ползунки MD3 ─────────────────────────────────────────────────────────── */
+/* Трек и заливка вставлены на половину ручки (22 px): центры совпадают с тем,
+   где браузер держит центр 44-пиксельной зоны нажатия. */
+.rot-slider {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+}
+.rot-dual,
+.rot-single {
+    position: relative;
+    height: 44px;
+    margin: 2px 0 0;
+}
+
+.rot-dual-track,
+.rot-single-track {
+    position: absolute;
+    top: 50%;
+    left: 22px;
+    right: 22px;
+    height: 4px;
+    margin-top: -2px;
+    border-radius: 2px;
+    background: var(--surface-container-highest);
+    overflow: hidden;
+}
+.rot-dual-fill,
+.rot-single-fill {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    background: var(--primary);
+    border-radius: 2px;
+}
+.rot-dual-fill {
+    left: var(--from, 0%);
+    right: calc(100% - var(--to, 100%));
+}
+.rot-single-fill {
+    left: 0;
+    width: var(--to, 0%);
+}
+
+/* Нативные input друг над другом: прозрачны, кроме 44-пиксельной зоны ручки. */
+.rot-range {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 44px;
+    margin: 0;
+    padding: 0;
+    background: transparent;
+    -webkit-appearance: none;
+    appearance: none;
+    pointer-events: none;
+    z-index: 2;
+}
+.rot-range:focus { outline: none; }
+.rot-range--max { z-index: 3; }
+.rot-dual[data-active="min"] .rot-range--min,
+.rot-dual[data-active="max"] .rot-range--max { z-index: 4; }
+
+.rot-range::-webkit-slider-runnable-track {
+    height: 44px;
+    background: transparent;
     border: 0;
-    border-radius: var(--shape-small);
-    background: none;
-    color: var(--primary);
+}
+.rot-range::-webkit-slider-thumb {
+    -webkit-appearance: none;
+    appearance: none;
+    width: 44px;
+    height: 44px;
+    border: 0;
+    border-radius: 50%;
+    cursor: grab;
+    pointer-events: auto;
+    background: radial-gradient(circle, var(--primary) 0 10px, transparent 10px);
+    transition: background var(--motion-fast) var(--ease-standard);
+}
+.rot-range:active::-webkit-slider-thumb { cursor: grabbing; }
+.rot-range:focus-visible::-webkit-slider-thumb,
+.rot-range:active::-webkit-slider-thumb {
+    background:
+        radial-gradient(circle, color-mix(in srgb, var(--primary) 12%, transparent) 0 20px, transparent 20px),
+        radial-gradient(circle, var(--primary) 0 10px, transparent 10px);
+}
+
+.rot-range::-moz-range-track {
+    height: 44px;
+    background: transparent;
+    border: 0;
+}
+.rot-range::-moz-range-progress { background: transparent; }
+.rot-range::-moz-range-thumb {
+    width: 44px;
+    height: 44px;
+    border: 0;
+    border-radius: 50%;
+    cursor: grab;
+    pointer-events: auto;
+    background: radial-gradient(circle, var(--primary) 0 10px, transparent 10px);
+    transition: background var(--motion-fast) var(--ease-standard);
+}
+.rot-range:active::-moz-range-thumb { cursor: grabbing; }
+.rot-range:focus-visible::-moz-range-thumb,
+.rot-range:active::-moz-range-thumb {
+    background:
+        radial-gradient(circle, color-mix(in srgb, var(--primary) 12%, transparent) 0 20px, transparent 20px),
+        radial-gradient(circle, var(--primary) 0 10px, transparent 10px);
+}
+
+@media (hover: hover) {
+    .rot-range::-webkit-slider-thumb:hover {
+        background:
+            radial-gradient(circle, color-mix(in srgb, var(--primary) 8%, transparent) 0 20px, transparent 20px),
+            radial-gradient(circle, var(--primary) 0 10px, transparent 10px);
+    }
+    .rot-range::-moz-range-thumb:hover {
+        background:
+            radial-gradient(circle, color-mix(in srgb, var(--primary) 8%, transparent) 0 20px, transparent 20px),
+            radial-gradient(circle, var(--primary) 0 10px, transparent 10px);
+    }
+}
+
+/* Подпись значения над активной ручкой. */
+.rot-bubble-rail {
+    position: absolute;
+    top: -22px;
+    left: 22px;
+    right: 22px;
+    height: 0;
+    pointer-events: none;
+}
+.rot-bubble {
+    position: absolute;
+    bottom: 0;
+    left: clamp(22px, var(--pos, 0%), calc(100% - 22px));
+    transform: translateX(-50%);
+    padding: 2px 8px;
+    border-radius: var(--radius-pill);
+    background: var(--inverse-surface);
+    color: var(--inverse-on-surface);
     font-family: var(--font);
     font-size: var(--body-small-size);
     line-height: var(--body-small-line);
-    font-weight: var(--weight-medium);
-    cursor: pointer;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
 }
 
+.rot-range-legend {
+    display: flex;
+    justify-content: space-between;
+    gap: var(--space-3);
+    padding: 0 2px;
+    font-size: var(--body-small-size);
+    line-height: var(--body-small-line);
+    color: var(--neutral-text);
+    font-variant-numeric: tabular-nums;
+}
+.rot-range-legend b {
+    font-weight: var(--weight-medium);
+    color: var(--on-surface-variant);
+}
+
+/* Шкала волн: подписи стоят под центрами ручки. */
+.rot-scale {
+    position: relative;
+    height: 16px;
+    margin: 0 22px;
+}
+.rot-scale span {
+    position: absolute;
+    top: 0;
+    left: var(--pos, 0%);
+    transform: translateX(-50%);
+    font-size: 12px;
+    line-height: 16px;
+    color: var(--neutral-text);
+    font-variant-numeric: tabular-nums;
+}
+.rot-scale span.is-on { color: var(--on-surface-variant); }
+
+/* ── Дни и часы — чипы, время-интервал они не задают ──────────────────────── */
 .rot-pills {
     display: flex;
     flex-wrap: wrap;
     gap: 6px;
 }
+.rot-pills--days {
+    display: grid;
+    grid-template-columns: repeat(7, minmax(0, 1fr));
+}
+.rot-pills--hours {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(38px, 1fr));
+}
 .rot-pill {
-    min-width: 44px;
+    min-width: 0;
     height: 40px;
-    padding: 0 12px;
+    padding: 0 8px;
     border: 1px solid var(--outline-variant);
     border-radius: var(--radius-pill);
     background: var(--surface-card);
@@ -332,55 +561,431 @@ LICENSE file in the root directory of this source tree.
     background: var(--primary-container);
     color: var(--on-primary-container);
 }
-.rot-pills--days .rot-pill { min-width: 48px; }
-.rot-pills--hours {
-    display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(44px, 1fr));
+.rot-clear {
+    min-height: 32px;
+    padding: 4px 6px;
+    border: 0;
+    border-radius: var(--shape-small);
+    background: none;
+    color: var(--primary);
+    font-family: var(--font);
+    font-size: var(--body-small-size);
+    line-height: var(--body-small-line);
+    font-weight: var(--weight-medium);
+    cursor: pointer;
 }
 
-.rot-cohort-row {
+.rot-err {
+    margin: 0;
+    font-size: var(--body-small-size);
+    line-height: var(--body-small-line);
+    color: var(--error);
+    overflow-wrap: anywhere;
+}
+
+/* ── Сохранение ───────────────────────────────────────────────────────────── */
+.rot-foot {
     display: flex;
     align-items: center;
+    justify-content: space-between;
     flex-wrap: wrap;
-    gap: var(--space-4);
+    gap: var(--space-3);
+    padding-top: var(--space-3);
+    border-top: 1px solid var(--outline-variant);
 }
-.rot-cohort-field { width: 140px; flex: none; }
-.rot-cohort-hint {
-    flex: 1 1 220px;
-    margin: 0;
+.rot-foot-msg {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    min-width: 0;
+}
+.rot-dirty {
     font-size: var(--body-small-size);
     line-height: var(--body-small-line);
     color: var(--neutral-text);
 }
-
-.rot-save {
-    display: flex;
-    flex-direction: column;
-    gap: var(--space-2);
-    padding-top: var(--space-1);
-}
-.rot-save-btns {
+.rot-foot-btns {
     display: flex;
     align-items: center;
-    justify-content: flex-end;
-    flex-wrap: wrap;
     gap: var(--space-2);
+    margin-left: auto;
 }
 
-/* ── Действующая политика ─────────────────────────────────────────────────── */
-.rot-resolved {
+/* ── Диалоги запуска ──────────────────────────────────────────────────────── */
+.rot-facts {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: var(--space-2);
+}
+.rot-fact {
     display: flex;
     flex-direction: column;
-    gap: var(--space-4);
+    gap: 2px;
+    padding: 10px 12px;
+    background: var(--surface-sunken);
+    border-radius: var(--radius-inner);
     min-width: 0;
 }
-.rot-resolved-head {
+.rot-fact-label {
+    font-size: var(--body-small-size);
+    line-height: var(--body-small-line);
+    color: var(--neutral-text);
+}
+.rot-fact-value {
+    font-size: var(--body-medium-size);
+    line-height: var(--body-medium-line);
+    color: var(--on-surface);
+    overflow-wrap: anywhere;
+}
+.rot-warn {
+    margin: 0;
+    padding: 10px 12px;
+    background: var(--tertiary-container);
+    color: var(--on-tertiary-container);
+    border-radius: var(--radius-inner);
+    font-size: var(--body-small-size);
+    line-height: var(--body-small-line);
+    overflow-wrap: anywhere;
+}
+.rot-comp-chips {
     display: flex;
     flex-wrap: wrap;
     gap: 6px;
+    min-width: 0;
 }
 
-/* Ближайший запуск — единственный сильный акцент на экране: тон primary-container. */
+.rot-live-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-2);
+}
+.rot-live-count {
+    margin-left: auto;
+    font-size: var(--body-small-size);
+    line-height: var(--body-small-line);
+    color: var(--neutral-text);
+    font-variant-numeric: tabular-nums;
+}
+
+.rot-bar {
+    display: flex;
+    gap: 3px;
+    height: 12px;
+    padding: 2px;
+    border-radius: var(--radius-pill);
+    overflow: hidden;
+    background: var(--surface-container-highest);
+}
+.rot-bar-seg {
+    display: block;
+    min-width: 3px;
+    border-radius: var(--radius-pill);
+}
+.rot-bar-seg.is-ok      { background: var(--success-dot); }
+.rot-bar-seg.is-applied { background: var(--primary); }
+.rot-bar-seg.is-warn    { background: var(--warn-dot); }
+.rot-bar-seg.is-error   { background: var(--error-dot); }
+.rot-bar-seg.is-pending { background: var(--neutral-dot); }
+
+.rot-stats {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 6px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+}
+.rot-stat {
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+    padding: 8px 10px;
+    background: var(--surface-sunken);
+    border-radius: var(--radius-inner);
+    min-width: 0;
+}
+.rot-stat-value {
+    font-size: var(--title-medium-size);
+    line-height: var(--title-medium-line);
+    font-weight: var(--weight-medium);
+    color: var(--on-surface);
+    font-variant-numeric: tabular-nums;
+}
+.rot-stat-label {
+    display: flex;
+    align-items: baseline;
+    gap: 5px;
+    font-size: 12px;
+    line-height: 16px;
+    color: var(--neutral-text);
+    overflow-wrap: anywhere;
+}
+.rot-dot {
+    flex: none;
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--neutral-dot);
+}
+.rot-dot.is-ok      { background: var(--success-dot); }
+.rot-dot.is-applied { background: var(--primary); }
+.rot-dot.is-warn    { background: var(--warn-dot); }
+.rot-dot.is-error   { background: var(--error-dot); }
+.rot-dot.is-pending { background: var(--neutral-dot); }
+
+.rot-devices {
+    display: flex;
+    flex-direction: column;
+    max-height: 212px;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    min-width: 0;
+}
+.rot-device {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px var(--space-2);
+    padding: 8px 2px;
+    min-width: 0;
+}
+.rot-device + .rot-device { border-top: 1px solid var(--outline-variant); }
+.rot-device-id {
+    font-family: var(--mono);
+    font-size: var(--body-small-size);
+    line-height: var(--body-small-line);
+    color: var(--on-surface);
+}
+.rot-device-time {
+    margin-left: auto;
+    font-size: 12px;
+    line-height: 16px;
+    color: var(--neutral-text);
+    font-variant-numeric: tabular-nums;
+    overflow-wrap: anywhere;
+}
+.rot-device-error {
+    flex-basis: 100%;
+    margin: 0;
+    font-size: var(--body-small-size);
+    line-height: var(--body-small-line);
+    color: var(--error);
+    overflow-wrap: anywhere;
+}
+
+/* ── История ──────────────────────────────────────────────────────────────── */
+.rot-runs {
+    display: flex;
+    flex-direction: column;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    min-width: 0;
+}
+.rot-run {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px 10px;
+    padding: 9px 2px;
+    border-top: 1px solid var(--outline-variant);
+    min-width: 0;
+}
+.rot-run:first-child { border-top: 0; padding-top: 2px; }
+.rot-run-head {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+}
+.rot-run-id {
+    font-family: var(--mono);
+    font-size: var(--body-small-size);
+    line-height: var(--body-small-line);
+    color: var(--on-surface-variant);
+    min-width: 2.2em;
+}
+.rot-run-wave {
+    font-size: var(--body-small-size);
+    line-height: var(--body-small-line);
+    color: var(--neutral-text);
+    font-variant-numeric: tabular-nums;
+}
+.rot-run-time {
+    font-size: var(--body-small-size);
+    line-height: var(--body-small-line);
+    color: var(--neutral-text);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+}
+.rot-run-comps {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+    margin-left: auto;
+}
+.rot-run-comps .ui-chip { padding: 2px 8px; }
+.rot-run-comps.rot-muted { font-size: var(--body-small-size); }
+.rot-run-acts {
+    display: flex;
+    gap: 2px;
+}
+.rot-run-btn.btn {
+    height: 32px;
+    padding: 0 10px;
+    font-size: var(--body-small-size);
+    line-height: var(--body-small-line);
+}
+.rot-run-btn--danger { color: var(--error); }
+.rot-run-error {
+    flex-basis: 100%;
+    margin: 0;
+    font-size: var(--body-small-size);
+    line-height: var(--body-small-line);
+    color: var(--error);
+    overflow-wrap: anywhere;
+}
+
+.rot-history-empty {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin: 0;
+    font-size: var(--body-small-size);
+    line-height: var(--body-small-line);
+    color: var(--neutral-text);
+    overflow-wrap: anywhere;
+}
+.rot-history-empty svg { flex: none; color: var(--neutral-dot); }
+
+/* ── Правая колонка: текущее состояние ───────────────────────────────────── */
+.rot-side-card { gap: var(--space-3); }
+.rot-side-state {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+.rot-side-hint {
+    margin: 0;
+    font-size: var(--body-small-size);
+    line-height: var(--body-small-line);
+    color: var(--neutral-text);
+    overflow-wrap: anywhere;
+}
+.rot-side-note {
+    margin: 0;
+    padding: 8px 10px;
+    background: var(--surface-sunken);
+    border-radius: var(--radius-inner);
+    font-size: var(--body-small-size);
+    line-height: var(--body-small-line);
+    color: var(--on-surface-variant);
+    overflow-wrap: anywhere;
+}
+/* Пары — таблица на волосяных линиях: у каждой строки есть линия сверху,
+   у блока — линия снизу, между строками gap нет. Строка ровно 33 px
+   (1 px линия + 8 px + строка текста 16 px + 8 px), подпись и значение
+   набраны одинаково (12/16) и выровнены по центру строки, поэтому от линии
+   до текста и от текста до линии всегда 8 px — пара стоит ровно посередине
+   между полосками, а длинное значение переносится, не прилипая к линиям. */
+.ui-kv.rot-side-kv {
+    gap: 0;
+    border-bottom: 1px solid var(--outline-variant);
+}
+.rot-side-kv .ui-kv-row {
+    display: grid;
+    grid-template-columns: 108px minmax(0, 1fr);
+    align-items: center;
+    column-gap: var(--space-3);
+    padding: var(--space-2) 0;
+    border-top: 1px solid var(--outline-variant);
+}
+/* Первая пара тоже начинается линией — без неё её текст не «между» линиями. */
+.rot-side-kv .ui-kv-row:first-child {
+    border-top: 1px solid var(--outline-variant);
+}
+.rot-side-kv .ui-kv-row dt {
+    min-width: 0;
+    white-space: normal;
+}
+.rot-side-kv .ui-kv-row dd {
+    min-width: 0;
+    text-align: left;
+    overflow-wrap: anywhere;
+    font-size: var(--body-small-size);
+    line-height: var(--body-small-line);
+}
+/* Линия снизу уже закрывает таблицу — у секции под ней вторая не нужна. */
+.rot-side-kv + .rot-side-sec {
+    border-top: 0;
+    padding-top: 0;
+}
+/* ── Глобальный выключатель функции ───────────────────────────────────────── */
+/* Строка в правой карточке «Текущее состояние»: подпись и пояснение слева,
+   общий Switch справа. Выключенное состояние — тёплый статус, не ошибка. */
+.rot-side-feature {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding: 12px;
+    background: var(--surface-sunken);
+    border: 1px solid transparent;
+    border-radius: var(--radius-inner);
+    min-width: 0;
+    transition: border-color var(--motion-fast) var(--ease-standard);
+}
+.rot-side-feature--off {
+    border-color: color-mix(in srgb, var(--tertiary) 45%, var(--outline-variant));
+}
+.rot-side-feature-main {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-3);
+    min-width: 0;
+}
+.rot-side-feature-text {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+}
+.rot-side-feature-name {
+    font-size: var(--body-medium-size);
+    line-height: var(--body-medium-line);
+    font-weight: var(--weight-medium);
+    color: var(--on-surface);
+}
+.rot-feature-status {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin: 0;
+    padding: 8px 12px;
+    background: var(--tertiary-container);
+    color: var(--on-tertiary-container);
+    border-radius: var(--radius-inner);
+    font-size: var(--body-small-size);
+    line-height: var(--body-small-line);
+    font-weight: var(--weight-medium);
+    overflow-wrap: anywhere;
+    animation: motion-fade var(--motion-fast) var(--ease-standard);
+}
+.rot-feature-status::before {
+    content: '';
+    flex: none;
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: currentColor;
+    opacity: .7;
+}
+
+/* Следующий запуск — единственный сильный акцент в правой колонке. */
 .rot-next {
     display: flex;
     flex-direction: column;
@@ -414,468 +1019,140 @@ LICENSE file in the root directory of this source tree.
     font-variant-numeric: tabular-nums;
 }
 
-.rot-comp-block {
+.rot-side-sec {
     display: flex;
     flex-direction: column;
-    gap: var(--space-2);
-    min-width: 0;
-}
-.rot-comp-chips {
-    display: flex;
-    flex-wrap: wrap;
     gap: 6px;
+    padding-top: var(--space-3);
+    border-top: 1px solid var(--outline-variant);
     min-width: 0;
 }
-
-/* ── Запуск: карточка, план, прогресс ─────────────────────────────────────── */
-.rot-start .ui-card-actions { flex-shrink: 0; }
-.rot-start-body {
-    display: flex;
-    flex-direction: column;
-    gap: var(--space-4);
-    min-width: 0;
+.rot-side-sec-title {
+    font-size: var(--body-small-size);
+    line-height: var(--body-small-line);
+    font-weight: var(--weight-medium);
+    color: var(--on-surface-variant);
 }
-
-.rot-start-target {
+.rot-side-sec-head {
     display: flex;
-    flex-wrap: wrap;
     align-items: center;
-    gap: var(--space-2) var(--space-4);
-    min-width: 0;
-}
-.rot-start-target-text {
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
-    min-width: 0;
-}
-.rot-start-name {
-    font-size: var(--title-medium-size);
-    line-height: var(--title-medium-line);
-    font-weight: var(--weight-medium);
-    color: var(--on-surface);
-    overflow-wrap: anywhere;
-}
-.rot-start-sub {
-    font-size: var(--body-small-size);
-    line-height: var(--body-small-line);
-    color: var(--neutral-text);
-    overflow-wrap: anywhere;
-}
-.rot-start-target > .ui-status { margin-left: auto; }
-
-.rot-start-channel-note {
-    margin: 0;
-    padding: 10px 14px;
-    background: var(--tertiary-container);
-    color: var(--on-tertiary-container);
-    border-radius: var(--radius-inner);
-    font-size: var(--body-small-size);
-    line-height: var(--body-small-line);
-    overflow-wrap: anywhere;
-}
-
-/* Что панель умеет и не умеет на канале: два столбца, на телефоне — друг под другом. */
-.rot-matrix {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
-    gap: var(--space-3) var(--space-4);
-    min-width: 0;
-}
-.rot-matrix-col {
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
-    min-width: 0;
-}
-.rot-matrix-title {
-    font-size: var(--body-small-size);
-    line-height: var(--body-small-line);
-    color: var(--neutral-text);
-}
-.rot-chip-off { opacity: .6; }
-
-.rot-start-blocked {
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
-    padding: 12px 14px;
-    background: var(--surface-sunken);
-    border-radius: var(--radius-inner);
-    min-width: 0;
-}
-.rot-start-blocked-title {
-    margin: 0;
-    font-size: var(--body-medium-size);
-    line-height: var(--body-medium-line);
-    font-weight: var(--weight-medium);
-    color: var(--on-surface);
-}
-.rot-start-blocked-text {
-    margin: 0;
-    font-size: var(--body-small-size);
-    line-height: var(--body-small-line);
-    color: var(--on-surface-variant);
-    overflow-wrap: anywhere;
-}
-
-.rot-blocked-list {
-    margin: 0;
-    padding-left: 18px;
-    display: flex;
-    flex-direction: column;
-    gap: 4px;
-    font-size: var(--body-small-size);
-    line-height: var(--body-small-line);
-    color: var(--on-surface-variant);
-}
-.rot-blocked-item {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 2px 8px;
-    overflow-wrap: anywhere;
-}
-.rot-blocked-comp {
-    font-weight: var(--weight-medium);
-    color: var(--on-surface);
-}
-.rot-blocked-reason { min-width: 0; }
-
-.rot-plan-body,
-.rot-live-body {
-    display: flex;
-    flex-direction: column;
-    gap: var(--space-4);
-    min-width: 0;
-}
-
-.rot-verdict {
-    display: flex;
-    flex-direction: column;
-    align-items: flex-start;
-    gap: 6px;
-    padding: 12px 14px;
-    background: var(--surface-sunken);
-    border-radius: var(--radius-inner);
-}
-.rot-verdict-text {
-    margin: 0;
-    font-size: var(--body-small-size);
-    line-height: var(--body-small-line);
-    color: var(--on-surface-variant);
-}
-.rot-verdict-stale {
-    margin: 0;
-    font-size: var(--body-small-size);
-    line-height: var(--body-small-line);
-    color: var(--neutral-text);
-}
-
-.rot-blocked {
-    display: flex;
-    flex-direction: column;
+    justify-content: space-between;
     gap: var(--space-2);
-    min-width: 0;
 }
-
-/* Прогресс: полоса по состояниям устройств и счётчики. Цвета — только статусные роли. */
-.rot-live-head {
-    display: flex;
-    flex-wrap: wrap;
+.rot-side-busy {
+    display: inline-flex;
     align-items: center;
-    gap: var(--space-2);
-}
-.rot-live-count {
-    margin-left: auto;
-    font-size: var(--body-small-size);
-    line-height: var(--body-small-line);
-    color: var(--neutral-text);
-    font-variant-numeric: tabular-nums;
-}
-
-.rot-bar {
-    display: flex;
-    gap: 3px;
-    height: 14px;
-    padding: 3px;
-    border-radius: var(--radius-pill);
-    overflow: hidden;
-    background: var(--surface-container-highest);
-}
-.rot-bar-seg {
-    display: block;
-    min-width: 3px;
-    border-radius: var(--radius-pill);
-    transition: flex-grow var(--motion-base) var(--ease-standard);
-}
-.rot-bar-seg.is-ok      { background: var(--success-dot); }
-.rot-bar-seg.is-applied { background: var(--primary); }
-.rot-bar-seg.is-warn    { background: var(--warn-dot); }
-.rot-bar-seg.is-error   { background: var(--error-dot); }
-.rot-bar-seg.is-pending { background: var(--neutral-dot); }
-
-.rot-counters {
-    display: grid;
-    grid-template-columns: repeat(5, minmax(0, 1fr));
-    gap: var(--space-2);
-    margin: 0;
-    padding: 0;
-    list-style: none;
-}
-.rot-counter {
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
-    padding: 10px 12px;
-    background: var(--surface-sunken);
-    border-radius: var(--radius-inner);
-    min-width: 0;
-}
-.rot-counter-value {
-    font-size: var(--title-medium-size);
-    line-height: var(--title-medium-line);
-    font-weight: var(--weight-medium);
-    color: var(--on-surface);
-    font-variant-numeric: tabular-nums;
-}
-.rot-counter-label {
-    display: flex;
-    align-items: baseline;
     gap: 6px;
     font-size: var(--body-small-size);
     line-height: var(--body-small-line);
     color: var(--neutral-text);
-    overflow-wrap: anywhere;
 }
-.rot-counter-dot {
+.rot-side-busy::before {
+    content: '';
     flex: none;
     width: 6px;
     height: 6px;
     border-radius: 50%;
-    background: var(--neutral-dot);
+    background: var(--primary);
+    animation: motion-pulse 1.4s var(--ease-standard) infinite;
 }
-.rot-counter-dot.is-ok      { background: var(--success-dot); }
-.rot-counter-dot.is-applied { background: var(--primary); }
-.rot-counter-dot.is-warn    { background: var(--warn-dot); }
-.rot-counter-dot.is-error   { background: var(--error-dot); }
-.rot-counter-dot.is-pending { background: var(--neutral-dot); }
-
-.rot-devices {
-    display: flex;
-    flex-direction: column;
-    margin: 0;
-    padding: 0;
-    list-style: none;
-    min-width: 0;
-}
-.rot-device {
-    display: flex;
-    flex-direction: column;
-    gap: 4px;
-    padding: 10px 2px;
-    min-width: 0;
-}
-.rot-device + .rot-device { border-top: 1px solid var(--outline-variant); }
-.rot-device-head {
+.rot-side-actions {
     display: flex;
     flex-wrap: wrap;
-    align-items: center;
-    gap: var(--space-2);
-    min-width: 0;
-}
-.rot-device-id {
-    font-family: var(--mono);
-    font-size: var(--body-small-size);
-    line-height: var(--body-small-line);
-    color: var(--on-surface);
-}
-.rot-device-time {
-    margin-left: auto;
-    font-size: var(--body-small-size);
-    line-height: var(--body-small-line);
-    color: var(--neutral-text);
-    font-variant-numeric: tabular-nums;
-    overflow-wrap: anywhere;
-}
-.rot-device-error {
-    margin: 0;
-    font-size: var(--body-small-size);
-    line-height: var(--body-small-line);
-    color: var(--error);
-    overflow-wrap: anywhere;
-}
-.rot-live-wait {
-    display: flex;
-    flex-direction: column;
     gap: var(--space-2);
 }
-.rot-poll-note {
-    margin: 0;
+.rot-side-actions .btn {
+    height: 36px;
+    padding: 0 14px;
     font-size: var(--body-small-size);
     line-height: var(--body-small-line);
-    color: var(--neutral-text);
-    font-variant-numeric: tabular-nums;
 }
+.rot-side-actions .btn:has(> svg:first-child) {
+    padding-left: 12px;
+    padding-right: 12px;
+}
+.rot-side-refresh.is-busy svg { animation: motion-spin .9s linear infinite; }
 
-.rot-confirm-comps {
+.rot-side-run-head {
     display: flex;
+    align-items: center;
     flex-wrap: wrap;
     gap: 6px;
 }
-
-/* ── История запусков: таблица ────────────────────────────────────────────── */
-.rot-table-wrap {
-    background: var(--surface-sunken);
-    border-color: transparent;
-    border-radius: var(--radius-inner);
-}
-.rot-table { min-width: 760px; }
-.rot-table th { padding-top: 10px; padding-bottom: 10px; }
-.rot-table td { padding-top: 10px; padding-bottom: 10px; }
-
-.rot-run-id {
-    display: block;
+.rot-side-run-id {
     font-family: var(--mono);
     font-size: var(--body-small-size);
     line-height: var(--body-small-line);
-    color: var(--on-surface);
+    color: var(--neutral-text);
 }
-.rot-run-policy {
-    display: block;
+.rot-side-meta {
+    margin: 0;
     font-size: var(--body-small-size);
     line-height: var(--body-small-line);
     color: var(--neutral-text);
-    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
+    overflow-wrap: anywhere;
 }
-.rot-run-cohort { font-variant-numeric: tabular-nums; }
-.rot-muted { color: var(--neutral-text); }
-
-.rot-time {
-    display: block;
+.rot-side-progress {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 6px;
+    margin: 0;
+}
+.rot-side-progress > div {
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+    padding: 8px 10px;
+    background: var(--surface-sunken);
+    border-radius: var(--radius-inner);
+    min-width: 0;
+}
+.rot-side-progress dt {
     font-size: var(--body-small-size);
     line-height: var(--body-small-line);
+    color: var(--neutral-text);
+}
+.rot-side-progress dd {
+    margin: 0;
+    font-size: var(--title-medium-size);
+    line-height: var(--title-medium-line);
+    font-weight: var(--weight-medium);
+    color: var(--on-surface);
     font-variant-numeric: tabular-nums;
-    white-space: nowrap;
 }
-.rot-time--sub { color: var(--neutral-text); }
-
-.rot-mini-chips {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 4px;
-}
-.rot-mini-chips .ui-chip { padding: 2px 8px; }
-
-.rot-run-actions {
-    display: flex;
-    justify-content: flex-end;
-    gap: 2px;
-}
-.rot-run-btn.btn {
-    height: 32px;
+.rot-bar--side { height: 10px; }
+.rot-side-open.btn {
+    align-self: flex-start;
+    height: 36px;
     padding: 0 10px;
     font-size: var(--body-small-size);
-    line-height: var(--body-small-line);
 }
-.rot-run-btn--danger { color: var(--error); }
-
-.rot-run-error td {
-    padding-top: 8px;
-    padding-bottom: 10px;
-    background: var(--error-container);
-    color: var(--on-error-container);
-    font-size: var(--body-small-size);
-    line-height: var(--body-small-line);
-    overflow-wrap: anywhere;
-}
-
-/* ── История запусков: карточки телефона ──────────────────────────────────── */
-.rot-runs {
+.rot-side-skel {
     display: flex;
     flex-direction: column;
-    gap: var(--space-3);
+    gap: 10px;
 }
-.rot-run-card {
-    display: flex;
-    flex-direction: column;
-    gap: var(--space-3);
-    padding: var(--space-4);
-    background: var(--surface-sunken);
-    border-radius: var(--radius-inner);
-    min-width: 0;
-}
-.rot-run-card-head {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 6px;
-}
-.rot-run-card-id {
-    margin-right: auto;
-    font-family: var(--mono);
-    font-size: var(--body-small-size);
-    line-height: var(--body-small-line);
-    color: var(--neutral-text);
-}
-.rot-run-card-time {
-    margin: 0;
-    font-size: var(--body-small-size);
-    line-height: var(--body-small-line);
-    color: var(--on-surface-variant);
-    font-variant-numeric: tabular-nums;
-    overflow-wrap: anywhere;
-}
-.rot-run-card-meta {
-    display: flex;
-    flex-wrap: wrap;
-    gap: var(--space-3);
-    font-size: var(--body-small-size);
-    line-height: var(--body-small-line);
-    color: var(--neutral-text);
-    font-variant-numeric: tabular-nums;
-}
-.rot-run-card-empty {
-    margin: 0;
-    font-size: var(--body-small-size);
-    line-height: var(--body-small-line);
-    color: var(--neutral-text);
-}
-.rot-run-card-error {
-    margin: 0;
-    font-size: var(--body-small-size);
-    line-height: var(--body-small-line);
-    color: var(--error);
-    overflow-wrap: anywhere;
+.rot-side-card .ui-empty { padding: var(--space-6) var(--space-2); }
+
+@media (max-width: 360px) {
+    /* Узкий телефон: подпись и значение друг под другом, отступы строки те же —
+       пара остаётся ровно между линиями, строка растёт по содержимому. */
+    .rot-side-kv .ui-kv-row {
+        grid-template-columns: minmax(0, 1fr);
+        row-gap: 2px;
+        align-items: start;
+    }
 }
 
-/* ── Нижний лист действий ─────────────────────────────────────────────────── */
-.rot-sheet-note {
-    margin: 0;
-    font-size: var(--body-small-size);
-    line-height: var(--body-small-line);
-    color: var(--neutral-text);
-    overflow-wrap: anywhere;
-}
-.rot-sheet-actions {
-    display: flex;
-    flex-direction: column;
-    gap: var(--space-2);
-    padding-top: var(--space-2);
-}
-
-/* ── Загрузка ─────────────────────────────────────────────────────────────── */
+/* ── Загрузка и служебное ─────────────────────────────────────────────────── */
 .rot-skel {
     display: flex;
     flex-direction: column;
-    gap: var(--space-4);
+    gap: var(--space-5);
 }
-.rot-skel-body {
-    display: flex;
-    flex-direction: column;
-    gap: var(--space-3);
-}
+.rot-load-error { gap: var(--space-3); }
 
-/* ── Общее ────────────────────────────────────────────────────────────────── */
 .rot-sr {
     position: absolute;
     width: 1px;
@@ -888,57 +1165,90 @@ LICENSE file in the root directory of this source tree.
     border: 0;
 }
 
-/* Появление блоков: короткий подъём, без «пружины». */
-@keyframes rot-rise {
-    from { opacity: 0; transform: translateY(6px); }
-    to   { opacity: 1; transform: none; }
+@media (max-width: 1024px) {
+    .rot-page { grid-template-columns: minmax(0, 1fr); }
+    .rot-side { position: static; width: 100%; }
 }
-.rot-page > * {
-    animation: rot-rise var(--duration-medium2) var(--ease-emphasized-decelerate) backwards;
-}
-.rot-page > *:nth-child(2) { animation-delay: 40ms; }
-.rot-page > *:nth-child(3) { animation-delay: 80ms; }
-.rot-page > *:nth-child(4) { animation-delay: 120ms; }
 
-/* ── Телефон (< 600): одна колонка, крупные тач-цели ─────────────────────── */
+/* ── Телефон (< 600): одна колонка, тач-цели 44 px ────────────────────────── */
 @media (max-width: 599px) {
-    .rot-page { gap: 12px; }
-    .rot-lead {
-        font-size: var(--body-medium-size);
-        line-height: var(--body-medium-line);
+    /* На телефоне «Текущее состояние» — первым: это ответ на вопрос «что сейчас»,
+       а политика и история ниже. Разметка одна на все ширины, поэтому порядок
+       задаётся потоком: flex-колонка вместо сетки и order у боковой карточки.
+       align-items: stretch обязателен — базовый .rot-page выравнивает по началу,
+       а в колонке это сжало бы .rot-main до ширины содержимого. */
+    .rot-page {
+        display: flex;
+        flex-direction: column;
+        align-items: stretch;
+        gap: 12px;
+    }
+    .rot-side {
+        order: -1;
+        width: 100%;
+        position: static;
+    }
+    /* Ошибка загрузки: сообщение с «Повторить» уже стоит в основной колонке,
+       а карточка «Нет данных» повторяет ту же ошибку второй раз. На телефоне,
+       где они идут друг под другом, дубль убираем — на десктопе он в своей колонке. */
+    .rot-page:has(> .rot-main > .rot-load-error) > .rot-side {
+        display: none;
     }
 
-    .rot-scope,
-    .rot-preset { width: 100%; align-self: stretch; }
-    .rot-scope .ui-segment,
-    .rot-preset .ui-segment { flex: 1; padding: 0 8px; }
+    /* Обновить — иконкой справа сверху; слово состояния остаётся видимым,
+       но при нехватке места переносится на вторую строку, не наезжая на сегменты. */
+    .rot-top { padding: 10px 10px 12px; }
+    .rot-top-body { flex-direction: column; align-items: stretch; gap: 10px; }
+    .rot-top-scope { flex: 0 0 auto; gap: 6px; }
+    .rot-refresh.btn-icon { width: 44px; height: 44px; }
 
-    .rot-context-grid { grid-template-columns: minmax(0, 1fr); }
-    .rot-row { grid-template-columns: minmax(0, 1fr); }
+    /* Выключатель функции: тот же 44-пиксельный Switch, пояснение переносится. */
+    .rot-side-feature { padding: 10px 12px; }
+    .rot-side-feature-main { gap: 12px; }
+
+    .rot-policy .ui-card-head { flex-wrap: wrap; row-gap: 12px; }
+    .rot-policy .ui-card-actions { width: 100%; }
+    .rot-policy .ui-card-actions .btn { width: 100%; height: 44px; }
+    .rot-page .btn { height: 44px; }
+
     .rot-comps { grid-template-columns: minmax(0, 1fr); gap: var(--space-3); }
 
-    .rot-cohort-field { width: 100%; }
-    .rot-cohort-hint { flex-basis: 100%; }
+    .rot-sched-body { padding-top: var(--space-3); }
 
-    .rot-save-btns { flex-direction: column; align-items: stretch; }
-    .rot-save-btns .btn { width: 100%; }
+    .rot-foot { align-items: stretch; }
+    .rot-foot-btns { flex-direction: row-reverse; }
+    .rot-foot-btns .btn { flex: 1 1 auto; }
 
-    /* В шапке области подпись кнопки съедала место подсказке — на телефоне остаётся иконка. */
-    .rot-refresh.btn { width: 44px; height: 44px; padding: 0; }
-    .rot-refresh-label { display: none; }
-
-    /* Запуск: на телефоне заголовок, содержимое и действия идут в этом порядке,
-       кнопки — крупные, на всю ширину, в конце карточки. */
-    .rot-start .ui-card-head { display: contents; }
-    .rot-start .ui-card-titles { order: 0; }
-    .rot-start-body { order: 1; }
-    .rot-start .ui-card-actions { order: 2; flex-direction: column; align-items: stretch; }
-    .rot-start .ui-card-actions .btn { width: 100%; }
-    .rot-start-target > .ui-status { margin-left: 0; }
-
-    .rot-counters { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+    .rot-facts { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+    .rot-fact:last-child { grid-column: 1 / -1; }
     .rot-live-count { margin-left: 0; flex-basis: 100%; }
+    .rot-stats { grid-template-columns: repeat(3, minmax(0, 1fr)); }
     .rot-device-time { margin-left: 0; flex-basis: 100%; }
+
+    /* История — карточками: одна строка запуска = один блок. */
+    .rot-run {
+        flex-direction: column;
+        align-items: stretch;
+        gap: 8px;
+        padding: 12px 14px;
+        background: var(--surface-sunken);
+        border: 0;
+        border-radius: var(--radius-inner);
+    }
+    .rot-run + .rot-run { margin-top: 8px; }
+    .rot-run:first-child { padding-top: 12px; }
+    .rot-run-comps { margin-left: 0; }
+    .rot-run-acts {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: var(--space-2);
+    }
+    .rot-run-acts .btn { width: 100%; height: 44px; }
+    .rot-run-time { white-space: normal; }
+
+    .rot-side-actions .btn { height: 44px; }
+
+    .rot-dialog .btn { height: 44px; }
 }
 
 @media (pointer: coarse) {
@@ -949,10 +1259,15 @@ LICENSE file in the root directory of this source tree.
 }
 
 @media (prefers-reduced-motion: reduce) {
-    .rot-page > * { animation: none; }
-    .rot-switch-track,
-    .rot-switch-thumb,
+    .rot-inline,
+    .rot-feature-status,
+    .rot-sched-body { animation: none; }
     .rot-check,
     .rot-pill,
-    .rot-bar-seg { transition: none; }
+    .rot-range::-webkit-slider-thumb,
+    .rot-bar-seg,
+    .rot-disc svg { transition: none; }
+    .rot-refresh.is-busy svg,
+    .rot-side-refresh.is-busy svg { animation: none; }
+    .rot-side-busy::before { animation: none; }
 }

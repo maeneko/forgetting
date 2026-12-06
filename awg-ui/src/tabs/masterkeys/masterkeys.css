@@ -13,19 +13,6 @@ LICENSE file in the root directory of this source tree.
     border-radius: var(--shape-large);
     padding: 10px 16px;
 }
-/* Предупреждение о маскировке: тёплый tertiary, как чип «устарела» у версии сервера */
-.mk-warn {
-    display: flex; align-items: center; gap: 12px;
-    background: var(--tertiary-container); color: var(--on-tertiary-container);
-    border-radius: var(--shape-large);
-    padding: 10px 12px 10px 16px;
-}
-.mk-warn-text {
-    flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px;
-    font-size: var(--body-medium-size); line-height: var(--body-medium-line);
-}
-.mk-warn-text b { font-weight: var(--weight-medium); }
-.mk-warn .btn { flex-shrink: 0; }
 .mk-empty { font-size: var(--body-medium-size); line-height: var(--body-medium-line); color: var(--neutral-text); text-align: center; padding: 48px 0; }
 .mk-limit-input { width: 88px !important; }
 
@@ -66,6 +53,10 @@ LICENSE file in the root directory of this source tree.
     white-space: nowrap;
 }
 .mk-intro-actions { display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-end; }
+/* Иконка слева: общее правило .btn даёт отступы 16/24, и группа «иконка + подпись»
+   уезжает на 4px влево от центра. В плашке гасим асимметрию — 20/20: ширина кнопки
+   не меняется (16+24 = 20+20), а содержимое встаёт ровно по центру. */
+.mk-intro-actions .btn:has(> svg:first-child) { padding-left: 20px; padding-right: 20px; }
 /* На десктопе — одна строка: иконка и текст слева, кнопки справа по центру по высоте.
    Иначе карточка растягивается в пустую плашку с одинокими кнопками в правом нижнем углу. */
 @media (min-width: 600px) {
@@ -89,9 +80,6 @@ LICENSE file in the root directory of this source tree.
 }
 /* Лимит устройств — короткое число, на всю ширину ему незачем */
 .mk-new-limit { width: 96px; }
-/* В диалоге создания поле срока — на всю ширину, как остальные поля; в настройках
-   ключа оно компактнее, чтобы стоять в один ряд с подсказкой. */
-.mk-new-dialog .mk-date-input { max-width: none; }
 
 /* ── таблица (десктоп) ── */
 /* Фиксированные колонки: имя забирает остаток ширины, поэтому подпись обрезается
@@ -194,11 +182,14 @@ LICENSE file in the root directory of this source tree.
     background: var(--surface-container);
     border-radius: var(--shape-large);
     box-shadow: var(--elevation-2);
-    animation: mk-menu-in var(--duration-short4) var(--ease-emphasized-decelerate);
+    animation: motion-pop var(--motion-base) var(--ease-emphasized-decelerate);
     transform-origin: top right;
 }
 .mk-menu--up { transform: translateY(-100%); transform-origin: bottom right; }
-@keyframes mk-menu-in { from { opacity: 0; scale: .92; } }
+.mk-menu[data-state="closed"] {
+    animation: motion-pop-out var(--motion-exit) var(--ease-emphasized-accelerate) forwards;
+    pointer-events: none;
+}
 .mk-menu-item {
     display: flex; align-items: center; gap: 12px; width: 100%;
     min-height: 40px; padding: 0 12px;
@@ -319,7 +310,6 @@ LICENSE file in the root directory of this source tree.
     height: 100%;
     border-radius: inherit;
     background: var(--primary);
-    transition: width var(--duration-medium1) var(--ease-standard);
 }
 .mk-lim-bar-fill--warn { background: var(--warn-dot); }   /* почти исчерпан */
 .mk-lim-bar-fill--over { background: var(--error-dot); }
@@ -330,7 +320,12 @@ LICENSE file in the root directory of this source tree.
 /* специфичность выше .mk-setting-ctl из App.css: она грузится позже и иначе центрирует поля */
 .mk-setting-ctl.mk-lim-ctl { flex-direction: column; align-items: stretch; gap: 6px; width: 100%; min-width: 0; }
 .mk-lim-pair { display: flex; align-items: center; gap: 8px; width: 100%; min-width: 0; }
-.mk-date-input { width: 100%; min-width: 0; max-width: 260px; font-size: var(--body-small-size); }
+.mk-date {
+    width: 100%;
+    max-width: 260px;
+    font-size: var(--body-small-size);
+    line-height: var(--body-small-line);
+}
 .mk-lim-pair .mk-traffic-input { flex: 1 1 auto; min-width: 0; text-align: left; }
 .mk-unit {
     width: 76px; height: 36px;
@@ -395,7 +390,7 @@ LICENSE file in the root directory of this source tree.
     position: absolute; left: 0; top: 0; bottom: 0;
     background: var(--meter-fill);
     overflow: hidden;
-    transition: width var(--duration-medium1) var(--ease-standard), background var(--duration-medium1) var(--ease-standard);
+    transition: background var(--motion-fast) var(--ease-standard);
 }
 /* числа по краям внутри полоски: текущее слева, лимит справа */
 .mk-meter-text {
@@ -465,11 +460,6 @@ LICENSE file in the root directory of this source tree.
 @media (min-width: 900px) and (max-width: 1279px) {
     .mk-tree { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; }
 }
-@media (max-width: 839px) {
-    .mk-warn { flex-wrap: wrap; padding: 12px 12px 12px 16px; }
-    .mk-warn-text { flex-basis: 100%; }
-    .mk-warn .btn { margin-left: auto; }
-}
 @media (pointer: coarse) {
     .mk-tree .mk-more { width: 44px; height: 44px; }
     .mk-master-actions .btn { height: 44px; }   /* тач-цель ≥44, как у иконок */
@@ -515,7 +505,6 @@ LICENSE file in the root directory of this source tree.
     .mk-setting-ctl .mk-limit-input { width: 100% !important; flex: 1; height: 44px; }
     /* срок и трафик: поля и подсказки на всю ширину */
     .mk-setting-ctl.mk-lim-ctl { max-width: none; align-items: stretch; }
-    .mk-date-input { height: 44px; }
     .mk-unit { width: 88px; height: 44px; }
     .mk-lim-hint, .mk-lim-err { text-align: left; }
     .mk-lim-pair .btn { flex: 1; }

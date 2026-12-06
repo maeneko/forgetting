@@ -1,0 +1,98 @@
+/* Copyright (c) 2026 Ivan Vasilev
+   This source code is licensed under the MIT license found in the
+   LICENSE file in the root directory of this source tree. */
+/* Экран совместимости (components/ServerCompat): сервер на AmneziaWG 2.0.
+   Карточка той же природы, что EmptyState/Card: surface-bright, outline-variant,
+   скругление 24px. Плитка «2.0» — единственное цветное пятно, тёплый контейнер
+   внимания (tertiary-container), как у «нужен AWG 3.1» в меню серверов. */
+.server-compat {
+    display: flex;
+    flex: 1;
+    align-items: center;
+    justify-content: flex-start;
+    padding: 24px 0 var(--space-6);
+    animation: motion-fade var(--motion-base) var(--ease-standard);
+}
+.server-compat-card {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-3);
+    width: 100%;
+    max-width: 560px;
+    min-width: 0;
+    padding: var(--space-6);
+    background: var(--surface-card);
+    border: 1px solid var(--outline-variant);
+    border-radius: var(--radius-card);
+}
+.server-compat-head { display: flex; align-items: center; gap: var(--space-4); min-width: 0; }
+.server-compat-gen {
+    flex: none;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 52px;
+    height: 52px;
+    border-radius: var(--radius-inner);
+    background: var(--tertiary-container);
+    color: var(--on-tertiary-container);
+    font-family: var(--mono);
+    font-size: var(--title-medium-size);
+    line-height: var(--title-medium-line);
+    font-weight: var(--weight-medium);
+}
+.server-compat-titles { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.server-compat-server {
+    font-size: var(--body-small-size);
+    line-height: var(--body-small-line);
+    color: var(--neutral-text);
+    overflow-wrap: anywhere;
+}
+.server-compat-title {
+    margin: 0;
+    font-size: var(--headline-small-size);
+    line-height: var(--headline-small-line);
+    font-weight: var(--weight-regular);
+    color: var(--on-surface);
+    overflow-wrap: anywhere;
+}
+.server-compat-text,
+.server-compat-note { margin: 0; max-width: 52ch; overflow-wrap: anywhere; }
+.server-compat-text {
+    font-size: var(--body-large-size);
+    line-height: var(--body-large-line);
+    color: var(--on-surface-variant);
+}
+/* Обнадёживающая часть — тише: это не действие, а состояние клиентов. */
+.server-compat-note {
+    font-size: var(--body-small-size);
+    line-height: var(--body-small-line);
+    color: var(--neutral-text);
+}
+.server-compat-cmd {
+    font-family: var(--mono);
+    font-size: 0.95em;
+    background: var(--surface-sunken);
+    border-radius: var(--shape-extra-small);
+    padding: 1px 5px;
+    white-space: nowrap;
+}
+@media (max-width: 599px) {
+    /* На телефоне карточка идёт сразу под шапкой: страница прокручивается целиком,
+       вертикальное центрирование оставляло бы пустую половину экрана. */
+    .server-compat { flex: none; align-items: flex-start; padding: 4px 0 var(--space-4); }
+    .server-compat-card { padding: var(--space-5) var(--space-4); }
+    .server-compat-head { gap: var(--space-3); }
+    .server-compat-gen { width: 44px; height: 44px; }
+    .server-compat-title {
+        font-size: var(--title-medium-size);
+        line-height: var(--title-medium-line);
+    }
+    .server-compat-text {
+        font-size: var(--body-medium-size);
+        line-height: var(--body-medium-line);
+    }
+}
+@media (prefers-reduced-motion: reduce) {
+    .server-compat { animation: none; }
+}

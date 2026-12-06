@@ -4,6 +4,8 @@
 import { useRef, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { useModalLayer } from './useModalLayer';
+import { useExitGhost } from './useExitGhost';
+import { useSwipeDismiss } from './useSwipeDismiss';
 
 export interface DialogProps {
     onClose: () => void;
@@ -22,6 +24,8 @@ export interface DialogProps {
     bare?: boolean;
     /** Клик по подложке закрывает. По умолчанию да. */
     closeOnScrim?: boolean;
+    /** Свайп вниз за верхнюю зону листа закрывает его на телефоне. По умолчанию да. */
+    closeOnSwipe?: boolean;
     /** Escape закрывает. По умолчанию да. */
     closeOnEscape?: boolean;
     /** Куда вернуть фокус после закрытия. */
@@ -41,17 +45,23 @@ export default function Dialog({
     scrimClassName = '',
     bare = false,
     closeOnScrim = true,
+    closeOnSwipe = true,
     closeOnEscape = true,
     returnFocusTo,
 }: DialogProps) {
+    const scrimRef = useRef<HTMLDivElement>(null);
     const panelRef = useRef<HTMLDivElement>(null);
     useModalLayer(panelRef, { onClose, closeOnEscape, returnFocusTo });
+    useExitGhost(panelRef);
+    // Старые диалоги (bare) на телефоне не превращаются в лист — им свайп не нужен.
+    useSwipeDismiss(panelRef, { onDismiss: onClose, enabled: !bare && closeOnSwipe, scrimRef });
 
     const scrim = bare ? scrimClassName : ['ui-scrim', scrimClassName].filter(Boolean).join(' ');
     const panel = [bare ? '' : 'ui-dialog', className].filter(Boolean).join(' ');
 
     return createPortal(
         <div
+            ref={scrimRef}
             className={scrim}
             onClick={e => {
                 if (closeOnScrim && e.target === e.currentTarget) onClose();

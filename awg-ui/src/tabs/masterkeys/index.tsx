@@ -13,11 +13,12 @@ import { IcoPlus, IcoTrash, IcoCopy, IcoQR, IcoKey, IcoRefresh, IcoSettings, Ico
 import ServerPicker, { serverName } from '../../components/ServerPicker';
 import PriorityChip from '../../components/PriorityChip';
 import TorrentChip from '../../components/TorrentChip';
-import { Dialog, Card } from '../../components/ui';
+import { Card, Dialog, LoadState } from '../../components/ui';
+import { usePresence } from '../../components/ui/usePresence';
+import DateField from '../../components/DateField';
 import BulkServersModal from './BulkServersModal';
 import './masterkeys.css';
 import '../users/fab.css';
-import '../users/load-state.css';
 
 // Вкладка «Мастер-ключи»: sen://-подписки для SenAWG. Мастер-ключ — это ссылка
 // плюс лимит устройств; устройства регистрируются сами (приватный ключ остаётся
@@ -203,8 +204,6 @@ export default function MasterKeysPage({ token, showMsg, refreshSignal = 0 }: Pa
     const [enabled, setEnabled] = useState(true);
     const [tls, setTls]         = useState(false);
     const [nodes, setNodes]     = useState<NodeInfo[]>([]);   // серверы, которые можно включить в ключ
-    // Маскировка первого пакета (I1) сервера из шапки: false — сервер её не умеет (старый awg-ctrl) или недоступен
-    const [masking, setMasking] = useState<'ready' | 'busy' | false>(false);
     const [label, setLabel]     = useState('');
     const [limit, setLimit]     = useState('3');
     const [devs, setDevs]       = useState<Record<number, Device[]>>({});
@@ -219,6 +218,10 @@ export default function MasterKeysPage({ token, showMsg, refreshSignal = 0 }: Pa
     // и обрезал бы меню у нижних строк. full — в меню ключа и «Скопировать ссылку» (в таблице;
     // в карточке на телефоне ссылка — отдельной кнопкой).
     const [menu, setMenu]       = useState<{ kind: 'key' | 'device'; id: number; full: boolean; top: number; right: number; up: boolean } | null>(null);
+    const { mounted: menuMounted, state: menuState } = usePresence(!!menu);
+    const lastMenu = useRef(menu);
+    if (menu) lastMenu.current = menu;
+    const shownMenu = menu ?? lastMenu.current;
     const menuRef = useRef<HTMLDivElement>(null);
     const [limitEdit, setLimitEdit] = useState('');
     // Лимиты срока и трафика в тулбоксе ключа: поля строками (пусто — без ограничения).
@@ -371,21 +374,6 @@ export default function MasterKeysPage({ token, showMsg, refreshSignal = 0 }: Pa
     // Плашка — только на честно пустом списке: при ошибке загрузки и «нет VPN» вместо неё
     // блок причины, а при отключённой подписке ссылки всё равно не выдать.
     const showIntro = loaded && !fail && enabled && keys.length === 0 && !introOff;
-
-    useEffect(() => {
-        let alive = true;
-        apiFetch('GET', '/api/masking', token).then(() => { if (alive) setMasking('ready'); }).catch(() => {});
-        return () => { alive = false; };
-    }, [token]);
-
-    // Новый случайный I1 на сервере из шапки. Интерфейс не трогается: I1 нужен только клиентам,
-    // sen:// подхватят его со следующим обновлением профиля (≤ 60 с), выданные vpn:// остаются со старым.
-    const regenMasking = async () => {
-        setMasking('busy');
-        try { await apiFetch('POST', '/api/masking', token); showMsg('Маскировка сменена'); }
-        catch (e: any) { showMsg(e?.response?.data?.error ?? 'Не удалось сменить маскировку'); }
-        finally { setMasking('ready'); }
-    };
 
     const serverNames = useCallback((ids: number[]) => ids.map(id => serverName(nodes, id)).join(', '), [nodes]);
 
@@ -608,13 +596,21 @@ export default function MasterKeysPage({ token, showMsg, refreshSignal = 0 }: Pa
                         <span className="mk-setting-hint">Пусто — без ограничения</span>
                     </div>
                     <div className="mk-setting-ctl mk-lim-ctl">
-                        <input id={`mk-exp-${k.id}`} className="field mk-date-input" type="datetime-local" aria-label="Действует до"
-                            value={mkExp} onChange={e => {
-                                const v = e.target.value;
-                                setMkExp(v); setMkErr(p => ({ ...p, date: undefined }));
-                            }} />
+                        <DateField
+                            id={`mk-exp-${k.id}`}
+                            className="mk-date"
+                            ariaLabel="Действует до"
+                            value={mkExp}
+                            disabled={saving}
+                            invalid={!!mkErr.date}
+                            describedBy={mkErr.date ? `mk-exp-${k.id}-err` : undefined}
+                            onChange={v => {
+                                setMkExp(v);
+                                setMkErr(p => ({ ...p, date: undefined }));
+                            }}
+                        />
                         {mkErr.date
-                            ? <span className="mk-lim-err">{mkErr.date}</span>
+                            ? <span className="mk-lim-err" id={`mk-exp-${k.id}-err`} role="alert">{mkErr.date}</span>
                             : <span className={`mk-lim-hint${mkDateHint(mkExp).warm ? ' mk-lim-hint--warm' : ''}`}>{mkDateHint(mkExp).text}</span>}
                         <span className="mk-lim-pair">
                             <input id={`mk-traffic-${k.id}`} className="field mk-traffic-input" type="number" min={0} step="any" inputMode="decimal"
@@ -971,19 +967,6 @@ export default function MasterKeysPage({ token, showMsg, refreshSignal = 0 }: Pa
                 <p className="mk-notice">Подписка работает без TLS: ответы подписаны, но secret ссылки и конфиг видны в сети.</p>
             )}
 
-            {masking && (
-                <div className="mk-warn" role="note">
-                    <span className="mk-warn-text">
-                        <b>Маскировка первого пакета · {serverName(nodes, getServerId() ?? 0)}</b>
-                        Перед подключением клиент шлёт пакет, похожий на обычный трафик. Новый шаблон устройства sen://
-                        получат в течение минуты.
-                    </span>
-                    <button className="btn btn--tonal" onClick={regenMasking} disabled={masking === 'busy'}>
-                        <IcoRefresh /> Сменить
-                    </button>
-                </div>
-            )}
-
             {/* Тулбар — только серверные действия: создание ушло в FAB, поэтому при пустом
                 списке «Серверы для всех» не нужны и полоса не показывается вовсе. */}
             {live.length > 0 && nodes.length > 0 && (
@@ -998,13 +981,14 @@ export default function MasterKeysPage({ token, showMsg, refreshSignal = 0 }: Pa
             {/* Нет списка и известна причина: вместо пустой таблицы — объяснение. «Нет
                 мастер-ключей» остаётся честным только когда сервер правда ответил пустым. */}
             {fail && keys.length === 0 && (
-                <div className={`load-state${fail === 'offline' ? ' load-state--warm' : ''}`} role="status">
-                    <p className="load-state-title">{failTitle}</p>
-                    <p className="load-state-text">{failText}</p>
-                    {fail !== 'no-core' && (
+                <LoadState
+                    tone={fail === 'offline' ? 'warm' : 'default'}
+                    title={failTitle}
+                    text={failText}
+                    actions={fail !== 'no-core' ? (
                         <button className="btn btn--tonal" onClick={load}><IcoRefresh /> Повторить</button>
-                    )}
-                </div>
+                    ) : undefined}
+                />
             )}
 
             {/* Онбординг первого захода: пустой список — единственный момент, когда про sen://
@@ -1134,25 +1118,25 @@ export default function MasterKeysPage({ token, showMsg, refreshSignal = 0 }: Pa
             )}
             </>)}
 
-            {menu && (() => {
+            {menuMounted && shownMenu && (() => {
                 const run = (f: () => void) => () => { setMenu(null); f(); };
-                const at = { top: menu.top, right: menu.right };
-                const cls = `mk-menu${menu.up ? ' mk-menu--up' : ''}`;
-                if (menu.kind === 'device') {
-                    const d = Object.values(devs).flat().find(x => x.id === menu.id);
+                const at = { top: shownMenu.top, right: shownMenu.right };
+                const cls = `mk-menu${shownMenu.up ? ' mk-menu--up' : ''}`;
+                if (shownMenu.kind === 'device') {
+                    const d = Object.values(devs).flat().find(x => x.id === shownMenu.id);
                     if (!d) return null;
                     return (
-                        <div className={cls} role="menu" aria-label={`Устройство ${d.device_name}`} ref={menuRef} style={at}>
+                        <div className={cls} role="menu" data-state={menuState} aria-label={`Устройство ${d.device_name}`} ref={menuRef} style={at}>
                             <button role="menuitem" className="mk-menu-item" onClick={run(() => newPsk(d))}><IcoRefresh /> Новый PSK</button>
                             <button role="menuitem" className="mk-menu-item mk-menu-item--danger" onClick={run(() => revoke(d))}><IcoTrash /> Отозвать</button>
                         </div>
                     );
                 }
-                const k = keys.find(x => x.id === menu.id);
+                const k = keys.find(x => x.id === shownMenu.id);
                 if (!k) return null;
                 return (
-                    <div className={cls} role="menu" aria-label={`Мастер-ключ ${k.label}`} ref={menuRef} style={at}>
-                        {menu.full && <button role="menuitem" className="mk-menu-item" onClick={run(() => copyLink(k))}><IcoCopy /> Скопировать ссылку</button>}
+                    <div className={cls} role="menu" data-state={menuState} aria-label={`Мастер-ключ ${k.label}`} ref={menuRef} style={at}>
+                        {shownMenu.full && <button role="menuitem" className="mk-menu-item" onClick={run(() => copyLink(k))}><IcoCopy /> Скопировать ссылку</button>}
                         <button role="menuitem" className="mk-menu-item" onClick={run(() =>
                             openSettings(k, document.querySelector<HTMLElement>(`[data-menu-for="key-${k.id}"]`)))}><IcoSettings /> Настройки ключа</button>
                         <button role="menuitem" className="mk-menu-item mk-menu-item--danger" onClick={run(() => remove(k))}><IcoTrash /> Удалить</button>
@@ -1244,16 +1228,14 @@ export default function MasterKeysPage({ token, showMsg, refreshSignal = 0 }: Pa
                     </div>
                     <div className="lim-field">
                         <label className="lim-label" htmlFor="mk-new-exp">Действует до</label>
-                        <input
+                        <DateField
                             id="mk-new-exp"
-                            className="field mk-date-input"
-                            type="datetime-local"
                             value={newExp}
                             disabled={creating}
-                            aria-invalid={newLimErr.date ? true : undefined}
-                            aria-describedby={newLimErr.date ? 'mk-new-exp-err' : undefined}
-                            onChange={e => {
-                                setNewExp(e.target.value);
+                            invalid={!!newLimErr.date}
+                            describedBy={newLimErr.date ? 'mk-new-exp-err' : undefined}
+                            onChange={v => {
+                                setNewExp(v);
                                 setNewLimErr(p => ({ ...p, date: undefined }));
                             }}
                         />

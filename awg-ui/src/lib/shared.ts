@@ -45,6 +45,9 @@ export interface ServerInfo {
 }
 // На проводе (users.key_gen, /health gen) поколение — '2', человеку показываем '2.0'.
 export const genLabel = (g: AwgGen): string => (g === '3.1' ? 'AWG 3.1' : 'AWG 2.0');
+// Поколение, на котором работает эта версия панели: сервер ниже него (gen_outdated)
+// содержимое вкладок не показывает — только экран совместимости.
+export const MIN_AWG_GEN: AwgGen = '3.1';
 // Ключ внешнего API в списке вкладки: открытого значения тут нет — только
 // префикс, сервер хранит лишь хэш.
 export interface ApiKey {
@@ -70,6 +73,7 @@ export interface Brand { brand: string; channel: string; version: string }
 export const TOKEN_KEY  = 'awg_token';
 export const THEME_KEY  = 'awg_theme';
 export const SERVER_KEY = 'awg_server';
+export const TAB_KEY    = 'awg_tab';                          // последняя открытая вкладка
 export const SETTINGS_SECTION_KEY = 'awg_settings_section';   // открытый раздел «Настроек»
 
 // Встроенный Prometheus установлен или удалён: вкладка «Монитор» в меню есть только при нём.
@@ -85,10 +89,11 @@ export function openTab(id: string, section?: string) {
 }
 
 // ── Какие вкладки показывать (Настройки → Вкладки) ──
-// База — «Пользователи», «Мастер-ключи» и «Настройки» — есть всегда. Журнал, Релеи, Монитор и
-// Прокси — дополнительный функционал: оператор выключает его в настройках, и вкладка исчезает из
-// меню (сайдбар и мобильный drawer). Список хранит сервер: GET/PUT /ui/tabs.
-export const OPTIONAL_TAB_IDS = ['connlog', 'relays', 'monitor', 'proxy'] as const;
+// База — «Пользователи», «Мастер-ключи» и «Настройки» — есть всегда. Журнал, Релеи, Сети,
+// Ротация, Перенос, Монитор и Прокси — дополнительный функционал: оператор выключает его в
+// настройках, и вкладка исчезает из меню (сайдбар и мобильный drawer). Список хранит сервер:
+// GET/PUT /ui/tabs.
+export const OPTIONAL_TAB_IDS = ['connlog', 'relays', 'networks', 'rotation', 'migrate', 'monitor', 'proxy'] as const;
 export type OptionalTabId = typeof OPTIONAL_TAB_IDS[number];
 export const isOptionalTabId = (id: string): id is OptionalTabId =>
     (OPTIONAL_TAB_IDS as readonly string[]).includes(id);
@@ -138,7 +143,10 @@ export interface NodeInfo {
     last_seen: number | null;
     version:   string | null;  // версия Forgetting на сервере; null — нода ещё не подключалась или агент старше 0.3.4
     outdated?: boolean;        // старше MIN_NODE_VERSION: панель её не подключает, пока не обновят
-    health:    { server: string; ip: string; gen: AwgGen; peers: number; awg_up: boolean; module: string; tools: string } | null;
+    // Поколение AmneziaWG сервера известно и ниже MIN_AWG_GEN: панель работает только с 3.1,
+    // поэтому вкладки подменяются экраном совместимости. unknown (gen: null) сюда не попадает.
+    gen_outdated?: boolean;
+    health:    { server: string; ip: string; gen: AwgGen | null; peers: number; awg_up: boolean; module: string; tools: string } | null;
 }
 
 // Деление канала (GET/PUT /api/shaping на awg-ctrl сервера).

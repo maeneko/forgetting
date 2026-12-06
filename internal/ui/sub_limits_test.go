@@ -276,6 +276,43 @@ func TestConfigCarriesBlockReason(t *testing.T) {
 	}
 }
 
+// Панель управляет только AmneziaWG 3.1: сервер на 2.0 остаётся в реестре, но в config
+// устройства не попадает. Неизвестное поколение (поля нет) не фильтруем — старые профили
+// должны продолжать работать до первого health.
+func TestConfigDropsAwg20Server(t *testing.T) {
+	a, s, _ := newLimitsTest(t, 1)
+	chain(t, a, 1, "WG")
+	dev := s.deviceByID(a.db, 5)
+	if n := configServers(s.buildConfig(dev, nil)); n != 1 {
+		t.Fatalf("3.1: серверов %d", n)
+	}
+	execLimits(t, a, `UPDATE server_profiles SET profile = '{"name":"s0","endpoint":"198.51.100.1:47619","server_pub":"S0","gen":"2"}' WHERE server_id = 0`)
+	if cfg := s.buildConfig(dev, nil); configServers(cfg) != 0 {
+		t.Fatalf("2.0 попал в config: %s", jsjson.MustMarshal(cfg))
+	}
+	execLimits(t, a, `UPDATE server_profiles SET profile = '{"name":"s0","endpoint":"198.51.100.1:47619","server_pub":"S0"}' WHERE server_id = 0`)
+	if cfg := s.buildConfig(dev, nil); configServers(cfg) != 1 {
+		t.Fatalf("неизвестное поколение отфильтровано: %s", jsjson.MustMarshal(cfg))
+	}
+}
+
+// Мастер-ключ нельзя завести на сервере с известным AmneziaWG ниже 3.1: панель не сможет
+// поддерживать его канал. Старое поколение видно и в снимке профиля, и в живом health-кэше.
+func TestParseServersRejectsAwg20(t *testing.T) {
+	a, s, _ := newLimitsTest(t, 2)
+	execLimits(t, a, `INSERT INTO server_profiles (server_id, profile, updated_at) VALUES
+        (1, '{"name":"s1","endpoint":"198.51.100.2:47619","server_pub":"S1","gen":"2"}', 1)`)
+	_, err := s.parseServers([]any{float64(1)}, nil)
+	var ae *apiError
+	if !errors.As(err, &ae) || ae.status != 409 {
+		t.Fatalf("сервер 2.0: %v, ожидали 409", err)
+	}
+	// Локальный сервер без профиля — поколение неизвестно, добавлять можно.
+	if ids, err := s.parseServers([]any{float64(0)}, nil); err != nil || len(ids) != 1 {
+		t.Fatalf("неизвестное поколение: ids=%v err=%v", ids, err)
+	}
+}
+
 // ── Валидаторы и PATCH ─────────────────────────────────────────────────────
 
 func TestMasterLimitValidators(t *testing.T) {

@@ -342,6 +342,10 @@ func (s *Sub) savePolicy(p *RotationPolicy) error {
 // loadPolicies — три уровня для сервера и канала. Отсутствующая политика — nil,
 // ошибка только у испорченной строки. Локальный сервер панели — id 0, поэтому
 // серверный контекст начинается с 0; вызывающему без сервера нужен loadPolicy.
+//
+// Временно, до реализации канального и глобального уровней, эти политики только
+// читаются для API/UI и в выборе действующей политики не участвуют: см.
+// resolvePolicy. Функция сохранена как задел на будущее.
 func (s *Sub) loadPolicies(serverID int64, channel string) (global, server, channelPolicy *RotationPolicy, err error) {
 	if global, err = s.loadPolicy(string(rotation.ScopeGlobal), 0); err != nil {
 		return nil, nil, nil, err
@@ -371,8 +375,8 @@ func (s *Sub) rotationPolicyByID(id int64) *rotationPolicyRow {
 	return scanRotationPolicy(s.a.db.QueryRow("SELECT "+rotationPolicyCols+" FROM rotation_policy WHERE id = ?", id))
 }
 
-// allPolicies — все политики, включая отключённые: планировщику нужен полный
-// набор, чтобы правильно разрешить области.
+// allPolicies — все политики, включая отключённые. Планировщик сам выбирает из
+// них серверный уровень; канальная и глобальная сохранены для будущего.
 func (s *Sub) allPolicies() ([]*RotationPolicy, error) {
 	rows, err := s.a.db.Query("SELECT " + rotationPolicyCols + " FROM rotation_policy ORDER BY id")
 	if err != nil {
@@ -394,50 +398,40 @@ func (s *Sub) allPolicies() ([]*RotationPolicy, error) {
 	return out, rows.Err()
 }
 
-// ResolveRotationPolicy — та же приоритетность, что rotation.ResolvePolicy, но
-// с сохранением id и канала. Отключённые уровни не участвуют.
+// ResolveRotationPolicy — действующая политика. Временно это только серверный
+// уровень: канальный и глобальный сохранены в БД/API для будущего, но не
+// применяются. Отключённая серверная политика не наследует другой уровень.
+// Параметры global/channel оставлены для совместимости: когда уровни вернут,
+// здесь снова будет rotation.ResolvePolicy.
 func ResolveRotationPolicy(global, server, channel *RotationPolicy) *RotationPolicy {
-	asPolicy := func(p *RotationPolicy) *rotation.Policy {
-		if p == nil {
-			return nil
-		}
-		return &p.Policy
-	}
-	resolved := rotation.ResolvePolicy(asPolicy(global), asPolicy(server), asPolicy(channel))
-	switch {
-	case resolved == nil:
+	if server == nil || !server.Policy.Enabled {
 		return nil
-	case channel != nil && resolved == &channel.Policy:
-		return channel
-	case server != nil && resolved == &server.Policy:
-		return server
-	default:
-		return global
 	}
+	return server
 }
 
-// resolvePolicy — включённая политика для сервера и канала по приоритету
-// канал → сервер → глобальная.
-func (s *Sub) resolvePolicy(serverID int64, channel string) (*RotationPolicy, error) {
-	global, server, channelPolicy, err := s.loadPolicies(serverID, channel)
+// resolvePolicy — действующая политика сервера. Временно (0.6.0) канальный и
+// глобальный уровни не участвуют: включённой считается только серверная политика,
+// а enabled=false означает «ротации нет», без наследования. Параметр channel
+// сохранён для вызывающих слоёв и будущего.
+func (s *Sub) resolvePolicy(serverID int64, _ string) (*RotationPolicy, error) {
+	if serverID < 0 {
+		return nil, nil
+	}
+	server, err := s.loadPolicy(string(rotation.ScopeServer), serverID)
 	if err != nil {
 		return nil, err
 	}
-	return ResolveRotationPolicy(global, server, channelPolicy), nil
+	return ResolveRotationPolicy(nil, server, nil), nil
 }
 
 // nextRotation — ближайшее сохранённое next_at действующей политики сервера.
 // Если next_at ещё не назначался, время считается по NextRun, но не пишется:
-// побочных эффектов у функции нет. Канал — активный канал сервера.
+// побочных эффектов у функции нет. Действует только серверная политика.
 func (s *Sub) nextRotation(serverID int64) (time.Time, error) {
-	policy, err := s.resolvePolicy(serverID, s.activeSlot(serverID))
+	policy, err := s.resolvePolicy(serverID, "")
 	if err != nil || policy == nil {
 		return time.Time{}, err
-	}
-	// Глобальная политика — шаблон: своего next_at у сервера нет, автоматический запуск
-	// идёт только по серверной или канальной политике.
-	if policy.Policy.Scope == rotation.ScopeGlobal {
-		return time.Time{}, nil
 	}
 	if !policy.Policy.NextAt.IsZero() {
 		return policy.Policy.NextAt, nil
@@ -957,7 +951,8 @@ func (s *Sub) rotationDevices(serverID int64) ([]string, error) {
 var ErrUnsupportedRotationComponents = errors.New("rotation: компонент не поддерживается")
 
 // ErrGlobalRotationPolicy — глобальная политика задаёт значения по умолчанию, но не
-// запускает ротацию: нужен серверный или канальный уровень.
+// запускает ротацию: нужен серверный уровень. Временно не возвращается (глобальный и
+// канальный уровни отключены), оставлено для совместимости и будущего.
 var ErrGlobalRotationPolicy = errors.New("rotation: глобальная политика — шаблон, задайте серверную или канальную политику")
 
 // ErrRotationServerOffline — сервер не на связи: применять нечего.
@@ -1156,9 +1151,10 @@ func (s *Sub) rotationMigrationActive(serverID int64) bool {
 	return err == nil && n > 0
 }
 
-// Due — серверы, у которых next_at наступил. Канал — активный канал сервера.
-// awg1 (сеть vpn) автоматически не ротируется. Незавершённый запуск сервера по
-// любой его политике исключает повторный due: политику могли сменить между
+// Due — серверы, у которых next_at серверной политики наступил. Канал — активный
+// канал сервера. awg1 (сеть vpn) автоматически не ротируется. Канальная и
+// глобальная политики временно не участвуют в выборе. Незавершённый запуск сервера
+// по любой его политике исключает повторный due: политику могли сменить между
 // запусками, поэтому проверяется сервер, а не пара (policy_id, server_id).
 func (sc *RotationScheduler) Due(now time.Time) ([]RotationDue, error) {
 	sc.mu.Lock()
@@ -1168,20 +1164,10 @@ func (sc *RotationScheduler) Due(now time.Time) ([]RotationDue, error) {
 	if err != nil {
 		return nil, err
 	}
-	var global *RotationPolicy
 	servers := map[int64]*RotationPolicy{}
-	channels := map[int64]map[string]*RotationPolicy{}
 	for _, p := range policies {
-		switch p.Policy.Scope {
-		case rotation.ScopeGlobal:
-			global = p
-		case rotation.ScopeServer:
+		if p.Policy.Scope == rotation.ScopeServer {
 			servers[p.ScopeID] = p
-		case rotation.ScopeChannel:
-			if channels[p.ScopeID] == nil {
-				channels[p.ScopeID] = map[string]*RotationPolicy{}
-			}
-			channels[p.ScopeID][p.Channel] = p
 		}
 	}
 
@@ -1195,10 +1181,10 @@ func (sc *RotationScheduler) Due(now time.Time) ([]RotationDue, error) {
 		if rotationFrozenSlot(slot) {
 			continue
 		}
-		policy := ResolveRotationPolicy(global, servers[serverID], channels[serverID][slot])
-		// Глобальная политика — только шаблон: автоматический запуск идёт лишь по
-		// серверной или канальной политике.
-		if policy == nil || policy.Policy.Scope == rotation.ScopeGlobal {
+		// Временно действует только серверная политика; канальная и глобальная
+		// сохранены для будущего и на автоматический запуск не влияют.
+		policy := ResolveRotationPolicy(nil, servers[serverID], nil)
+		if policy == nil {
 			continue
 		}
 		if policy.Policy.NextAt.IsZero() || policy.Policy.NextAt.After(now) {
@@ -1260,9 +1246,9 @@ func (s *Sub) rotationServerIDs() ([]int64, error) {
 
 // Preview собирает план запуска без побочных эффектов: политика, когорта, поддержка
 // компонентов и причины блокировки. cohort_index и next_at не меняются, запуск не
-// создаётся. Активный запуск сервера (по любой политике) блокирует Preview до
-// построения плана. Ошибка только у отсутствующей политики и БД; глобальная политика
-// возвращает ErrGlobalRotationPolicy — это не блокировка, а неверный уровень.
+// создаётся. Действует только серверная политика: без неё (или при enabled=false) —
+// ErrNoRotationPolicy, даже если заполнены канальная или глобальная. Активный запуск
+// сервера (по любой политике) блокирует Preview до построения плана.
 func (sc *RotationScheduler) Preview(now time.Time, serverID int64) (*RotationPreview, error) {
 	slot := sc.sub.activeSlot(serverID)
 	targetSlot := sc.sub.rotationTargetSlot(serverID)
@@ -1272,9 +1258,6 @@ func (sc *RotationScheduler) Preview(now time.Time, serverID int64) (*RotationPr
 	}
 	if policy == nil {
 		return nil, ErrNoRotationPolicy
-	}
-	if policy.Policy.Scope == rotation.ScopeGlobal {
-		return nil, ErrGlobalRotationPolicy
 	}
 	// Активный запуск блокирует сервер целиком, а не только свою политику: при смене
 	// политики (канал → сервер или наоборот) у старого и нового запуска разные
@@ -1298,6 +1281,11 @@ func (sc *RotationScheduler) Preview(now time.Time, serverID int64) (*RotationPr
 		}, nil
 	}
 	p := policy.Policy.WithDefaults()
+	// I1 — операция всего канала, а не волны. Нормализуем и custom с одним i1:
+	// старые политики могут хранить cohort_total=3, но менять будут всех сразу.
+	if comps := p.ResolvedComponents(); len(comps) == 1 && comps[0] == rotation.CompI1 {
+		p.CohortTotal, p.CohortIndex = 1, 0
+	}
 	devices, err := sc.sub.rotationDevices(serverID)
 	if err != nil {
 		return nil, err

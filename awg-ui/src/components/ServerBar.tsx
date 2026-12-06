@@ -1,8 +1,9 @@
 // Copyright (c) 2026 Ivan Vasilev
 // This source code is licensed under the MIT license found in the
 // LICENSE file in the root directory of this source tree.
-import { type NodeInfo, genLabel, cmpVersion, MIN_NODE_VERSION } from '../lib/shared';
+import { type NodeInfo, genLabel, cmpVersion, MIN_NODE_VERSION, MIN_AWG_GEN } from '../lib/shared';
 import { IcoRefresh, IcoPlus, IcoTrash, IcoCopy, IcoSettings } from './icons';
+import ServerIp from './ServerIp';
 
 // Сервер-бар: карточки серверов (core-локальный и ноды) + «Добавить сервер» и
 // (на мобильной) перезапуск AWG под ними. Общий для вкладок — показывает
@@ -34,7 +35,7 @@ function versionChip(n: NodeInfo, panel: string | null) {
 
 export default function ServerBar({
     nodes, serverId, hubEnabled, panelVersion, onSelect, onAdd, onJoin, onDelete, onSettings,
-    onRestartAwg, restarting, showRestart = true,
+    onRestartAwg, onCopyIp, restarting, showRestart = true,
 }: {
     nodes: NodeInfo[];
     panelVersion: string | null;
@@ -46,6 +47,7 @@ export default function ServerBar({
     onDelete: (n: NodeInfo) => void;
     onSettings: (n: NodeInfo) => void;
     onRestartAwg: () => void;
+    onCopyIp: (ip: string) => void;
     restarting: boolean;
     showRestart?: boolean;
 }) {
@@ -75,23 +77,27 @@ export default function ServerBar({
                                 <span className="server-card-ip">ждёт подключения</span>
                             ) : n.outdated ? (
                                 <span className="server-card-ip server-card-ip--bad">нужно обновить до {MIN_NODE_VERSION}</span>
+                            ) : n.gen_outdated ? (
+                                // AmneziaWG старше, чем умеет панель: даже если нода уже отключена хабом,
+                                // это не «нет связи», а то же обновление сервера, что и у отставшей по версии.
+                                <span className="server-card-ip server-card-ip--bad">нужен {genLabel(MIN_AWG_GEN)}</span>
                             ) : !n.online ? (
                                 <span className="server-card-ip">нет связи</span>
                             ) : h && (
-                                <span className="server-card-ip">{h.ip}</span>
+                                <ServerIp ip={h.ip} onCopy={onCopyIp} stopPropagation />
                             )}
                             {/* Плашки: поколение AWG (только на связи) и версия Forgetting (известна и без связи) */}
                             {!n.pending && (
                                 <span className="server-chips">
-                                    {h && n.online && ((h.module || h.tools) ? (
+                                    {h && n.online && h.gen && ((h.module || h.tools) ? (
                                         <span
                                             className="tip-wrap server-gen-wrap"
                                             data-tip={`модуль ${h.module || '?'} · tools ${h.tools || '?'}`}
                                         >
-                                            <span className="chip chip--offline server-gen-chip">{genLabel(h.gen)}</span>
+                                            <span className={`chip server-gen-chip ${h.gen === '3.1' ? 'chip--offline' : 'chip--error'}`}>{genLabel(h.gen)}</span>
                                         </span>
                                     ) : (
-                                        <span className="chip chip--offline server-gen-chip">{genLabel(h.gen)}</span>
+                                        <span className={`chip server-gen-chip ${h.gen === '3.1' ? 'chip--offline' : 'chip--error'}`}>{genLabel(h.gen)}</span>
                                     ))}
                                     {versionChip(n, panelVersion)}
                                 </span>

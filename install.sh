@@ -188,7 +188,7 @@ trap 'exec >&- 2>&-; wait "$LOG_PID" 2>/dev/null || true; exec 3>&-
 # ⚠️ Дублирует .env из репозитория: установщик собирает URL релиза и печатает
 # баннер ДО того, как архив с .env скачан, поэтому взять их оттуда не может.
 # При бампе версии правь оба места.
-VERSION="0.6.0"
+VERSION="0.6.1"
 CHANNEL="${CHANNEL:-Beta}"
 
 # Откуда брать архив и как называется продукт. По умолчанию — релизы на GitHub; источник
@@ -260,17 +260,21 @@ SEN_SUBNET="${SEN_SUBNET:-}"
 BIN="$PROJECT/awg-control"
 
 # Поколение протокола и закрепление версии пакета — управляются переменными
-# окружения, задаются ДО запуска: `AWG_GEN=auto bash install.sh`.
-#   AWG_GEN=3.1  (по умолчанию) — основное поколение: если модуль в ядре не 3.x
-#     или ядро старше 5.5, install.sh падает с диагностикой. Тихий откат на 2.0
-#     здесь нежелателен: он молча выдал бы сервер со слабой обфускацией.
-#   AWG_GEN=auto — старое поведение: 3.1, если условия выполняются, иначе 2.0
-#     без вопросов. Для установки на заведомо старое ядро/модуль.
-#   AWG_GEN=2.0  — не трогать модуль (ни апгрейд, ни перезагрузка), сразу 2.0.
-# Сервер, установленный на 2.0, переводится на 3.1 позже из панели
-# (POST /awg/upgrade) — переустановка для этого не нужна.
+# окружения, задаются ДО запуска: `AWG_GEN=3.1 bash install.sh`.
+#   AWG_GEN=3.1 — единственное поддерживаемое значение: если модуль в ядре не
+#     3.x или ядро старше 5.5, install.sh падает с диагностикой. Тихий откат на
+#     2.0 недопустим: он молча выдал бы сервер со слабой обфускацией, который
+#     выглядел бы как успешная установка.
+#   AWG_GEN=auto и AWG_GEN=2.0 больше не поддерживаются — сразу fail. 2.0 на
+#     сервере остаётся только у старых установок до обновления ядра/модуля.
 AWG_GEN="${AWG_GEN:-3.1}"
-[[ "$AWG_GEN" =~ ^(auto|2\.0|3\.1)$ ]] || fail "AWG_GEN должен быть auto, 2.0 или 3.1 (задано: $AWG_GEN)"
+case "$AWG_GEN" in
+    3.1) ;;
+    auto|2.0)
+        fail "AmneziaWG 2.0 больше не поддерживается: нужен 3.1. Обновите ядро и модуль amneziawg (задано AWG_GEN=$AWG_GEN)" ;;
+    *)
+        fail "AWG_GEN должен быть 3.1 (задано: $AWG_GEN)" ;;
+esac
 # AWG_PIN=y (по умолчанию) — после успешной установки держит amneziawg{,-dkms,-tools}
 # через `apt-mark hold`: unattended-upgrades не должен подменять модуль под живым
 # сервером (issue #215 — именно так словили регрессию между dkms-сборками).
@@ -1064,11 +1068,9 @@ add_amnezia_ppa_debian() {
 #   - ядро: header protection использует библиотечный chacha-API
 #     (chacha_init/chacha20_crypt), которого нет до 5.5 — модуль там не соберётся
 #     (upstream issue #210). Проблема с nla_put_uint на ядрах < 6.7 уже исправлена.
-# При AWG_GEN=3.1 (по умолчанию) недоступность — fail с диагностикой: тихий
-# откат подсунул бы более слабую обфускацию незаметно для оператора.
-# При AWG_GEN=auto не падаем, а пишем 2.0-конфиг: awg-ctrl определяет поколение
-# по наличию HeaderProtectionKey в конфиге, так что всё продолжит работать ровно
-# как раньше, а перейти на 3.1 можно потом из панели.
+# Установщик ставит только 3.1, поэтому недоступность — fail с диагностикой:
+# тихий откат подсунул бы более слабую обфускацию незаметно для оператора, а
+# сервер на 2.0 выглядел бы как успешная установка.
 
 kernel_lt_5_5() {
     local maj min
@@ -1889,69 +1891,53 @@ else
     fi
 
 
-    if [[ "$AWG_GEN" == "2.0" ]]; then
-        AWG3="n"
+    # Установщик ставит только AmneziaWG 3.1: 2.0 и auto убраны (AWG_GEN проверен
+    # выше). Если модуль не 3.x или ядро старше 5.5 — это fail с диагностикой, а не
+    # тихий откат на 2.0: сервер на 2.0 нельзя показывать как успешную установку.
+    AWG3="y"
+
+    MOD_VER=$(disk_mod_ver)
+    if [[ "${MOD_VER%%.*}" != "3" ]]; then
+        warn "Модуль amneziawg версии '${MOD_VER:-неизвестно}' — для AmneziaWG 3.1 нужна 3.x. Пробуем обновить."
+        # Прошлая установка могла закрепить пакет (apt-mark hold, см. ниже) —
+        # снимаем, иначе --only-upgrade молча не тронет held-версию.
+        run apt-mark unhold amneziawg amneziawg-dkms amneziawg-tools || true
+        run apt-get update || true
+        DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a \
+            run apt-get install -y --only-upgrade amneziawg amneziawg-dkms amneziawg-tools || true
         MOD_VER=$(disk_mod_ver)
-        ok "Поколение задано вручную (AWG_GEN=2.0) — модуль не трогаем, ставим 2.0."
-    else
-        AWG3="y"
+    fi
 
-        MOD_VER=$(disk_mod_ver)
-        if [[ "${MOD_VER%%.*}" != "3" ]]; then
-            warn "Модуль amneziawg версии '${MOD_VER:-неизвестно}' — для AmneziaWG 3.1 нужна 3.x. Пробуем обновить."
-            # Прошлая установка могла закрепить пакет (apt-mark hold, см. ниже) —
-            # снимаем, иначе --only-upgrade молча не тронет held-версию.
-            run apt-mark unhold amneziawg amneziawg-dkms amneziawg-tools || true
-            run apt-get update || true
-            DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a \
-                run apt-get install -y --only-upgrade amneziawg amneziawg-dkms amneziawg-tools || true
-            MOD_VER=$(disk_mod_ver)
-        fi
-
-        # Загруженный отстал от дискового — перезагружаем. Интерфейс держит модуль,
-        # поэтому сначала опускаем его; awg1 на этом шаге ещё не нужен.
-        LOADED_VER=$(loaded_mod_ver)
-        if [[ -n "$LOADED_VER" && "$LOADED_VER" != "$MOD_VER" ]]; then
-            warn "В ядре загружен модуль $LOADED_VER, на диске $MOD_VER — перезагружаем модуль."
-            run awg-quick down "$IFACE" || true
-            ip link delete dev "$IFACE" 2>/dev/null || true
-            if run modprobe -r amneziawg && run modprobe amneziawg; then
-                LOADED_VER=$(loaded_mod_ver)
-                ok "Модуль перезагружен: в ядре теперь $LOADED_VER"
-            else
-                warn "Не удалось перезагрузить модуль (занят?). Нужна перезагрузка сервера."
-            fi
-        fi
-
-        # Дальше решает ТОЛЬКО загруженная версия — именно она обслуживает интерфейс.
-        [[ -n "$LOADED_VER" ]] && MOD_VER="$LOADED_VER"
-
-        if [[ "${MOD_VER%%.*}" != "3" ]]; then
-            AWG3="n"
-            if [[ "$AWG_GEN" == "3.1" ]]; then
-                fail "Нужен модуль amneziawg 3.x, а в ядре версия '${MOD_VER:-неизвестно}' (на диске $(disk_mod_ver)).
-    Перезагрузи сервер и запусти установку снова — или поставь на 2.0: AWG_GEN=auto bash install.sh"
-            fi
-            warn "В ядре модуль версии '${MOD_VER:-неизвестно}' — ставим сервер на AmneziaWG 2.0."
-            [[ "$(disk_mod_ver)" == 3.* ]] && \
-                warn "На диске уже 3.x — после перезагрузки сервера можно переустановить и получить 3.1."
-        elif kernel_lt_5_5; then
-            AWG3="n"
-            if [[ "$AWG_GEN" == "3.1" ]]; then
-                fail "Ядро $KERNEL старше 5.5 — header protection не соберётся (upstream issue #210).
-    Обнови ядро — или поставь на 2.0: AWG_GEN=auto bash install.sh"
-            fi
-            warn "Ядро $KERNEL старше 5.5 — header protection не соберётся (upstream issue #210)."
-            warn "Ставим сервер на AmneziaWG 2.0."
+    # Загруженный отстал от дискового — перезагружаем. Интерфейс держит модуль,
+    # поэтому сначала опускаем его; awg1 на этом шаге ещё не нужен.
+    LOADED_VER=$(loaded_mod_ver)
+    if [[ -n "$LOADED_VER" && "$LOADED_VER" != "$MOD_VER" ]]; then
+        warn "В ядре загружен модуль $LOADED_VER, на диске $MOD_VER — перезагружаем модуль."
+        run awg-quick down "$IFACE" || true
+        ip link delete dev "$IFACE" 2>/dev/null || true
+        if run modprobe -r amneziawg && run modprobe amneziawg; then
+            LOADED_VER=$(loaded_mod_ver)
+            ok "Модуль перезагружен: в ядре теперь $LOADED_VER"
+        else
+            warn "Не удалось перезагрузить модуль (занят?). Нужна перезагрузка сервера."
         fi
     fi
 
-    if [[ "$AWG3" == "y" ]]; then
-        ok "AmneziaWG 3.1 доступен (модуль $MOD_VER, ядро $KERNEL)"
-    else
-        warn "Сервер будет работать на AmneziaWG 2.0. Обнови ядро/модуль — и переходи на 3.1"
-        warn "кнопкой «Перейти на AWG 3.1» в панели, переустановка не нужна."
+    # Дальше решает ТОЛЬКО загруженная версия — именно она обслуживает интерфейс.
+    [[ -n "$LOADED_VER" ]] && MOD_VER="$LOADED_VER"
+
+    if [[ "${MOD_VER%%.*}" != "3" ]]; then
+        fail "Нужен модуль amneziawg 3.x, а в ядре версия '${MOD_VER:-неизвестно}' (на диске $(disk_mod_ver)).
+    Обнови пакет amneziawg, перезагрузи сервер и запусти установку снова.
+    Если на диске уже 3.x — модуль не перезагрузился: проверь dmesg и /sys/module/amneziawg/version."
     fi
+
+    if kernel_lt_5_5; then
+        fail "Ядро $KERNEL старше 5.5 — header protection не соберётся (upstream issue #210).
+    Обнови ядро и запусти установку снова."
+    fi
+
+    ok "AmneziaWG 3.1 доступен (модуль $MOD_VER, ядро $KERNEL)"
 fi
 
 step "2/6  Файлы проекта"
@@ -2096,6 +2082,19 @@ KeepaliveTimeout = 5-15
 MaxHandshakeAttempts = 15-20"
     fi
 
+    # Предыдущий конфиг сохраняем ДО перезаписи: если ядро отвергнет 3.1,
+    # откат вернёт именно его. Существующий бэкап не перезаписываем.
+    AWG_CONF_BAK=""
+    if [[ -f "$AWG_CONF" ]]; then
+        AWG_CONF_BAK="${AWG_CONF}.before-3.1"
+        if [[ -e "$AWG_CONF_BAK" ]]; then
+            AWG_CONF_BAK="${AWG_CONF}.before-3.1-$(date +%Y%m%d-%H%M%S)"
+        fi
+        cp -p "$AWG_CONF" "$AWG_CONF_BAK" \
+            || fail "Не удалось сохранить прежний конфиг в $AWG_CONF_BAK"
+        ok "Прежний конфиг сохранён: $AWG_CONF_BAK"
+    fi
+
     cat > "$AWG_CONF" <<CONF
 [Interface]
 Address = ${SUBNET}.0.1/16
@@ -2121,7 +2120,7 @@ CONF
     [[ -n "$AWG3_LINES" ]] && printf '%s\n' "$AWG3_LINES" >> "$AWG_CONF"
 
     chmod 600 "$AWG_CONF"
-    NEW_GEN=$([[ "$AWG3" == "y" ]] && echo 3.1 || echo 2.0)
+    NEW_GEN="3.1"
     ok "$AWG_CONF (AmneziaWG $NEW_GEN)"
 
     if [[ "$KEEP_DATA" == "y" && "$PREV_GEN" != "none" && "$PREV_GEN" != "$NEW_GEN" ]]; then
@@ -2150,17 +2149,12 @@ else
     # Подъём интерфейса — единственная настоящая проверка, что ядро приняло
     # 3.1-параметры. Модуль на отказ отвечает лишь «Invalid argument», причину
     # печатает только в dmesg и только при включённом dynamic debug. Поэтому:
-    # упали → включаем debug, пробуем ещё раз, показываем причину, и если и это не
-    # помогло — снимаем 3.x-ключи и поднимаемся на 2.0, а не валим установку.
-    AWG3_KEY_RE='^(HeaderProtectionKey|ContentPaddingAddition|RekeyAfterTime|RekeyTimeout|RejectAfterTime|KeepaliveTimeout|MaxHandshakeAttempts|RandomTrailers|DisableCookies) *='
-
+    # упали → включаем debug, пробуем ещё раз, показываем причину. Если и это не
+    # помогло — восстанавливаем прежний конфиг (бэкап снят в шаге 3) и всё равно
+    # завершаемся fail: сервер на 2.0 не должен выглядеть успешной установкой.
     info "awg-quick up $IFACE"
     if ! run awg-quick up "$IFACE"; then
         ip link delete dev "$IFACE" 2>/dev/null || true
-
-        if [[ "$AWG3" != "y" ]]; then
-            fail "awg-quick up $IFACE завершился с ошибкой"
-        fi
 
         warn "Ядро отвергло конфиг AmneziaWG 3.1. Выясняем причину."
         echo "module amneziawg +p" > /sys/kernel/debug/dynamic_debug/control 2>/dev/null || true
@@ -2172,17 +2166,33 @@ else
             info "dmesg — последние 15 строк amneziawg"
             dmesg 2>/dev/null | grep -i amneziawg | tail -n 15 | logblock || true
 
-            cp "$AWG_CONF" "${AWG_CONF}.awg31"
-            sed -i -E "/$AWG3_KEY_RE/d" "$AWG_CONF"
-            AWG3="n"; NEW_GEN="2.0"
-            warn "Откатываемся на AmneziaWG 2.0. Конфиг 3.1 сохранён: ${AWG_CONF}.awg31"
-            [[ "$AWG_GEN" == "3.1" ]] && \
-                warn "Модуль и ядро подходят под 3.1, но интерфейс поднялся на 2.0 — см. ${AWG_CONF}.awg31 и dmesg выше."
-            warn "Разберись с причиной и повтори переход кнопкой «Перейти на AWG 3.1» в панели."
+            # Отвергнутый 3.1-конфиг оставляем для разбора, не затирая прошлый.
+            AWG31_FAILED_CONF="${AWG_CONF}.awg31"
+            if [[ -e "$AWG31_FAILED_CONF" ]]; then
+                AWG31_FAILED_CONF="${AWG_CONF}.awg31-$(date +%Y%m%d-%H%M%S)"
+            fi
+            cp "$AWG_CONF" "$AWG31_FAILED_CONF" 2>/dev/null || true
 
-            run awg-quick up "$IFACE" \
-                || fail "awg-quick up $IFACE не работает даже на 2.0 — смотри dmesg выше"
-            ok "Интерфейс поднят на AmneziaWG 2.0"
+            if [[ -n "${AWG_CONF_BAK:-}" && -f "$AWG_CONF_BAK" ]]; then
+                if cp -p "$AWG_CONF_BAK" "$AWG_CONF"; then
+                    warn "Восстановлен прежний конфиг: $AWG_CONF_BAK → $AWG_CONF"
+                    if run awg-quick up "$IFACE"; then
+                        warn "Интерфейс $IFACE поднят на прежнем конфиге — но это НЕ установка 3.1."
+                    else
+                        ip link delete dev "$IFACE" 2>/dev/null || true
+                        warn "Прежний конфиг тоже не поднялся — интерфейс $IFACE оставлен опущенным."
+                    fi
+                else
+                    warn "Не удалось восстановить прежний конфиг из $AWG_CONF_BAK."
+                fi
+            else
+                warn "Прежнего конфига нет (${AWG_CONF}.before-3.1) — откатывать нечего."
+            fi
+
+            fail "AmneziaWG 3.1 не запустился: ядро отвергло 3.1-параметры.
+    Конфиг 3.1 сохранён: ${AWG31_FAILED_CONF}. Смотри dmesg выше и $LOGFILE.
+    Установка остановлена — сервер не оставлен на 2.0 как «успешная» установка.
+    Разберись с причиной (модуль/ядро) и запусти install.sh снова."
         fi
     fi
 
@@ -2214,7 +2224,7 @@ else
         ok "Версия пакета закреплена (apt-mark hold) — снять: apt-mark unhold amneziawg amneziawg-dkms amneziawg-tools"
     fi
 
-    GEN_LABEL=$([[ "$AWG3" == "y" ]] && echo "3.1" || echo "2.0")
+    GEN_LABEL="3.1"
     ok "AmneziaWG $GEN_LABEL · модуль ${MOD_VER:-?} · tools ${TOOLS_VER:-?}$([[ "$AWG_PIN" == "y" ]] && echo " · версия закреплена")"
 fi
 

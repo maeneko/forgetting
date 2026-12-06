@@ -1,10 +1,10 @@
 package ui
 
 // Настройка необязательных вкладок: GET/PUT /ui/tabs помнят в sub_meta, какие из
-// «Релеи», «Монитор», «Прокси» показывать. Харнесс — usage_reset_test.go: настоящая
-// ui.db, полный a.routes() с JWT, поэтому проверяются и маршрут, и его охрана.
-// Базовые вкладки (users, masterkeys, settings) в allowlist не входят и
-// запросом не выключаются.
+// «Журнала», «Релеев», «Сетей», «Ротации», «Переноса», «Монитора» и «Прокси» показывать.
+// Харнесс — usage_reset_test.go: настоящая ui.db, полный a.routes() с JWT, поэтому
+// проверяются и маршрут, и его охрана. Базовые вкладки (users, masterkeys, settings)
+// в allowlist не входят и запросом не выключаются.
 
 import (
 	"database/sql"
@@ -66,13 +66,13 @@ func TestTabsDefaultAllEnabled(t *testing.T) {
 		t.Fatalf("GET без токена: %d", code)
 	}
 
-	// Ключа в sub_meta нет — включены все четыре, в порядке allowlist.
+	// Ключа в sub_meta нет — включены все семь, в порядке allowlist.
 	code, raw, out := tabsCall(t, app, "GET", a.sign(), "")
-	if code != 200 || raw != `{"enabled":["connlog","relays","monitor","proxy"]}` {
+	if code != 200 || raw != `{"enabled":["connlog","relays","networks","rotation","migrate","monitor","proxy"]}` {
 		t.Fatalf("по умолчанию: %d %s", code, raw)
 	}
-	if got := arr(out.Get2("enabled")); len(got) != 4 {
-		t.Fatalf("включено не четыре: %v", out)
+	if got := arr(out.Get2("enabled")); len(got) != 7 {
+		t.Fatalf("включено не семь: %v", out)
 	}
 	if _, ok := storedDisabled(t, a); ok {
 		t.Fatal("GET не должен создавать ключ в sub_meta")
@@ -84,12 +84,12 @@ func TestTabsPutPersists(t *testing.T) {
 	app := a.routes()
 	token := a.sign()
 
-	// Выключаем «Монитор»: в ответе только включённые, в базе — дополнение.
+	// Выключаем «Сети»: в ответе только включённые, в базе — дополнение.
 	code, raw, _ := tabsCall(t, app, "PUT", token, `{"enabled":["connlog","relays","proxy"]}`)
 	if code != 200 || raw != `{"enabled":["connlog","relays","proxy"]}` {
 		t.Fatalf("PUT: %d %s", code, raw)
 	}
-	if got, ok := storedDisabled(t, a); !ok || got != `["monitor"]` {
+	if got, ok := storedDisabled(t, a); !ok || got != `["networks","rotation","migrate","monitor"]` {
 		t.Fatalf("в sub_meta не дополнение: %q (есть: %v)", got, ok)
 	}
 
@@ -105,9 +105,9 @@ func TestTabsPutPersists(t *testing.T) {
 		t.Fatalf("дубликаты/порядок: %d %s", code, raw)
 	}
 
-	// Явная пустая запись — всё включено (дополнение пустое, ключ в базе есть).
-	code, raw, _ = tabsCall(t, app, "PUT", token, `{"enabled":["connlog","relays","monitor","proxy"]}`)
-	if code != 200 || raw != `{"enabled":["connlog","relays","monitor","proxy"]}` {
+	// Явная полная запись — всё включено (дополнение пустое, ключ в базе есть).
+	code, raw, _ = tabsCall(t, app, "PUT", token, `{"enabled":["connlog","relays","networks","rotation","migrate","monitor","proxy"]}`)
+	if code != 200 || raw != `{"enabled":["connlog","relays","networks","rotation","migrate","monitor","proxy"]}` {
 		t.Fatalf("вернуть всё: %d %s", code, raw)
 	}
 	if got, ok := storedDisabled(t, a); !ok || got != `[]` {
@@ -119,7 +119,7 @@ func TestTabsBadRequests(t *testing.T) {
 	a, _, _, _ := newUsageTest(t, 1)
 	app := a.routes()
 	token := a.sign()
-	wantErr := `{"error":"enabled: connlog, relays, monitor, proxy"}`
+	wantErr := `{"error":"enabled: connlog, relays, networks, rotation, migrate, monitor, proxy"}`
 
 	cases := []struct{ name, body string }{
 		{"неизвестный id", `{"enabled":["relays","socks"]}`},
@@ -139,7 +139,7 @@ func TestTabsBadRequests(t *testing.T) {
 		}
 	}
 	// Ни один неверный запрос ничего не записал — всё включено.
-	if code, raw, _ := tabsCall(t, app, "GET", token, ""); code != 200 || raw != `{"enabled":["connlog","relays","monitor","proxy"]}` {
+	if code, raw, _ := tabsCall(t, app, "GET", token, ""); code != 200 || raw != `{"enabled":["connlog","relays","networks","rotation","migrate","monitor","proxy"]}` {
 		t.Fatalf("после 400: %d %s", code, raw)
 	}
 
@@ -159,19 +159,19 @@ func TestTabsMalformedStored(t *testing.T) {
 
 	execLimits(t, a, `INSERT INTO sub_meta (key, value) VALUES ('tabs_disabled', 'не json')`)
 	code, raw, _ := tabsCall(t, app, "GET", token, "")
-	if code != 200 || raw != `{"enabled":["connlog","relays","monitor","proxy"]}` {
+	if code != 200 || raw != `{"enabled":["connlog","relays","networks","rotation","migrate","monitor","proxy"]}` {
 		t.Fatalf("испорченный JSON: %d %s", code, raw)
 	}
 
 	// Не массив, а строка — тоже «всё включено», без 500.
 	execLimits(t, a, `UPDATE sub_meta SET value = '"relays"' WHERE key = 'tabs_disabled'`)
-	if code, raw, _ := tabsCall(t, app, "GET", token, ""); code != 200 || raw != `{"enabled":["connlog","relays","monitor","proxy"]}` {
+	if code, raw, _ := tabsCall(t, app, "GET", token, ""); code != 200 || raw != `{"enabled":["connlog","relays","networks","rotation","migrate","monitor","proxy"]}` {
 		t.Fatalf("не массив: %d %s", code, raw)
 	}
 
 	// Неизвестные id в сохранённой записи отбрасываются, известные работают.
 	execLimits(t, a, `UPDATE sub_meta SET value = '["monitor","socks",42]' WHERE key = 'tabs_disabled'`)
-	if code, raw, _ := tabsCall(t, app, "GET", token, ""); code != 200 || raw != `{"enabled":["connlog","relays","proxy"]}` {
+	if code, raw, _ := tabsCall(t, app, "GET", token, ""); code != 200 || raw != `{"enabled":["connlog","relays","networks","rotation","migrate","proxy"]}` {
 		t.Fatalf("неизвестные id в базе: %d %s", code, raw)
 	}
 }
@@ -187,7 +187,7 @@ func TestTabsEmptyEnableList(t *testing.T) {
 	if code != 200 || raw != `{"enabled":[]}` {
 		t.Fatalf("пустой список: %d %s", code, raw)
 	}
-	if got, ok := storedDisabled(t, a); !ok || got != `["connlog","relays","monitor","proxy"]` {
+	if got, ok := storedDisabled(t, a); !ok || got != `["connlog","relays","networks","rotation","migrate","monitor","proxy"]` {
 		t.Fatalf("дополнение: %q", got)
 	}
 	if code, raw, _ := tabsCall(t, app, "GET", token, ""); code != 200 || raw != `{"enabled":[]}` {

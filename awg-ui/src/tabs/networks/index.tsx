@@ -12,8 +12,8 @@ import {
 } from '../../components/ui';
 import './networks.css';
 
-// Вкладка «Сети»: обзор каналов серверов — список серверов, каналы выбранного сервера
-// (awg1 / sen0 / sen1), пиры канала, точки входа, перенос устройств и задания переноса SEN.
+// Вкладка «Сети»: обзор каналов сервера, выбранного в шапке, — каналы (awg1 / sen0 / sen1),
+// пиры канала, точки входа, перенос устройств и задания переноса SEN.
 // Состояние каналов — read-only (GET /ui/networks*, internal/ui/networks_api.go): сервер без
 // связи отдаёт online:false и данные из профиля, а не ошибку. Действия — перенос SEN
 // (GET/POST /ui/migrations*, internal/ui/migration_api.go): панель ставит задание
@@ -134,7 +134,6 @@ const plural = (n: number, one: string, few: string, many: string): string => {
 const serversWord    = (n: number) => `${n}${NBSP}${plural(n, 'сервер', 'сервера', 'серверов')}`;
 const entrypointsWord = (n: number) => `${n}${NBSP}${plural(n, 'точка входа', 'точки входа', 'точек входа')}`;
 const movesWord      = (n: number) => `${n}${NBSP}${plural(n, 'перенос', 'переноса', 'переносов')}`;
-const queueWord      = (n: number) => `${movesWord(n)} в очереди`;
 
 const pad2 = (n: number) => String(n).padStart(2, '0');
 const clock = (ts: number): string => {
@@ -279,31 +278,21 @@ function PageSkeleton() {
     return (
         <>
             <p className="net-sr" role="status">Загрузка сетей…</p>
-            <div className="net" aria-hidden="true">
-                <div className="net-side">
-                    <Skeleton width="38%" height={14} />
-                    {[0, 1, 2].map(i => (
+            <div className="net-detail" aria-hidden="true">
+                <div className="net-sk-card">
+                    <Skeleton width="42%" height={16} />
+                    <Skeleton width="66%" height={10} />
+                </div>
+                <div className="net-slots">
+                    {[0, 1].map(i => (
                         <div className="net-sk-card" key={i}>
-                            <Skeleton width="62%" height={14} />
-                            <Skeleton width="84%" height={10} />
+                            <Skeleton width="34%" height={14} />
+                            <Skeleton width="74%" height={10} />
+                            <Skeleton width="58%" height={10} />
                         </div>
                     ))}
                 </div>
-                <div className="net-detail">
-                    <div className="net-sk-card">
-                        <Skeleton width="42%" height={16} />
-                        <Skeleton width="66%" height={10} />
-                    </div>
-                    <div className="net-slots">
-                        {[0, 1].map(i => (
-                            <div className="net-sk-card" key={i}>
-                                <Skeleton width="34%" height={14} />
-                                <Skeleton width="74%" height={10} />
-                                <Skeleton width="58%" height={10} />
-                            </div>
-                        ))}
-                    </div>
-                </div>
+                <RowsSkeleton rows={2} />
             </div>
         </>
     );
@@ -1161,10 +1150,11 @@ function AbortDialog({ job, busy, onClose, onConfirm }: {
 
 // ── Вкладка ──────────────────────────────────────────────────────────────────
 export default function NetworksPage({ token, showMsg }: PageProps) {
+    // Сервер — глобальный выбор в шапке (ServerSwitcher). App перемонтирует вкладку
+    // с key=tab:serverId, поэтому локального выбора внутри страницы нет.
+    const sel = getServerId();
     const [rows, setRows]           = useState<ServerRow[] | null>(null);
     const [listErr, setListErr]     = useState('');
-    const [sel, setSel]             = useState<number | null>(() => getServerId());
-    const [picked, setPicked]       = useState(false);   // телефон: список или детали
     const [detail, setDetail]       = useState<ServerDetail | null>(null);
     const [detailErr, setDetailErr] = useState<{ id: number; text: string } | null>(null);
     const [slotName, setSlotName]   = useState<string | null>(null);
@@ -1191,23 +1181,16 @@ export default function NetworksPage({ token, showMsg }: PageProps) {
     const refresh = useCallback(() => setTick(t => t + 1), []);
     const reloadJobs = useCallback(() => setJobsTick(t => t + 1), []);
 
-    // Список серверов: он же навигация по вкладке. Сервер из шапки — начальный выбор;
-    // если его нет в списке, берём первый. Смена сервера в шапке пересоздаёт вкладку (key в App).
+    // Список серверов — только сводка в панели над содержимым (сколько серверов, сколько
+    // на связи). Навигация по серверам — штатный переключатель в шапке.
     useEffect(() => {
         let alive = true;
         apiFetch('GET', '/ui/networks', token)
             .then(d => {
                 if (!alive) return;
-                const list: ServerRow[] = d?.servers ?? [];
-                const head = getServerId();
-                setRows(list);
+                setRows(d?.servers ?? []);
                 setListErr('');
                 setUpdatedAt(Math.floor(Date.now() / 1000));
-                setSel(cur => {
-                    if (cur !== null && list.some(s => s.server_id === cur)) return cur;
-                    if (head !== null && list.some(s => s.server_id === head)) return head;
-                    return list[0]?.server_id ?? null;
-                });
             })
             .catch(e => { if (alive) setListErr(errText(e, 'Панель не ответила')); });
         return () => { alive = false; };
@@ -1218,15 +1201,6 @@ export default function NetworksPage({ token, showMsg }: PageProps) {
         const t = setInterval(() => { if (!document.hidden) setTick(v => v + 1); }, 30_000);
         return () => clearInterval(t);
     }, []);
-
-    // Сменили сервер — канал, его пиры и задания принадлежали прежнему: сбрасываем до
-    // ответа, иначе запросы уйдут с чужими id, а диалоги останутся открытыми.
-    useEffect(() => {
-        setSlotName(null); setPeers(null); setPeersErr(null);
-        setJobs(null); setJobsErr(''); setJobsGone(false);
-        setMigrateOpen(false); setAbortJob(null);
-        setEpForm(null); setEpConfirm(null); setEpBusy(null);
-    }, [sel]);
 
     // Детали сервера. При обновлении старые данные остаются на месте — экран не мигает;
     // ошибка обновления показывается строкой над содержимым, а не стирает его.
@@ -1387,6 +1361,9 @@ export default function NetworksPage({ token, showMsg }: PageProps) {
     };
 
     const online   = rows?.filter(r => r.online).length ?? 0;
+    // Сервер из шапки может быть неизвестен этой панели (его id нет в /ui/networks) —
+    // тогда деталей не показываем и не пугаем ошибкой: он просто не выбран в шапке.
+    const selMissing = sel === null || (rows !== null && !rows.some(r => r.server_id === sel));
     const shownPeers = peers && peers.key === peersKey ? peers.list : null;
     const peersError = peersErr && peersErr.key === peersKey ? peersErr.text : '';
     const detailError = detailErr && detailErr.id === sel ? detailErr.text : '';
@@ -1414,14 +1391,7 @@ export default function NetworksPage({ token, showMsg }: PageProps) {
                                 : '';
 
     return (
-        <div className="net-page" data-picked={picked ? '1' : undefined}>
-            <p className="net-intro">
-                Каналы серверов: замороженный VPN-канал <span className="net-mono">awg1</span> и SEN-каналы
-                {' '}<span className="net-mono">sen0</span>, <span className="net-mono">sen1</span>.
-                Активный канал выбирает сервер. Перенос SEN запускается отсюда: ключи переставляет
-                сервер, ссылки <span className="net-mono">sen://</span> остаются прежними.
-            </p>
-
+        <div className="net-page">
             {rows !== null && (
                 <Toolbar ariaLabel="Сети" className="net-toolbar">
                     <p className="net-summary">
@@ -1445,319 +1415,275 @@ export default function NetworksPage({ token, showMsg }: PageProps) {
                 <>
                     {listErr && <InlineError text={`Список серверов не обновился: ${listErr}`} onRetry={refresh} />}
 
-                    <div className="net" data-picked={picked ? '1' : undefined}>
-                        <aside className="net-side">
-                            <div className="net-side-head">
-                                <h3 className="net-h">Серверы</h3>
-                                <span className="net-note">{serversWord(rows.length)}</span>
-                            </div>
-                            <ul className="net-servers">
-                                {rows.map(r => {
-                                    const on = r.server_id === sel;
-                                    return (
-                                        <li key={r.server_id}>
+                    <div className="net-detail">
+                        {selMissing ? (
+                            <EmptyState
+                                title="Выберите сервер в шапке"
+                                text="Каналы, пиры и точки входа принадлежат серверу из шапки. Если сервер ещё не присылал профиль, сетей у него пока нет."
+                            />
+                        ) : detailError && detail === null ? (
+                            <LoadError text={detailError} onRetry={refresh} />
+                        ) : detail === null || detail.server_id !== sel ? (
+                            <RowsSkeleton rows={4} />
+                        ) : (
+                            <>
+                                <header className="net-head">
+                                    <div className="net-head-text">
+                                        <h3 className="net-title">{detail.name || `Сервер ${detail.server_id}`}</h3>
+                                        <p className="net-sub">
+                                            <span>id <span className="net-mono">{detail.server_id}</span></span>
+                                            <span>
+                                                {detail.active_slot
+                                                    ? <>активный канал <span className="net-mono">{detail.active_slot}</span></>
+                                                    : 'профиля нет'}
+                                            </span>
+                                            {!detail.online && (
+                                                <span>{detail.last_seen ? `последний контакт ${limitDate(detail.last_seen)}` : 'ещё не подключался'}</span>
+                                            )}
+                                        </p>
+                                    </div>
+                                    <StatusDot
+                                        status={detail.online ? 'online' : 'offline'}
+                                        label={detail.online ? 'на связи' : 'нет связи'}
+                                    />
+                                </header>
+
+                                {detailError && (
+                                    <InlineError text={`Данные сервера не обновились: ${detailError}`} onRetry={refresh} />
+                                )}
+
+                                {!detail.online && (
+                                    <p className="net-warn" role="status">
+                                        Сервер не на связи. Каналы, пиры и точки входа показаны по последнему
+                                        сохранённому профилю и могут быть неполными.
+                                    </p>
+                                )}
+
+                                <Section
+                                    id="net-channels"
+                                    title="Каналы"
+                                    note={detail.slots.length ? `${detail.slots.length}${NBSP}${plural(detail.slots.length, 'канал', 'канала', 'каналов')}` : undefined}
+                                    actions={jobs !== null && !jobsGone ? (
+                                        <div className="net-action">
                                             <button
                                                 type="button"
-                                                className={`net-server${on ? ' is-on' : ''}`}
-                                                aria-current={on ? 'true' : undefined}
-                                                onClick={() => { setSel(r.server_id); setPicked(true); }}
+                                                className="btn btn--tonal"
+                                                disabled={!!migrateHint}
+                                                title={migrateHint || 'Перенести устройства с активного канала на SEN'}
+                                                onClick={() => setMigrateOpen(true)}
                                             >
-                                                <span className="net-server-top">
-                                                    <span className="net-server-name">
-                                                        {r.name || `Сервер ${r.server_id}`}
-                                                    </span>
-                                                    <StatusDot
-                                                        status={r.online ? 'online' : 'offline'}
-                                                        title={r.online ? 'на связи' : r.last_seen ? `последний контакт ${limitDate(r.last_seen)}` : 'ещё не подключался'}
-                                                    />
-                                                </span>
-                                                <span className="net-server-meta">
-                                                    <span>
-                                                        {r.active_slot ? <>канал <b>{r.active_slot}</b></> : 'канала нет'}
-                                                    </span>
-                                                    <span>{entrypointsWord(r.entrypoints_count)}</span>
-                                                    {r.pending_moves > 0 && (
-                                                        <span className="net-queue">{queueWord(r.pending_moves)}</span>
-                                                    )}
-                                                </span>
+                                                <IcoMove /> Перенести SEN
                                             </button>
-                                        </li>
-                                    );
-                                })}
-                            </ul>
-                        </aside>
-
-                        <div className="net-detail">
-                            <button type="button" className="btn btn--text net-back" onClick={() => setPicked(false)}>
-                                <span aria-hidden="true">←</span> Все серверы
-                            </button>
-
-                            {sel === null ? (
-                                <p className="net-note">Выберите сервер в списке слева.</p>
-                            ) : detailError && detail === null ? (
-                                <LoadError text={detailError} onRetry={refresh} />
-                            ) : detail === null || detail.server_id !== sel ? (
-                                <RowsSkeleton rows={4} />
-                            ) : (
-                                <>
-                                    <header className="net-head">
-                                        <div className="net-head-text">
-                                            <h3 className="net-title">{detail.name || `Сервер ${detail.server_id}`}</h3>
-                                            <p className="net-sub">
-                                                <span>id <span className="net-mono">{detail.server_id}</span></span>
-                                                <span>
-                                                    {detail.active_slot
-                                                        ? <>активный канал <span className="net-mono">{detail.active_slot}</span></>
-                                                        : 'профиля нет'}
-                                                </span>
-                                                {!detail.online && (
-                                                    <span>{detail.last_seen ? `последний контакт ${limitDate(detail.last_seen)}` : 'ещё не подключался'}</span>
-                                                )}
-                                            </p>
+                                            {migrateHint && <span className="net-action-hint">{migrateHint}</span>}
                                         </div>
-                                        <StatusDot
-                                            status={detail.online ? 'online' : 'offline'}
-                                            label={detail.online ? 'на связи' : 'нет связи'}
+                                    ) : undefined}
+                                >
+                                    {detail.slots.length === 0 ? (
+                                        <EmptyState
+                                            title="Каналов нет"
+                                            text="Сервер ещё не присылал профиль: каналы появятся после первого подключения."
                                         />
-                                    </header>
-
-                                    {detailError && (
-                                        <InlineError text={`Данные сервера не обновились: ${detailError}`} onRetry={refresh} />
-                                    )}
-
-                                    {!detail.online && (
-                                        <p className="net-warn" role="status">
-                                            Сервер не на связи. Каналы, пиры и точки входа показаны по последнему
-                                            сохранённому профилю и могут быть неполными.
-                                        </p>
-                                    )}
-
-                                    <Section
-                                        id="net-channels"
-                                        title="Каналы"
-                                        note={detail.slots.length ? `${detail.slots.length}${NBSP}${plural(detail.slots.length, 'канал', 'канала', 'каналов')}` : undefined}
-                                        actions={jobs !== null && !jobsGone ? (
-                                            <div className="net-action">
-                                                <button
-                                                    type="button"
-                                                    className="btn btn--tonal"
-                                                    disabled={!!migrateHint}
-                                                    title={migrateHint || 'Перенести устройства с активного канала на SEN'}
-                                                    onClick={() => setMigrateOpen(true)}
-                                                >
-                                                    <IcoMove /> Перенести SEN
-                                                </button>
-                                                {migrateHint && <span className="net-action-hint">{migrateHint}</span>}
-                                            </div>
-                                        ) : undefined}
-                                    >
-                                        {detail.slots.length === 0 ? (
-                                            <EmptyState
-                                                title="Каналов нет"
-                                                text="Сервер ещё не присылал профиль: каналы появятся после первого подключения."
-                                            />
-                                        ) : (
-                                            <div className="net-slots">
-                                                {detail.slots.map(s => {
-                                                    const on = s.name === slotName;
-                                                    const st = slotChip(s, detail.active_slot);
-                                                    return (
-                                                        <button
-                                                            key={s.name}
-                                                            type="button"
-                                                            className={`net-slot${on ? ' is-on' : ''}`}
-                                                            aria-pressed={on}
-                                                            onClick={() => setSlotName(s.name)}
-                                                        >
-                                                            <span className="net-slot-head">
-                                                                <span className="net-slot-name">{s.name}</span>
-                                                                {s.kind && <Chip>{kindText(s.kind)}</Chip>}
-                                                                <Chip tone={st.tone} dot>{st.text}</Chip>
-                                                                {on && (
-                                                                    <span className="net-slot-check" aria-hidden="true">
-                                                                        <IcoCheck />
-                                                                    </span>
-                                                                )}
-                                                            </span>
-                                                            <span className="net-slot-line">
-                                                                <span>порт <b>{s.listen_port || '—'}</b></span>
-                                                                <span>подсеть <b>{s.subnet || '—'}</b></span>
-                                                            </span>
-                                                            <span className="net-slot-line">
-                                                                <span>пиров <b>{s.peers.active}</b></span>
-                                                                {s.peers.draining > 0 && <span>в выводе <b>{s.peers.draining}</b></span>}
-                                                                <span>{s.published ? 'точка входа опубликована' : 'точки входа нет'}</span>
-                                                            </span>
-                                                        </button>
-                                                    );
-                                                })}
-                                            </div>
-                                        )}
-                                    </Section>
-
-                                    {!jobsGone && (
-                                        <Section
-                                            id="net-migrations"
-                                            title="Перенос SEN"
-                                            note={serverJobs && serverJobs.length ? jobsWord(serverJobs.length) : undefined}
-                                        >
-                                            {jobs === null ? (
-                                                jobsErr
-                                                    ? <InlineError text={jobsErr} onRetry={reloadJobs} />
-                                                    : <RowsSkeleton rows={2} />
-                                            ) : (
-                                                <>
-                                                    {jobsErr && <InlineError text={jobsErr} onRetry={reloadJobs} />}
-                                                    {serverJobs && serverJobs.length === 0 ? (
-                                                        <EmptyState
-                                                            title="Переносов не было"
-                                                            text="Здесь появятся задания переноса устройств с активного канала на SEN-канал."
-                                                        />
-                                                    ) : (
-                                                        <>
-                                                            {currentJobs.map(job => (
-                                                                <JobCard
-                                                                    key={job.id}
-                                                                    job={job}
-                                                                    busy={acting}
-                                                                    onRetry={() => void retryJob(job)}
-                                                                    onAbort={() => setAbortJob(job)}
-                                                                />
-                                                            ))}
-                                                            {history.length > 0 && (
-                                                                <div className="net-history">
-                                                                    <h5 className="net-h">История</h5>
-                                                                    <JobHistory jobs={history} />
-                                                                </div>
+                                    ) : (
+                                        <div className="net-slots">
+                                            {detail.slots.map(s => {
+                                                const on = s.name === slotName;
+                                                const st = slotChip(s, detail.active_slot);
+                                                return (
+                                                    <button
+                                                        key={s.name}
+                                                        type="button"
+                                                        className={`net-slot${on ? ' is-on' : ''}`}
+                                                        aria-pressed={on}
+                                                        onClick={() => setSlotName(s.name)}
+                                                    >
+                                                        <span className="net-slot-head">
+                                                            <span className="net-slot-name">{s.name}</span>
+                                                            {s.kind && <Chip>{kindText(s.kind)}</Chip>}
+                                                            <Chip tone={st.tone} dot>{st.text}</Chip>
+                                                            {on && (
+                                                                <span className="net-slot-check" aria-hidden="true">
+                                                                    <IcoCheck />
+                                                                </span>
                                                             )}
-                                                        </>
-                                                    )}
-                                                </>
-                                            )}
-                                        </Section>
+                                                        </span>
+                                                        <span className="net-slot-line">
+                                                            <span>порт <b>{s.listen_port || '—'}</b></span>
+                                                            <span>подсеть <b>{s.subnet || '—'}</b></span>
+                                                        </span>
+                                                        <span className="net-slot-line">
+                                                            <span>пиров <b>{s.peers.active}</b></span>
+                                                            {s.peers.draining > 0 && <span>в выводе <b>{s.peers.draining}</b></span>}
+                                                            <span>{s.published ? 'точка входа опубликована' : 'точки входа нет'}</span>
+                                                        </span>
+                                                    </button>
+                                                );
+                                            })}
+                                        </div>
                                     )}
+                                </Section>
 
-                                    {migrateOpen && detail.online && senTargets.length > 0 && (
-                                        <MigrateDialog
-                                            token={token}
-                                            serverId={detail.server_id}
-                                            from={detail.active_slot}
-                                            targets={senTargets}
-                                            devices={devicesOnActive}
-                                            onClose={() => setMigrateOpen(false)}
-                                            onStarted={migrationStarted}
-                                            onReload={reloadJobs}
-                                            showMsg={showMsg}
-                                        />
-                                    )}
-
-                                    {abortJob && (
-                                        <AbortDialog
-                                            job={abortJob}
-                                            busy={acting}
-                                            onClose={() => setAbortJob(null)}
-                                            onConfirm={() => void abortJobNow(abortJob)}
-                                        />
-                                    )}
-
-                                    {slot && (
-                                        <Section
-                                            id="net-peers"
-                                            title={`Пиры канала ${slot.name}`}
-                                            note={`активных ${slot.peers.active}${slot.peers.draining ? ` · в выводе ${slot.peers.draining}` : ''}`}
-                                        >
-                                            {peersError && <InlineError text={peersError} onRetry={refresh} />}
-                                            {shownPeers !== null ? (
-                                                shownPeers.length === 0 ? (
+                                {!jobsGone && (
+                                    <Section
+                                        id="net-migrations"
+                                        title="Перенос SEN"
+                                        note={serverJobs && serverJobs.length ? jobsWord(serverJobs.length) : undefined}
+                                    >
+                                        {jobs === null ? (
+                                            jobsErr
+                                                ? <InlineError text={jobsErr} onRetry={reloadJobs} />
+                                                : <RowsSkeleton rows={2} />
+                                        ) : (
+                                            <>
+                                                {jobsErr && <InlineError text={jobsErr} onRetry={reloadJobs} />}
+                                                {serverJobs && serverJobs.length === 0 ? (
                                                     <EmptyState
-                                                        title="Пиров нет"
-                                                        text="На этом канале пока нет устройств."
+                                                        title="Переносов не было"
+                                                        text="Здесь появятся задания переноса устройств с активного канала на SEN-канал."
                                                     />
                                                 ) : (
-                                                    <PeerList list={shownPeers} />
-                                                )
-                                            ) : !peersError && <RowsSkeleton />}
-                                        </Section>
-                                    )}
+                                                    <>
+                                                        {currentJobs.map(job => (
+                                                            <JobCard
+                                                                key={job.id}
+                                                                job={job}
+                                                                busy={acting}
+                                                                onRetry={() => void retryJob(job)}
+                                                                onAbort={() => setAbortJob(job)}
+                                                            />
+                                                        ))}
+                                                        {history.length > 0 && (
+                                                            <div className="net-history">
+                                                                <h5 className="net-h">История</h5>
+                                                                <JobHistory jobs={history} />
+                                                            </div>
+                                                        )}
+                                                    </>
+                                                )}
+                                            </>
+                                        )}
+                                    </Section>
+                                )}
 
-                                    {slot && <SlotConfig slot={slot} />}
+                                {migrateOpen && detail.online && senTargets.length > 0 && (
+                                    <MigrateDialog
+                                        token={token}
+                                        serverId={detail.server_id}
+                                        from={detail.active_slot}
+                                        targets={senTargets}
+                                        devices={devicesOnActive}
+                                        onClose={() => setMigrateOpen(false)}
+                                        onStarted={migrationStarted}
+                                        onReload={reloadJobs}
+                                        showMsg={showMsg}
+                                    />
+                                )}
 
+                                {abortJob && (
+                                    <AbortDialog
+                                        job={abortJob}
+                                        busy={acting}
+                                        onClose={() => setAbortJob(null)}
+                                        onConfirm={() => void abortJobNow(abortJob)}
+                                    />
+                                )}
+
+                                {slot && (
                                     <Section
-                                        id="net-entrypoints"
-                                        title="Точки входа"
-                                        note={detail.entrypoints.length ? entrypointsWord(detail.entrypoints.length) : undefined}
-                                        actions={(
-                                            <button
-                                                type="button"
-                                                className="btn btn--tonal net-ep-add"
-                                                onClick={() => setEpForm({})}
-                                            >
-                                                <IcoPlus /> Добавить точку
-                                            </button>
-                                        )}
+                                        id="net-peers"
+                                        title={`Пиры канала ${slot.name}`}
+                                        note={`активных ${slot.peers.active}${slot.peers.draining ? ` · в выводе ${slot.peers.draining}` : ''}`}
                                     >
-                                        {detail.entrypoints.length === 0 ? (
-                                            <EmptyState
-                                                title="Точек входа нет"
-                                                text="Панель ещё не публиковала точки входа для этого сервера."
-                                            />
-                                        ) : (
-                                            <EntrypointList
-                                                list={detail.entrypoints}
-                                                busyId={epBusy}
-                                                onAct={epAct}
-                                            />
-                                        )}
-                                        {/* Телефон: кнопка дополнения — внизу секции, а не в шапке. */}
+                                        {peersError && <InlineError text={peersError} onRetry={refresh} />}
+                                        {shownPeers !== null ? (
+                                            shownPeers.length === 0 ? (
+                                                <EmptyState
+                                                    title="Пиров нет"
+                                                    text="На этом канале пока нет устройств."
+                                                />
+                                            ) : (
+                                                <PeerList list={shownPeers} />
+                                            )
+                                        ) : !peersError && <RowsSkeleton />}
+                                    </Section>
+                                )}
+
+                                {slot && <SlotConfig slot={slot} />}
+
+                                <Section
+                                    id="net-entrypoints"
+                                    title="Точки входа"
+                                    note={detail.entrypoints.length ? entrypointsWord(detail.entrypoints.length) : undefined}
+                                    actions={(
                                         <button
                                             type="button"
-                                            className="btn btn--tonal btn--full net-ep-add-m"
+                                            className="btn btn--tonal net-ep-add"
                                             onClick={() => setEpForm({})}
                                         >
                                             <IcoPlus /> Добавить точку
                                         </button>
-                                    </Section>
-
-                                    {epForm && (
-                                        <EntrypointForm
-                                            token={token}
-                                            serverId={detail.server_id}
-                                            slots={detail.slots}
-                                            activeSlot={detail.active_slot}
-                                            entry={epForm.entry}
-                                            onClose={() => setEpForm(null)}
-                                            onSaved={() => { setEpForm(null); refresh(); }}
-                                            showMsg={showMsg}
+                                    )}
+                                >
+                                    {detail.entrypoints.length === 0 ? (
+                                        <EmptyState
+                                            title="Точек входа нет"
+                                            text="Панель ещё не публиковала точки входа для этого сервера."
+                                        />
+                                    ) : (
+                                        <EntrypointList
+                                            list={detail.entrypoints}
+                                            busyId={epBusy}
+                                            onAct={epAct}
                                         />
                                     )}
-
-                                    {epConfirm && (
-                                        <EntrypointConfirm
-                                            ep={epConfirm.ep}
-                                            act={epConfirm.act}
-                                            busy={epBusy === epConfirm.ep.id}
-                                            onClose={() => setEpConfirm(null)}
-                                            onConfirm={() => void epRun(epConfirm.ep, epConfirm.act)}
-                                        />
-                                    )}
-
-                                    <Section
-                                        id="net-moves"
-                                        title="Переносы устройств"
-                                        note={detail.moves.length ? movesWord(detail.moves.length) : undefined}
+                                    {/* Телефон: кнопка дополнения — внизу секции, а не в шапке. */}
+                                    <button
+                                        type="button"
+                                        className="btn btn--tonal btn--full net-ep-add-m"
+                                        onClick={() => setEpForm({})}
                                     >
-                                        {detail.moves.length === 0 ? (
-                                            <EmptyState
-                                                title="Переносов нет"
-                                                text="Устройства пока не переводили между каналами."
-                                            />
-                                        ) : (
-                                            <MoveList list={detail.moves} />
-                                        )}
-                                    </Section>
-                                </>
-                            )}
-                        </div>
+                                        <IcoPlus /> Добавить точку
+                                    </button>
+                                </Section>
+
+                                {epForm && (
+                                    <EntrypointForm
+                                        token={token}
+                                        serverId={detail.server_id}
+                                        slots={detail.slots}
+                                        activeSlot={detail.active_slot}
+                                        entry={epForm.entry}
+                                        onClose={() => setEpForm(null)}
+                                        onSaved={() => { setEpForm(null); refresh(); }}
+                                        showMsg={showMsg}
+                                    />
+                                )}
+
+                                {epConfirm && (
+                                    <EntrypointConfirm
+                                        ep={epConfirm.ep}
+                                        act={epConfirm.act}
+                                        busy={epBusy === epConfirm.ep.id}
+                                        onClose={() => setEpConfirm(null)}
+                                        onConfirm={() => void epRun(epConfirm.ep, epConfirm.act)}
+                                    />
+                                )}
+
+                                <Section
+                                    id="net-moves"
+                                    title="Переносы устройств"
+                                    note={detail.moves.length ? movesWord(detail.moves.length) : undefined}
+                                >
+                                    {detail.moves.length === 0 ? (
+                                        <EmptyState
+                                            title="Переносов нет"
+                                            text="Устройства пока не переводили между каналами."
+                                        />
+                                    ) : (
+                                        <MoveList list={detail.moves} />
+                                    )}
+                                </Section>
+                            </>
+                        )}
                     </div>
                 </>
             )}

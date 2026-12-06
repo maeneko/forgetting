@@ -47,13 +47,7 @@ LICENSE file in the root directory of this source tree.
     background: var(--surface-bright);
     border: 1px solid var(--outline-variant);
     border-radius: var(--shape-extra-large);
-    animation: relay-card-in var(--duration-medium2) var(--ease-emphasized-decelerate) backwards;
 }
-@keyframes relay-card-in {
-    from { opacity: 0; transform: translateY(6px); }
-    to   { opacity: 1; transform: none; }
-}
-
 /* Шапка: иконка-жетон, имя, состояние справа; подпись — под именем.
    Сетка, а не flex: на телефоне подпись уходит на всю ширину одной строкой. */
 .relay-card-head {
@@ -226,7 +220,7 @@ LICENSE file in the root directory of this source tree.
     border: 0;
 }
 
-.relay-card--skeleton { animation: none; }
+.relay-card--skeleton { }
 .relay-sk-head { display: flex; align-items: center; gap: 12px; }
 .relay-sk-stack { display: flex; flex-direction: column; gap: 8px; flex: 1; min-width: 0; }
 .relay-sk {
@@ -243,9 +237,8 @@ LICENSE file in the root directory of this source tree.
     inset: 0;
     background: linear-gradient(90deg, transparent, var(--surface-container-high), transparent);
     transform: translateX(-100%);
-    animation: relay-sk 1.6s var(--ease-standard) infinite;
+    animation: motion-shimmer 1.4s var(--ease-standard) infinite;
 }
-@keyframes relay-sk { to { transform: translateX(100%); } }
 .relay-sk-glyph { width: 40px; height: 40px; border-radius: var(--shape-full); flex-shrink: 0; }
 .relay-sk-line--name { height: 16px; width: 44%; }
 .relay-sk-line--meta { height: 10px; width: 28%; }
@@ -320,6 +313,7 @@ LICENSE file in the root directory of this source tree.
     color: var(--on-surface);
 }
 .relay-field-hint {
+    margin: 0;
     font-size: var(--body-small-size); line-height: var(--body-small-line);
     color: var(--on-surface-variant);
 }
@@ -487,6 +481,5 @@ LICENSE file in the root directory of this source tree.
 
 /* Меньше движения — без входа карточек и блика загрузки */
 @media (prefers-reduced-motion: reduce) {
-    .relay-card { animation: none; }
     .relay-sk::after { animation: none; }
 }

@@ -3,106 +3,162 @@ Copyright (c) 2026 Ivan Vasilev
 This source code is licensed under the MIT license found in the
 LICENSE file in the root directory of this source tree.
 */
-/* Вкладка «Прокси»: статус сервиса, настройки, ссылка для клиентов и управление.
-   Общие элементы (btn, chip, field, qr-card) — в App.css; здесь только блоки .proxy-*.
-   Размеры на шаг компактнее общей шкалы: типографика и отступы считаются от токенов,
-   высоты кнопок не опускаются ниже 40 px на десктопе и 44 px на телефоне. */
+/* Вкладка «Прокси». Раскладка повторяет «Ротацию»: слева основной контент —
+   настройки, ссылка для клиентов и управление; справа sticky-карточка
+   «Состояние» с фактами и главным действием. Общая система (Card, Chip,
+   StatusDot, KeyValue, Skeleton, Dialog, btn, field, qr-card) — в App.css и
+   components/ui/ui.css; здесь только блоки .proxy-*. Слоистость — тональностью
+   поверхностей, без градиентов и декоративных полос. Типографика и отступы
+   считаются от токенов; кнопки не опускаются ниже 40 px на десктопе и 44 px
+   на телефоне. */
 
 .proxy-page {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 320px;
+    align-items: start;
+    gap: var(--space-6);
+    width: 100%;
+    min-width: 0;
+}
+.proxy-main {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-5);
+    min-width: 0;
+}
+.proxy-side {
+    position: sticky;
+    top: var(--space-1);
+    align-self: start;
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-4);
+    min-width: 0;
+}
+/* Нет данных или сервер без awg-ctrl: одна узкая колонка вместо пустой правой. */
+.proxy-page--single {
+    grid-template-columns: minmax(0, 1fr);
+    max-width: 720px;
+}
+
+/* ── Правая карточка: состояние, действие, факты, журнал ───────────────────── */
+/* Строки те же, что у «Ротации»: состояние → объяснение → действие, дальше —
+   пары «подпись – значение» и журнал. Цвет точки несёт тон, слово рядом — смысл. */
+.proxy-side-card { gap: var(--space-3); }
+.proxy-side-state {
     display: flex;
     flex-direction: column;
     gap: 8px;
     min-width: 0;
 }
-
-/* Спокойное вступление: что это и зачем, без повторения заголовка вкладки */
-.proxy-lead {
-    max-width: 82ch;
-    font-size: calc(var(--body-medium-size) - 1px);
-    line-height: calc(var(--body-medium-line) - 1px);
-    color: var(--on-surface-variant);
-}
-
-/* ── Статус сервиса ────────────────────────────────────────────────────────── */
-.proxy-hero {
-    display: grid;
-    grid-template-columns: 44px minmax(0, 1fr) auto;
-    align-items: start;
-    gap: 10px;
-    padding: 12px;
-    background: var(--surface-bright);
-    border: 1px solid var(--outline);
-    border-radius: var(--shape-extra-large);
-    min-width: 0;
-}
-.proxy-hero-glyph {
-    width: 44px; height: 44px;
-    border-radius: var(--shape-full);
-    background: var(--primary-container);
-    color: var(--on-primary-container);
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    flex-shrink: 0;
-}
-.proxy-hero-glyph svg { width: 20px; height: 20px; }
-.proxy-hero-text {
-    display: flex;
-    flex-direction: column;
-    gap: 4px;
-    min-width: 0;
-    padding-top: 1px;
-}
-.proxy-hero-head {
-    display: flex;
-    align-items: center;
-    flex-wrap: wrap;
-    gap: 6px 10px;
-}
-.proxy-hero-title {
-    font-size: calc(var(--title-large-size) - 2px);
-    line-height: calc(var(--title-large-line) - 3px);
+/* Состояние — главный факт карточки: слово чуть заметнее подписи журнала. */
+.proxy-side-state .ui-status-label {
     font-weight: var(--weight-medium);
     color: var(--on-surface);
+}
+.proxy-side-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    min-width: 0;
+}
+.proxy-side-hint {
+    margin: 0;
+    font-size: var(--body-small-size);
+    line-height: var(--body-small-line);
+    color: var(--neutral-text);
     overflow-wrap: anywhere;
 }
-.proxy-hero-desc {
-    font-size: calc(var(--body-medium-size) - 1px);
-    line-height: calc(var(--body-medium-line) - 1px);
+/* Кнопка включения/выключения — главное действие вкладки. В узкой колонке она
+   на всю ширину, на широкой (одна колонка до 1024) не растягивается за 360 px. */
+.proxy-side-power { display: flex; }
+.proxy-side-power .btn {
+    width: 100%;
+    max-width: 360px;
+}
+
+/* Журнал в узкой карточке: та же моно-панель, но короче по высоте. */
+.proxy-side-sec {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding-top: var(--space-3);
+    border-top: 1px solid var(--outline-variant);
+    min-width: 0;
+}
+.proxy-side-sec-title {
+    font-size: var(--body-small-size);
+    line-height: var(--body-small-line);
+    font-weight: var(--weight-medium);
+    color: var(--on-surface-variant);
+}
+.proxy-side-card .proxy-log { max-height: 132px; }
+
+/* Пары — таблица на волосяных линиях, как в «Ротации»: у каждой строки линия
+   сверху, у блока — снизу; подпись и значение одной строки стоят по центру
+   строки, длинное значение переносится. */
+.ui-kv.proxy-side-kv {
+    gap: 0;
+    border-bottom: 1px solid var(--outline-variant);
+}
+.proxy-side-kv .ui-kv-row {
+    display: grid;
+    grid-template-columns: 96px minmax(0, 1fr);
+    align-items: center;
+    column-gap: var(--space-3);
+    padding: var(--space-2) 0;
+    border-top: 1px solid var(--outline-variant);
+}
+.proxy-side-kv .ui-kv-row dt {
+    min-width: 0;
+    white-space: normal;
+}
+.proxy-side-kv .ui-kv-row dd {
+    min-width: 0;
+    text-align: left;
+    overflow-wrap: anywhere;
+    font-size: var(--body-small-size);
+    line-height: var(--body-small-line);
+}
+/* Линия снизу уже закрывает таблицу — у секции под ней вторая не нужна. */
+.proxy-side-kv + .proxy-side-sec {
+    border-top: 0;
+    padding-top: 0;
+}
+
+/* ── Карточки основной колонки ─────────────────────────────────────────────── */
+.proxy-card { min-width: 0; }
+.proxy-card--settings { gap: var(--space-4); }
+.proxy-card--link { gap: var(--space-4); }
+.proxy-card--control { gap: var(--space-2); }
+/* Настройки стоят в узкой правой колонке: подпись и кнопка «Применить» — друг
+   под другом, иначе в 280 px они спорят за место. Когда колонок одна (≤1024),
+   карточка широкая и работает обычная раскладка футера. */
+@media (min-width: 1025px) {
+    .proxy-side .proxy-form-foot {
+        flex-direction: column;
+        align-items: stretch;
+        gap: var(--space-2);
+    }
+    .proxy-side .proxy-form-note { flex: none; }
+    .proxy-side .proxy-form-foot .btn { width: 100%; }
+}
+.proxy-note {
+    margin: 0;
+    font-size: var(--body-medium-size);
+    line-height: var(--body-medium-line);
     color: var(--on-surface-variant);
     overflow-wrap: anywhere;
-}
-.proxy-state-chip { flex-shrink: 0; }
-/* Нейтральный чип: на нейтральном фоне нейтральный текст не дотягивает до 4.5:1 */
-.proxy-hero .chip--offline { color: var(--on-surface-variant); }
-.proxy-hero-actions {
-    display: inline-flex;
-    align-items: center;
-    gap: 8px;
-    flex-shrink: 0;
-    padding-top: 1px;
 }
 
 /* Журнал запуска: моно-блок фиксированной высоты со своей прокруткой */
-.proxy-log-wrap {
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
-    margin-top: 2px;
-    min-width: 0;
-}
-.proxy-log-label {
-    font-size: var(--body-small-size); line-height: calc(var(--body-small-line) - 1px);
-    font-weight: var(--weight-medium);
-    color: var(--on-surface-variant);
-}
 .proxy-log {
     margin: 0;
     padding: 6px 8px;
     max-height: 150px;
     overflow: auto;
-    background: var(--surface-container-lowest);
-    border: 1px solid var(--outline);
+    background: var(--surface-sunken);
+    border: 1px solid var(--outline-variant);
     border-radius: var(--shape-medium);
     font-family: var(--mono);
     font-size: var(--body-small-size); line-height: calc(var(--body-small-line) - 2px);
@@ -115,79 +171,23 @@ LICENSE file in the root directory of this source tree.
     outline-offset: 2px;
 }
 
-/* Ошибка действия — рядом с кнопками статуса, текстом сервера */
+/* Ошибка действия — рядом с кнопкой: текстом сервера, без второго экрана */
 .proxy-alert {
     margin: 0;
     padding: 8px 10px;
     background: var(--error-container);
     color: var(--on-error-container);
-    border-radius: var(--shape-medium);
+    border-radius: var(--radius-inner);
     font-size: calc(var(--body-medium-size) - 1px);
     line-height: calc(var(--body-medium-line) - 1px);
     overflow-wrap: anywhere;
-}
-
-/* Загрузка: скелетон той же формы, что и готовая шапка */
-.proxy-hero--loading { grid-template-columns: 44px minmax(0, 1fr); }
-.proxy-skel {
-    display: block;
-    position: relative;
-    overflow: hidden;
-    height: 12px;
-    border-radius: var(--shape-small);
-    background: var(--surface-container);
-}
-.proxy-skel::after {
-    content: '';
-    position: absolute;
-    inset: 0;
-    background: linear-gradient(90deg, transparent, var(--surface-container-high), transparent);
-    transform: translateX(-100%);
-    animation: proxy-skel 1.6s var(--ease-standard) infinite;
-}
-@keyframes proxy-skel { to { transform: translateX(100%); } }
-.proxy-skel--glyph { width: 44px; height: 44px; border-radius: var(--shape-full); }
-.proxy-skel--title { width: 170px; height: 20px; margin: 2px 0 6px; }
-.proxy-skel--line { width: min(400px, 76%); }
-
-/* ── Карточки ─────────────────────────────────────────────────────────────── */
-.proxy-grid {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-    gap: 10px;
-    min-width: 0;
-}
-.proxy-card {
-    display: flex;
-    flex-direction: column;
-    gap: 8px;
-    min-width: 0;
-    padding: 12px;
-    background: var(--surface-container);
-    border-radius: var(--shape-large);
-}
-.proxy-card-head {
-    display: flex;
-    flex-direction: column;
-    gap: 1px;
-    min-width: 0;
-}
-.proxy-card-title {
-    font-size: calc(var(--title-medium-size) - 1px);
-    line-height: calc(var(--title-medium-line) - 2px);
-    font-weight: var(--weight-medium);
-    color: var(--on-surface);
-}
-.proxy-card-sub {
-    font-size: var(--body-small-size); line-height: calc(var(--body-small-line) - 1px);
-    color: var(--on-surface-variant);
 }
 
 /* ── Настройки ────────────────────────────────────────────────────────────── */
 .proxy-form {
     display: flex;
     flex-direction: column;
-    gap: 10px;
+    gap: var(--space-4);
     min-width: 0;
 }
 .proxy-field {
@@ -207,11 +207,6 @@ LICENSE file in the root directory of this source tree.
     font-variant-numeric: tabular-nums;
 }
 .proxy-host-input { max-width: 380px; }
-.proxy-field-hint {
-    max-width: 64ch;
-    font-size: var(--body-small-size); line-height: calc(var(--body-small-line) - 1px);
-    color: var(--on-surface-variant);
-}
 .proxy-field-error {
     font-size: var(--body-small-size); line-height: calc(var(--body-small-line) - 1px);
     color: var(--error);
@@ -225,7 +220,7 @@ LICENSE file in the root directory of this source tree.
     padding: 8px 10px;
     background: var(--tertiary-container);
     color: var(--on-tertiary-container);
-    border-radius: var(--shape-medium);
+    border-radius: var(--radius-inner);
 }
 .proxy-fw-glyph {
     flex-shrink: 0;
@@ -256,7 +251,7 @@ LICENSE file in the root directory of this source tree.
     flex-wrap: wrap;
     gap: 8px 14px;
     margin-top: auto;
-    padding-top: 6px;
+    padding-top: var(--space-3);
     border-top: 1px solid var(--outline-variant);
 }
 .proxy-form-note {
@@ -283,9 +278,9 @@ LICENSE file in the root directory of this source tree.
 .proxy-link-value {
     display: block;
     padding: 8px 10px;
-    background: var(--surface-container-lowest);
-    border: 1px solid var(--outline);
-    border-radius: var(--shape-medium);
+    background: var(--surface-sunken);
+    border: 1px solid var(--outline-variant);
+    border-radius: var(--radius-inner);
     font-family: var(--mono);
     font-size: var(--body-small-size); line-height: calc(var(--body-small-line) - 1px);
     color: var(--on-surface);
@@ -313,9 +308,9 @@ LICENSE file in the root directory of this source tree.
 .proxy-qr-img {
     display: block;
     width: 132px; height: 132px;
-    border-radius: var(--shape-small);
-    border: 1px solid var(--outline);
-    background: var(--surface-container-lowest);
+    border-radius: var(--radius-inner);
+    border: 1px solid var(--outline-variant);
+    background: var(--surface-bright);
 }
 .proxy-qr-cap {
     max-width: 160px;
@@ -330,7 +325,7 @@ LICENSE file in the root directory of this source tree.
     width: 132px; height: 132px;
     padding: 10px;
     border: 1px dashed var(--outline);
-    border-radius: var(--shape-small);
+    border-radius: var(--radius-inner);
     font-size: var(--body-small-size); line-height: calc(var(--body-small-line) - 1px);
     color: var(--on-surface-variant);
     text-align: center;
@@ -349,7 +344,7 @@ LICENSE file in the root directory of this source tree.
 .proxy-link-empty-glyph {
     width: 40px; height: 40px;
     border-radius: var(--shape-full);
-    background: var(--surface-container-high);
+    background: var(--surface-sunken);
     color: var(--on-surface-variant);
     display: inline-flex;
     align-items: center;
@@ -371,14 +366,13 @@ LICENSE file in the root directory of this source tree.
 .proxy-link-empty-reason {
     margin-top: 2px;
     padding: 2px 9px;
-    background: var(--surface-container-high);
-    border-radius: var(--shape-full);
+    background: var(--neutral-bg);
+    border-radius: var(--radius-pill);
     font-size: var(--body-small-size); line-height: calc(var(--body-small-line) - 1px);
-    color: var(--on-surface-variant);
+    color: var(--neutral-text);
 }
 
 /* ── Управление ───────────────────────────────────────────────────────────── */
-.proxy-card--control { gap: 4px; }
 .proxy-rows { display: flex; flex-direction: column; }
 .proxy-row {
     display: flex;
@@ -386,10 +380,9 @@ LICENSE file in the root directory of this source tree.
     justify-content: space-between;
     flex-wrap: wrap;
     gap: 8px 12px;
-    padding: 6px 0;
+    padding: 8px 0;
 }
 .proxy-row + .proxy-row { border-top: 1px solid var(--outline-variant); }
-.proxy-row:last-child { padding-bottom: 0; }
 .proxy-row-text {
     display: flex;
     flex-direction: column;
@@ -439,7 +432,7 @@ LICENSE file in the root directory of this source tree.
     padding: 0;
     border: 0;
     background: none;
-    border-radius: var(--shape-medium);
+    border-radius: var(--radius-inner);
     cursor: pointer;
 }
 .proxy-qr-shot:focus-visible {
@@ -459,22 +452,27 @@ LICENSE file in the root directory of this source tree.
 }
 
 /* ── Адаптивность ─────────────────────────────────────────────────────────── */
-/* До 1280 — одна колонка: карточкам хватает ширины, ссылка и QR не сжимаются. */
-@media (max-width: 1279px) {
-    .proxy-grid { grid-template-columns: minmax(0, 1fr); }
+/* До 1024 — одна колонка. Колонки раскрываются (display: contents): карточки
+   становятся прямыми элементами сетки, поэтому порядок задаётся явно —
+   ссылка, затем состояние с настройками, затем управление. */
+@media (max-width: 1024px) {
+    .proxy-page {
+        grid-template-columns: minmax(0, 1fr);
+        gap: var(--space-5);
+    }
+    .proxy-main { display: contents; }
+    .proxy-side {
+        position: static;
+        order: 2;
+        width: 100%;
+    }
+    .proxy-card--link { order: 1; }
+    .proxy-card--control { order: 3; }
 }
-/* Средняя ширина: статус и действие друг под другом */
-@media (max-width: 760px) {
-    .proxy-hero { grid-template-columns: 40px minmax(0, 1fr); gap: 10px; padding: 14px; }
-    .proxy-hero-glyph { width: 40px; height: 40px; }
-    .proxy-hero-glyph svg { width: 18px; height: 18px; }
-    .proxy-hero-actions { grid-column: 1 / -1; }
-    .proxy-hero-actions .btn { width: 100%; }
-    .proxy-hero--loading { grid-template-columns: 40px minmax(0, 1fr); }
-    .proxy-skel--glyph { width: 40px; height: 40px; }
-}
+
 @media (max-width: 599px) {
-    .proxy-card { padding: 14px; }
+    .proxy-page { gap: 12px; }
+    .proxy-card { padding: var(--space-4); }
     .proxy-port-input,
     .proxy-host-input { max-width: none; }
     /* тач-цели остаются 44 px независимо от уменьшенной типографики */
@@ -483,6 +481,8 @@ LICENSE file in the root directory of this source tree.
     .proxy-form-foot { flex-direction: column; align-items: stretch; }
     .proxy-form-note { flex: none; }
     .proxy-form-foot .btn { width: 100%; }
+    .proxy-side { gap: 12px; }
+    .proxy-side-power .btn { max-width: none; }
     .proxy-link { grid-template-columns: minmax(0, 1fr); }
     .proxy-link-actions .btn { flex: 1; }
     .proxy-qr { justify-self: center; }
@@ -495,6 +495,11 @@ LICENSE file in the root directory of this source tree.
     .proxy-qr-dialog .qr-img { width: 100%; height: auto; }
 }
 
-@media (prefers-reduced-motion: reduce) {
-    .proxy-skel::after { animation: none; }
+/* Узкий телефон: подпись и значение в паре друг под другом. */
+@media (max-width: 360px) {
+    .proxy-side-kv .ui-kv-row {
+        grid-template-columns: minmax(0, 1fr);
+        row-gap: 2px;
+        align-items: start;
+    }
 }

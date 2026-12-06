@@ -8,7 +8,7 @@ import {
     type RelayInfo, type RelayBindInput, type RelayJoinResult, type NodeInfo, type PageProps,
 } from '../../lib/shared';
 import { IcoPlus, IcoRefresh, IcoTrash, IcoCopy, IcoClose, IcoSettings, IcoRelay } from '../../components/icons';
-import { Dialog } from '../../components/ui';
+import { Chip, Dialog, Field, type ChipTone } from '../../components/ui';
 import './relays.css';
 
 // Виды привязок — те же, что в бэке (internal/ui/relays.go): vpn идёт UDP к VPN-порту
@@ -51,7 +51,7 @@ const formOf = (binds: RelayBindInput[] | undefined): BindForm[] =>
 // но сейчас связи нет (последний контакт — в подписи под именем).
 type RelayState = 'online' | 'offline' | 'pending';
 const relayState = (r: RelayInfo): RelayState => r.pending ? 'pending' : r.online ? 'online' : 'offline';
-const stateClass = (s: RelayState): string => s === 'online' ? 'chip--online' : s === 'pending' ? 'chip--warm' : 'chip--offline';
+const stateTone = (s: RelayState): ChipTone => s === 'online' ? 'success' : s === 'pending' ? 'warning' : 'neutral';
 const stateText = (r: RelayInfo): string => r.pending ? 'ждёт подключения'
     : r.online ? 'на связи'
     : r.last_seen ? `${timeAgo(r.last_seen)} назад` : 'нет связи';
@@ -68,10 +68,9 @@ const bindTarget = (b: RelayBindInput, servers: NodeInfo[]): BindTarget => {
 // ── Карточка релея ───────────────────────────────────────────────────────────
 // Иерархия: имя → состояние и версия → пересылки → действия. Действия всегда внизу
 // слева, удаление — отдельно справа: у него не тот вес, что у рабочих кнопок.
-function RelayCard({ relay, servers, index, onSettings, onJoin, onRemove }: {
+function RelayCard({ relay, servers, onSettings, onJoin, onRemove }: {
     relay:      RelayInfo;
     servers:    NodeInfo[];
-    index:      number;
     onSettings: () => void;
     onJoin:     () => void;
     onRemove:   () => void;
@@ -86,15 +85,12 @@ function RelayCard({ relay, servers, index, onSettings, onJoin, onRemove }: {
             : `id ${relay.id}${NBSP}· не подключался`;
 
     return (
-        <article className="relay-card" aria-labelledby={nameId} style={{ animationDelay: `${Math.min(index, 6) * 40}ms` }}>
+        <article className="relay-card" aria-labelledby={nameId}>
             <header className="relay-card-head">
                 <span className="relay-glyph" aria-hidden="true"><IcoRelay /></span>
                 <h3 className="relay-name" id={nameId}>{relay.name}</h3>
                 <div className="relay-state">
-                    <span className={`chip ${stateClass(state)}`}>
-                        <span className="chip-dot" />
-                        {stateText(relay)}
-                    </span>
+                    <Chip tone={stateTone(state)} dot>{stateText(relay)}</Chip>
                     {relay.version && (
                         <span className="relay-ver" title="Версия Forgetting на релее">v{relay.version}</span>
                     )}
@@ -120,8 +116,8 @@ function RelayCard({ relay, servers, index, onSettings, onJoin, onRemove }: {
                                     <span className="relay-kind" title={kindTitle(b.kind)}>{kindShort(b.kind)}</span>
                                     <span className="relay-bind-target">
                                         <span className="relay-bind-name" title={`${kindLabel(b.kind)} · ${target.name}`}>{target.name}</span>
-                                        {target.missing && <span className="chip chip--error relay-bind-flag">сервер недоступен</span>}
-                                        {target.offline && <span className="chip chip--warm relay-bind-flag">не на связи</span>}
+                                        {target.missing && <Chip tone="error" className="relay-bind-flag">сервер недоступен</Chip>}
+                                        {target.offline && <Chip tone="warning" className="relay-bind-flag">не на связи</Chip>}
                                     </span>
                                     <code className="relay-bind-port">{b.listen ? `:${b.listen}` : '—'}</code>
                                 </li>
@@ -393,8 +389,14 @@ function RelayCreateModal({ token, onClose, showMsg }: {
                 </p>
             )}
             {!result && (
-                <label className="relay-field">
-                    <span className="relay-field-label">Название релея</span>
+                <Field
+                    wrapLabel
+                    className="relay-field"
+                    labelClassName="relay-field-label"
+                    hintClassName="relay-field-hint"
+                    label="Название релея"
+                    hint="Так релей будет называться в списке и в строке подключения."
+                >
                     <input
                         className="field"
                         placeholder="Например, Франкфурт"
@@ -404,8 +406,7 @@ function RelayCreateModal({ token, onClose, showMsg }: {
                         onChange={e => setName(e.target.value)}
                         onKeyDown={e => { if (e.key === 'Enter' && name.trim() && !busy) void submit(); }}
                     />
-                    <span className="relay-field-hint">Так релей будет называться в списке и в строке подключения.</span>
-                </label>
+                </Field>
             )}
             {result && <JoinResult result={result} showMsg={showMsg} />}
             {error && <p className="relay-form-error" role="alert">{error}</p>}
@@ -598,11 +599,6 @@ export default function RelaysPage({ token, showMsg }: PageProps) {
                 </p>
             )}
 
-            <p className="relay-note">
-                Это экспериментальная функция: релеи появились недавно — поведение (ключи, привязки,
-                подписка через релей) может меняться; проверяйте связку до боевого запуска.
-            </p>
-
             <div className="toolbar relay-toolbar">
                 {relays !== null && summary && <p className="relay-summary">{summary}</p>}
                 <div className="toolbar-btns">
@@ -626,12 +622,11 @@ export default function RelaysPage({ token, showMsg }: PageProps) {
                 failed ? <RelayError onRetry={retry} /> : <RelayEmpty hubOk={hubOk} onCreate={() => setCreating(true)} />
             ) : (
                 <div className="relay-list">
-                    {list.map((r, i) => (
+                    {list.map(r => (
                         <RelayCard
                             key={r.id}
                             relay={r}
                             servers={serverList}
-                            index={i}
                             onSettings={() => setSettings(r)}
                             onJoin={() => setJoining(r)}
                             onRemove={() => void removeRelay(r)}

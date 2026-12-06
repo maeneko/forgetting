@@ -20,6 +20,7 @@ const rotationStructuralServer int64 = 1
 // withReserve=false — sen1 ещё нет ни в профиле, ни в ctrl: PrepareReserve создаст.
 func newRotationStructuralFixture(t *testing.T, withReserve bool) (*App, *Sub, *fakeRotationCtrl) {
 	t.Helper()
+	rotationStructuralOn(t)
 	a, s, _, _ := newUsageTest(t, 2)
 	fake := newFakeRotationCtrl()
 	s.ctrlFor = fake.ctrlFor

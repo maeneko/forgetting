@@ -53,8 +53,11 @@ const (
 	ctrlTimeout      = 110 * time.Second
 	maxBackoff       = 60 * time.Second
 	closeAuthFailed  = 4003
+	closeOutdatedGen = 4027 // хаб: AmneziaWG ниже 3.1 — панель таким не управляет
+	genTimeout       = 2 * time.Second
 	promTimeout      = 8 * time.Second // как у панели к своему Prometheus
 	metricsTimeout   = 9 * time.Second // меньше scrape_timeout Prometheus (10 с по умолчанию)
+	maxBatch         = 16              // запросов в одном req_batch: хватает вкладкам, но не превращает кадр в очередь
 )
 
 type Config struct {
@@ -313,6 +316,30 @@ func (a *Agent) execute(m jsjson.Object) reply {
 		req.Header.Set("Authorization", "Bearer "+iauth.Mint(a.internalKey, "awg-agent", time.Now()))
 	}
 	return do(a.http, req, "awg-ctrl недоступен")
+}
+
+// localGen — поколение AmneziaWG локального awg-ctrl для кадра auth. Короткий таймаут:
+// лежащий ctrl не должен задерживать рукопожатие; "" — поколение неизвестно, хаб примет.
+func (a *Agent) localGen(ctx context.Context) string {
+	ctx, cancel := context.WithTimeout(ctx, genTimeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, "GET", a.c.Ctrl+"/health", nil)
+	if err != nil {
+		return ""
+	}
+	if a.internalKey != nil {
+		req.Header.Set("Authorization", "Bearer "+iauth.Mint(a.internalKey, "awg-agent", time.Now()))
+	}
+	r := do(a.http, req, "awg-ctrl недоступен")
+	if r.status != 200 {
+		return ""
+	}
+	o, ok := r.data.(jsjson.Object)
+	if !ok {
+		return ""
+	}
+	g, _ := o.Get2("gen").(string)
+	return g
 }
 
 // do — ответ как его разобрал бы axios: JSON — значением, иначе строкой (пустое тело — "").
@@ -574,6 +601,10 @@ func (a *Agent) connectOnce(ctx context.Context, onReady func()) (authFailed boo
 				a.c.Errorf("agent: панель требует обновить ноду (install.sh → «Обновить»): %v", err)
 				return false, ""
 			}
+			if code == closeOutdatedGen {
+				a.c.Errorf("agent: панель управляет только AmneziaWG 3.1 — обновите сервер: %v", err)
+				return false, ""
+			}
 			if !ready {
 				return false, ""
 			}
@@ -609,6 +640,9 @@ func (a *Agent) connectOnce(ctx context.Context, onReady func()) (authFailed boo
 			}
 			if a.c.Version != "" {
 				auth = append(auth, jsjson.KV{Key: "version", Val: a.c.Version})
+			}
+			if gen := a.localGen(ctx); gen != "" {
+				auth = append(auth, jsjson.KV{Key: "gen", Val: gen})
 			}
 			send(auth)
 		case t == "ready":
@@ -654,6 +688,37 @@ func (a *Agent) connectOnce(ctx context.Context, onReady func()) (authFailed boo
 			go func() {
 				r := a.execute(m)
 				send(jsjson.Object{{Key: "t", Val: "res"}, {Key: "id", Val: id}, {Key: "status", Val: r.status}, {Key: "data", Val: r.data}})
+			}()
+		case t == "req_batch" && ready:
+			id, ok := m.Get2("id").(float64)
+			if !ok || id != float64(int64(id)) {
+				continue
+			}
+			items, ok := m.Get2("items").([]any)
+			if !ok || len(items) == 0 || len(items) > maxBatch {
+				send(jsjson.Object{{Key: "t", Val: "res_batch"}, {Key: "id", Val: id}, {Key: "items", Val: []any{}}})
+				continue
+			}
+			// Как и одиночные req, запросы пакета независимы: медленный /awg/… не держит
+			// остальные. Ответ — один кадр, чтобы панель получила всё за один round-trip.
+			go func() {
+				out := make([]any, len(items))
+				var wg sync.WaitGroup
+				for i, v := range items {
+					wg.Add(1)
+					go func(i int, v any) {
+						defer wg.Done()
+						item, ok := v.(jsjson.Object)
+						if !ok {
+							out[i] = jsjson.Object{{Key: "status", Val: 400}, {Key: "data", Val: jsjson.Object{{Key: "error", Val: "Некорректный запрос в пакете"}}}}
+							return
+						}
+						r := a.execute(item)
+						out[i] = jsjson.Object{{Key: "status", Val: r.status}, {Key: "data", Val: r.data}}
+					}(i, v)
+				}
+				wg.Wait()
+				send(jsjson.Object{{Key: "t", Val: "res_batch"}, {Key: "id", Val: id}, {Key: "items", Val: out}})
 			}()
 		case t == "relay" && ready:
 			// Панель прислала свежие привязки (udp/tcp — строки вида «порт=target,порт=target»).

@@ -15,7 +15,7 @@ const now = () => Math.floor(Date.now() / 1000);
 const rnd = (n: number) => Math.floor(Math.random() * n);
 const b64 = (n: number) => crypto.randomBytes(n).toString("base64");
 const GEN = "3.1";
-const MOCK_VERSION = "0.6.0";
+const MOCK_VERSION = "0.6.1";
 const GB = 1024 ** 3, TB = 1024 ** 4;
 
 // ── лимиты времени и трафика: одно состояние на пользователя и на мастер-ключ ──
@@ -236,39 +236,43 @@ const netSummary = (id: number) => {
 // Мок повторяет контракт internal/ui/rotation_api.go: политики трёх уровней,
 // resolved, история запусков и матрица компонентов. Один запуск уже в истории,
 // чтобы вкладка не выглядела пустой; новый создаётся кнопкой «Запустить».
-const ROT_COMPONENTS = ["i1", "endpoint", "psk", "device_key", "server_key", "listen_port", "subnet", "identity"];
+const ROT_LOCAL = ["i1", "endpoint", "psk", "device_key"];
+const ROT_STRUCTURAL = ["server_key", "listen_port", "subnet", "identity"];
 const rotPolicy = (scope: string, server_id: number, channel: string, over: Record<string, unknown> = {}) => ({
     id: scope === "global" ? 1 : scope === "server" ? 2 : 3,
     scope, server_id, channel,
     enabled: true,
     preset: "safe",
-    components: ["i1", "endpoint"],
+    components: ["i1"],
     interval_min_hours: 60,
     interval_max_hours: 120,
     days: [] as string[],
     hours: [] as number[],
-    cohort_total: 3,
+    cohort_total: 1,
     cohort_index: 0,
     next_at: now() + 3600,
     ...over,
 });
 let rotPolicies: { global: any; server: any; channel: any } = {
     global: rotPolicy("global", 0, ""),
-    server: null,
+    server: rotPolicy("server", 0, ""),
     channel: null,
 };
 let rotRuns: any[] = [{
     id: 1, policy_id: 1, server_id: 0, slot: "sen0", target_slot: "", state: "done", result: "ok",
-    components: ["i1", "endpoint"], cohort_index: 0,
+    components: ["i1"], cohort_index: 0,
     started_at: now() - 86400, finished_at: now() - 86000, error: "", notes: [],
 }];
 let rotRunId = 1;
+// Глобальный выключатель функции: выключенная ротация не принимает запуски
+// (409, как в internal/ui/rotation_apply.go), но политики остаются как есть.
+let rotationEnabled = true;
 const rotPlan = () => ({
     preset: rotPolicies.global?.preset ?? "safe",
-    components: rotPolicies.global?.components ?? ["i1", "endpoint"],
-    cohort: { index: rotPolicies.global?.cohort_index ?? 0, total: 3, devices: [1, 2] },
-    supported: ROT_COMPONENTS,
-    unsupported: [] as string[],
+    components: (rotPolicies.global?.components ?? ["i1"]).filter((x: string) => ROT_LOCAL.includes(x)),
+    cohort: { index: rotPolicies.global?.cohort_index ?? 0, total: 1, devices: [1, 2] },
+    supported: ROT_LOCAL,
+    unsupported: ROT_STRUCTURAL,
 });
 // Запуск в моке «доигрывает» сам: через две секунды после старта он готов.
 const rotAdvance = () => {
@@ -322,14 +326,21 @@ app.get("/ui/rotation", (q, r) => {
     const resolved = rotPolicies.channel ?? rotPolicies.server ?? rotPolicies.global;
     r.json({
         server_id: serverID, channel,
+        enabled: rotationEnabled,
         resolved,
         policies: rotPolicies,
         next_at: resolved?.next_at ?? null,
-        supported_components: ROT_COMPONENTS,
-        unsupported_components: [],
+        supported_components: ROT_LOCAL,
+        unsupported_components: ROT_STRUCTURAL,
         active_run: rotRuns.find(x => ["queued", "running", "paused"].includes(x.state)) ?? null,
         runs: rotRuns.slice(0, 20).map(rotRunOut),
     });
+});
+app.put("/ui/rotation/enabled", (q, r) => {
+    const value = q.body?.enabled;
+    if (typeof value !== "boolean") { r.status(400).json({ error: "enabled: true или false" }); return; }
+    rotationEnabled = value;
+    r.json({ enabled: rotationEnabled });
 });
 app.put("/ui/rotation/policy", (q, r) => {
     const b = q.body ?? {};
@@ -348,6 +359,7 @@ app.put("/ui/rotation/policy", (q, r) => {
 });
 app.post("/ui/rotation/start", (q, r) => {
     rotAdvance();
+    if (!rotationEnabled) { r.status(409).json({ error: "Ротация полностью отключена" }); return; }
     const body = q.body ?? {};
     if (body.dry_run) {
         r.json({ plan: rotPlan(), would_start: true, blocked: [] });
@@ -406,13 +418,13 @@ app.get("/ui/nodes", (_q, r) => r.json({ hub: true, local: true, version: MOCK_V
 // База (Пользователи, Мастер-ключи, Настройки) не отключается; эти четыре — дополнительный
 // функционал, его можно выключить в «Настройки → Вкладки». Как на сервере: по умолчанию включены все,
 // неизвестный id — 400 с тем же текстом, порядок ответа — всегда один и тот же.
-const OPTIONAL_TABS = ["connlog", "relays", "monitor", "proxy"] as const;
+const OPTIONAL_TABS = ["connlog", "relays", "networks", "rotation", "migrate", "monitor", "proxy"] as const;
 let enabledTabs: string[] = [...OPTIONAL_TABS];
 app.get("/ui/tabs", (_q, r) => r.json({ enabled: enabledTabs }));
 app.put("/ui/tabs", (q, r) => {
     const list = q.body?.enabled;
     if (!Array.isArray(list) || list.some(x => !OPTIONAL_TABS.includes(x)))
-        return r.status(400).json({ error: "enabled: connlog, relays, monitor, proxy" });
+        return r.status(400).json({ error: "enabled: connlog, relays, networks, rotation, migrate, monitor, proxy" });
     enabledTabs = OPTIONAL_TABS.filter(x => list.includes(x));
     r.json({ enabled: enabledTabs });
 });
@@ -837,6 +849,20 @@ app.get("/api/users/stats", (q, r) => r.json({ users: U_(q).map(u => {
     const { vpn_key, pub_key, ...rest } = userOut(u);
     return { ...rest, priority: prioOf(q, u.ip), torrent: torrentSeenIp(tsid(q), u.ip) };
 }) }));
+app.get("/ui/overview", (q, r) => {
+    const id = srv(q), n = mnodes.find(x => x.id === id);
+    const health = { status: "ok", server: n?.name ?? "VPN (mock)", ip: n?.ip ?? "203.0.113.7", gen: n?.gen ?? GEN, awg: { status: "ok", peers: usersOf[id].length, module: "3.0.1", tools: "1.0.0" } };
+    const stats = U_(q).map(u => {
+        const { vpn_key, pub_key, ...rest } = userOut(u);
+        return { ...rest, priority: prioOf(q, u.ip), torrent: torrentSeenIp(tsid(q), u.ip) };
+    });
+    r.json({
+        server_id: id,
+        health: { status: 200, data: health },
+        users: { status: 200, data: { users: U_(q).map(userOut) } },
+        stats: { status: 200, data: { users: stats } },
+    });
+});
 app.post("/api/users/reissue", (q, r) => r.json({ total: U_(q).length, reissued: U_(q).length, regenerated: [], backup: "" }));
 app.post("/api/users", (q, r) => {
     const users = U_(q);

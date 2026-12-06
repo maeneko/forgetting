@@ -1,13 +1,13 @@
 // Copyright (c) 2026 Ivan Vasilev
 // This source code is licensed under the MIT license found in the
 // LICENSE file in the root directory of this source tree.
-import { useState, useEffect, useRef, useCallback } from 'react';
+import { Suspense, useState, useEffect, useRef, useCallback } from 'react';
 import axios from 'axios';
 import './tokens.css';
 import './App.css';
 import {
-    TOKEN_KEY, SERVER_KEY, BRAND_FALLBACK, apiFetch, setServerId, getServerId, openTab,
-    fetchEnabledTabs, isOptionalTabId, resetTabsCache, OPTIONAL_TAB_IDS,
+    TOKEN_KEY, SERVER_KEY, TAB_KEY, BRAND_FALLBACK, apiFetch, setServerId, getServerId, openTab,
+    fetchEnabledTabs, isOptionalTabId, resetTabsCache, OPTIONAL_TAB_IDS, copyText,
     type NodeInfo, type Brand, type OptionalTabId,
 } from './lib/shared';
 import { IcoMenu, IcoLogout, IcoSun, IcoMoon, IcoRefresh, IcoMoreHoriz } from './components/icons';
@@ -15,8 +15,36 @@ import DrumTitle from './components/DrumTitle';
 import ServerSwitcher from './components/ServerSwitcher';
 import { useTheme, setThemeMode } from './lib/theme';
 import AddServerModal from './components/AddServerModal';
-import { Chip, EmptyState, Sheet } from './components/ui';
+import ServerCompat from './components/ServerCompat';
+import { Chip, EmptyState, Sheet, Skeleton } from './components/ui';
 import { TABS, TABS_BY_GROUP } from './tabs';
+
+// Бренд продукта: название, капсула канала (βeta) и версия. Один и тот же блок стоит
+// в шапке сайдбара и в мобильном листе «Ещё», поэтому разметка живёт здесь, а не
+// копируется: иначе капсула и версия разойдутся между двумя местами.
+function BrandMark({ brand, className }: { brand: Brand; className: string }) {
+    return (
+        <div className={className}>
+            <div className="logo-row">
+                <span className="logo-name" title={brand.brand}>{brand.brand}</span>
+                {brand.channel && (
+                    <span
+                        className="brand-channel"
+                        title={`Канал сборки: ${brand.channel}`}
+                        aria-label={`Канал сборки: ${brand.channel}`}
+                    >
+                        {/* «Beta» с греческой бетой вместо латинской B: βeta */}
+                        <span className="brand-channel-word" aria-hidden="true">
+                            <span className="brand-channel-beta">β</span>
+                            {brand.channel.replace(/^[Bb]/, '')}
+                        </span>
+                    </span>
+                )}
+            </div>
+            {brand.version && <span className="sidebar-version">{brand.version}</span>}
+        </div>
+    );
+}
 
 // Оболочка приложения: логин, тема, drawer/сайдбар, общая сессия (token,
 // список серверов и выбранный сервер, снэкбар) и переключение вкладок. Контент каждой вкладки приходит
@@ -34,10 +62,22 @@ export default function App() {
     const [msg, setMsg]               = useState('');
     const [drawerOpen, setDrawerOpen] = useState(false);
     const [moreOpen, setMoreOpen]     = useState(false);       // нижний лист «Ещё» на телефоне
-    const [activeTab, setActiveTab]   = useState(TABS[0].id);
+    // Последняя открытая вкладка переживает перезагрузку. Сохранённый id проверяем по реестру:
+    // вкладку могли убрать из сборки. Недоступную сейчас (выключена/нет Prometheus) ниже
+    // заменит первая видимая — как и раньше.
+    const [activeTab, setActiveTab]   = useState(() => {
+        try {
+            const saved = localStorage.getItem(TAB_KEY);
+            if (saved && TABS.some(t => t.id === saved)) return saved;
+        } catch { /* приватный режим — начнём с первой */ }
+        return TABS[0].id;
+    });
     // Возможности установки (GET /ui/capabilities). Пока не знаем или старый ctrl не ответил —
     // false: вкладки, которым нужна мультисеть, не показываем, панель при этом не ломается.
     const [caps, setCaps]             = useState<{ multi_network: boolean }>({ multi_network: false });
+    // Ответ про возможности уже пришёл (или точно не придёт). Без этого сохранённую вкладку
+    // «Сети»/«Ротацию» нельзя считать недоступной: на первом кадре caps ещё false.
+    const [capsReady, setCapsReady]   = useState(false);
     // Дополнительные вкладки (Релеи / Монитор / Прокси): какие из них показывать, решает оператор в
     // «Настройки → Вкладки». null — ещё не знаем: показываем всё, чтобы меню не мигало.
     const [enabledTabs, setEnabledTabs] = useState<OptionalTabId[] | null>(null);
@@ -49,11 +89,25 @@ export default function App() {
     const { theme }                   = useTheme();
     const touchStartX                 = useRef(0);
     const touchCurrentX               = useRef(0);
+    const msgTimer                    = useRef<number | undefined>(undefined);
 
     const showMsg = useCallback((text: string) => {
         setMsg(text);
-        setTimeout(() => setMsg(''), 3000);
+        // Новое сообщение отменяет таймер прошлого: иначе старое «через 3 с» гасит свежий снэкбар.
+        window.clearTimeout(msgTimer.current);
+        msgTimer.current = window.setTimeout(() => setMsg(''), 3000);
     }, []);
+
+    // Копирование IP сервера из шапки или меню: в буфер уходит только адрес,
+    // подтверждение — тот же общий снэкбар, что и у остальных действий.
+    const copyIp = useCallback(async (ip: string) => {
+        try {
+            await copyText(ip);
+            showMsg(`IP скопирован: ${ip}`);
+        } catch {
+            showMsg('Не удалось скопировать IP');
+        }
+    }, [showMsg]);
 
     // Выбрать сервер: id уходит заголовком X-Server-Id во все запросы вкладок
     // (setServerId — до смены state, чтобы вкладка с новым key читала уже с ним).
@@ -114,6 +168,7 @@ export default function App() {
         setServerIdState(null);
         setEnabledTabs(null);
         setCaps({ multi_network: false });
+        setCapsReady(false);
         resetTabsCache();
         setDrawerOpen(false);
         setMoreOpen(false);
@@ -231,11 +286,12 @@ export default function App() {
     // Что умеет эта установка. Роут за авторизацией; старый awg-ctrl без него отвечает 404 —
     // это не ошибка: возможностей нет, панель работает как раньше.
     useEffect(() => {
-        if (!token) { setCaps({ multi_network: false }); return; }
+        if (!token) { setCaps({ multi_network: false }); setCapsReady(false); return; }
         let alive = true;
+        setCapsReady(false);
         axios.get('/ui/capabilities', { headers: { Authorization: `Bearer ${token}` } })
-            .then(({ data }) => { if (alive) setCaps({ multi_network: data?.multi_network === true }); })
-            .catch(() => { if (alive) setCaps({ multi_network: false }); });
+            .then(({ data }) => { if (alive) { setCaps({ multi_network: data?.multi_network === true }); setCapsReady(true); } })
+            .catch(() => { if (alive) { setCaps({ multi_network: false }); setCapsReady(true); } });
         return () => { alive = false; };
     }, [token]);
 
@@ -284,7 +340,9 @@ export default function App() {
         if (!token) { setProm(null); return; }
         const load = () => apiFetch('GET', `/ui/monitor?server=${getServerId() ?? 0}`, token)
             .then(r => notePrometheus(!!r.ready))
-            .catch(() => { /* не знаем — меню не трогаем */ });
+            // Не ответил — считаем, что Prometheus не установлен, но уже известное состояние
+            // не сбрасываем: пункт не должен исчезнуть из-за одного неудачного запроса.
+            .catch(() => setProm(p => p ?? { ready: false, fresh: false, leaving: false }));
         void load();
         const t = setInterval(load, 60000);
         const h = (e: Event) => notePrometheus((e as CustomEvent<boolean>).detail);
@@ -337,9 +395,17 @@ export default function App() {
         .map(g => ({ ...g, tabs: g.tabs.filter(t => !bottomIds.has(t.id)) }))
         .filter(g => g.tabs.length > 0);
 
+    // Запоминаем вкладку: после перезагрузки панель откроется на ней, а не на «Пользователях».
+    useEffect(() => {
+        try { localStorage.setItem(TAB_KEY, activeTab); } catch { /* приватный режим — просто не запоминаем */ }
+    }, [activeTab]);
+
     // Открытая вкладка исчезла (её выключили в настройках или удалили Prometheus) — на первую доступную,
     // чтобы не осталось пустой страницы. tabVisible уже учитывает и настройку, и requires.
+    // Ждём ответы про возможности и Prometheus: иначе сохранённый «Монитор»/«Сети» на первом
+    // кадре выглядят недоступными и сбрасываются раньше, чем станет известно, что они есть.
     useEffect(() => {
+        if (!capsReady || prom === null) return;
         if (!navTabs.some(t => t.id === activeTab && tabVisible(t))) setActiveTab(firstTab.id);
     });
 
@@ -367,9 +433,17 @@ export default function App() {
     const tab = navTabs.find(t => t.id === activeTab && tabVisible(t)) ?? firstTab;
     // Открытая вкладка не в нижней панели — подсвечиваем «Ещё».
     const moreActive = !bottomTabs.some(t => t.id === tab.id);
+    // Выбранный сервер остался на AmneziaWG 2.0, а панель умеет только 3.1: содержимое
+    // вкладки не рендерим — его место занимает экран совместимости. Поколение неизвестно
+    // (gen: null) — флага нет, вкладка работает как обычно. Флаг переживает потерю связи:
+    // сервер, отклонённый хабом, всё равно остаётся 2.0 и не становится управляемым.
+    const currentNode = nodes.find(n => n.id === serverId) ?? null;
+    const genOutdated = !!currentNode?.gen_outdated;
     // Хром вкладки (сервер-бар + перезапуск). Любой флаг по умолчанию включён.
     const chrome = tab.chrome ?? {};
-    const showServerBar = chrome.serverBar !== false;
+    // Экран совместимости всегда оставляет выбор сервера в шапке — даже на вкладках,
+    // которые его обычно прячут («Монитор», «Перенос»): иначе с 2.0-сервера не уйти.
+    const showServerBar = chrome.serverBar !== false || genOutdated;
     const showRestart   = chrome.restart   !== false;
     // Позиция вкладки в меню (по группам) — направление прокрутки заголовка-барабана
     const tabOrder = navTabs.findIndex(t => t.id === tab.id);
@@ -437,6 +511,7 @@ export default function App() {
                                 onDelete={deleteNode}
                                 onSettings={n => { pickServer(n.id); openTab('settings', 'server'); }}
                                 onRestartAwg={restartAwg}
+                                onCopyIp={copyIp}
                                 restarting={restarting}
                                 showRestart={showRestart}
                             />
@@ -465,49 +540,33 @@ export default function App() {
                             >
                                 <IcoMenu />
                             </button>
-                            <div className="sidebar-logo">
-                                <div className="logo-row">
-                                    <span className="logo-name" title={brand.brand}>{brand.brand}</span>
-                                    {brand.channel && (
-                                        <span
-                                            className="brand-channel"
-                                            title={`Канал сборки: ${brand.channel}`}
-                                            aria-label={`Канал сборки: ${brand.channel}`}
-                                        >
-                                            {/* «Beta» с греческой бетой вместо латинской B: βeta */}
-                                            <span className="brand-channel-word" aria-hidden="true">
-                                                <span className="brand-channel-beta">β</span>
-                                                {brand.channel.replace(/^[Bb]/, '')}
-                                            </span>
-                                        </span>
-                                    )}
-                                </div>
-                                {brand.version && (
-                                    <span className="sidebar-version">{brand.version}</span>
-                                )}
-                            </div>
+                            <BrandMark brand={brand} className="sidebar-logo" />
                             <hr className="drawer-divider" />
-                            {navGroups.map(g => (
-                                <nav key={g.id} className="nav-group" aria-label={g.label}>
-                                    <span className="nav-group-title">{g.label}</span>
-                                    {g.tabs.map(t => (
-                                        <button
-                                            key={t.id}
-                                            type="button"
-                                            className={`nav-item${t.id === activeTab ? ' nav-item--active' : ''}${tabLeaving(t) ? ' nav-item--leave' : t.requires === 'prometheus' && prom?.fresh ? ' nav-item--enter' : ''}`}
-                                            aria-current={t.id === activeTab ? 'page' : undefined}
-                                            aria-hidden={tabLeaving(t) || undefined}
-                                            tabIndex={tabLeaving(t) ? -1 : undefined}
-                                            onClick={() => { setActiveTab(t.id); setDrawerOpen(false); }}
-                                        >
-                                            <span className="nav-icon"><t.Icon /></span>
-                                            <span className="nav-label">{t.label}</span>
-                                        </button>
-                                    ))}
-                                </nav>
-                            ))}
+                            {/* Прокручиваемая часть: при длинном меню едет только список
+                                разделов, логотип и «Выйти» остаются на месте. */}
+                            <div className="sidebar-nav">
+                                {navGroups.map(g => (
+                                    <nav key={g.id} className="nav-group" aria-label={g.label}>
+                                        <span className="nav-group-title">{g.label}</span>
+                                        {g.tabs.map(t => (
+                                            <button
+                                                key={t.id}
+                                                type="button"
+                                                className={`nav-item${t.id === activeTab ? ' nav-item--active' : ''}${tabLeaving(t) ? ' nav-item--leave' : t.requires === 'prometheus' && prom?.fresh ? ' nav-item--enter' : ''}`}
+                                                aria-current={t.id === activeTab ? 'page' : undefined}
+                                                aria-hidden={tabLeaving(t) || undefined}
+                                                tabIndex={tabLeaving(t) ? -1 : undefined}
+                                                onClick={() => { setActiveTab(t.id); setDrawerOpen(false); }}
+                                            >
+                                                <span className="nav-icon"><t.Icon /></span>
+                                                <span className="nav-label">{t.label}</span>
+                                            </button>
+                                        ))}
+                                    </nav>
+                                ))}
 
-                            <div className="sidebar-spacer" />
+                                <div className="sidebar-spacer" />
+                            </div>
 
                             <button className="btn btn--danger sidebar-logout" aria-label="Выйти" onClick={logout}>
                                 <IcoLogout /> <span className="nav-label">Выйти</span>
@@ -518,7 +577,10 @@ export default function App() {
                             {/* Шапка страницы: заголовок слева; справа — выбор сервера, перезапуск AWG и тема.
                                 На телефоне заголовок и тема — в верхнем баре, выбор сервера — во всю ширину. */}
                             <div className="page-head">
-                                <h2 className="page-title"><DrumTitle text={tab.label} order={tabOrder} /></h2>
+                                <div className="page-title-wrap">
+                                    <h2 className="page-title"><DrumTitle text={tab.label} order={tabOrder} /></h2>
+                                    {tab.badge && <Chip tone="warning" className="page-badge" title={tab.badgeTitle}>{tab.badge}</Chip>}
+                                </div>
                                 <div className="page-actions">
                                     {/* Общий хром над вкладкой — App владеет им сам, вкладки про него не знают.
                                         Текущий сервер — кнопкой, остальные — выпадающим списком под ней. */}
@@ -535,6 +597,7 @@ export default function App() {
                                             // Сначала выбираем сервер: запросы модалки идут с X-Server-Id выбранного
                                             onSettings={n => { pickServer(n.id); openTab('settings', 'server'); }}
                                             onRestartAwg={restartAwg}
+                                            onCopyIp={copyIp}
                                             restarting={restarting}
                                             showRestart={showRestart}
                                         />
@@ -563,9 +626,16 @@ export default function App() {
                                             : undefined
                                     }
                                 />
+                            ) : genOutdated ? (
+                                // Сервер на 2.0: ни одна вкладка не может с ним работать. Шапка,
+                                // меню и выбор сервера остаются — вернуться к совместимому можно сразу.
+                                <ServerCompat serverName={currentNode?.health?.server || currentNode?.name} />
                             ) : (
-                                // key: при смене сервера вкладка монтируется заново и читает данные уже с ним
-                                <tab.Page key={`${tab.id}:${serverId}`} token={token} showMsg={showMsg} />
+                                // key: при смене сервера вкладка монтируется заново и читает данные уже с ним.
+                                // Suspense нужен для lazy-вкладок: чанк грузится при первом открытии.
+                                <Suspense fallback={<div className="tab-loading" aria-busy="true"><Skeleton height={18} /><Skeleton height={140} /></div>}>
+                                    <tab.Page key={`${tab.id}:${serverId}`} token={token} showMsg={showMsg} />
+                                </Suspense>
                             )}
                         </main>
                     </div>
@@ -600,15 +670,19 @@ export default function App() {
                     </nav>
 
                     {moreOpen && (
+                        // Заголовка в шапке нет: лист начинается с бренда. Имя для
+                        // скринридера и focus trap — label; закрывают подложкой,
+                        // Escape, свайпом вниз, выбором пункта или «Выйти».
                         <Sheet
                             onClose={() => setMoreOpen(false)}
-                            title="Ещё"
+                            label="Ещё"
                             footer={
                                 <button className="btn btn--danger btn--full" onClick={logout}>
                                     <IcoLogout /> Выйти
                                 </button>
                             }
                         >
+                            <BrandMark brand={brand} className="more-brand" />
                             {moreGroups.map(g => (
                                 <section className="more-group" key={g.id} aria-label={g.label}>
                                     <h3 className="more-group-title">{g.label}</h3>

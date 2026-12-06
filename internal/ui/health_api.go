@@ -113,7 +113,24 @@ func (h *healthAPI) handle(c *Ctx) bool {
 	peersOnline := 0.0
 	for i, id := range ids {
 		r := results[i]
-		obj := jsjson.Object{{Key: "id", Val: id}, {Key: "name", Val: byID[id].Name}}
+		si := byID[id]
+		var live any
+		if r.reachable() {
+			live = r.resp.Data
+		}
+		gen := healthServerGen(live, si)
+		// Недоступная нода: health-кэша может не быть, но поколение из auth (state) уже известно.
+		if gen == nil && h.a.nodes != nil {
+			if g, ok := h.a.nodes.GenOf(id); ok {
+				gen = g
+			}
+		}
+		compatible := true
+		if g, ok := gen.(string); ok {
+			compatible = genAtLeast(g, MinAwgGen)
+		}
+		obj := jsjson.Object{{Key: "id", Val: id}, {Key: "name", Val: si.Name},
+			{Key: "gen", Val: gen}, {Key: "compatible", Val: compatible}}
 		if !r.reachable() {
 			// Счётчик CPU больше не с чем сравнивать: следующий успешный ответ — первый.
 			h.forgetCPU(id)
@@ -241,6 +258,20 @@ var errHealthTimeout = &healthTimeoutError{}
 type healthTimeoutError struct{}
 
 func (*healthTimeoutError) Error() string { return "ctrl недоступен: таймаут" }
+
+// healthServerGen — поколение сервера: живой /api/metrics, иначе кэш панели (для недоступной
+// ноды). nil — неизвестно: это не «2.0», поэтому compatible остаётся true.
+func healthServerGen(d any, si serverInfo) any {
+	if g, ok := str(field(d, "gen")); ok && g != "" {
+		return g
+	}
+	if si.Health != nil && si.Health.GenKnown {
+		if g, ok := str(si.Health.Gen); ok && g != "" {
+			return g
+		}
+	}
+	return nil
+}
 
 // healthNum — число из JSON или nil (не 0 вместо «неизвестно»).
 func healthNum(v any) any {

@@ -44,6 +44,7 @@ func TestRotationStartValidation(t *testing.T) {
 }
 
 func TestRotationStartDryRunNoSideEffects(t *testing.T) {
+	rotationStructuralOn(t)
 	a, s, _ := newRotationApplyFixture(t)
 	app := a.routes()
 	tok := a.sign()
@@ -126,8 +127,29 @@ func TestRotationStartConflicts(t *testing.T) {
 			t.Fatal(err)
 		}
 		code, out := rotationCall(t, a.routes(), "POST", "/ui/rotation/start", a.sign(), `{"server_id":1}`)
-		if code != 409 || !strings.Contains(msgOf(out), "глобальная") {
+		if code != 409 || !strings.Contains(msgOf(out), "политики") {
 			t.Fatalf("глобальная: %d %v", code, out)
+		}
+		if runs, _ := s.listServerRuns(rotationApplyServer, 0); len(runs) != 0 {
+			t.Fatalf("запуск создан без серверной политики: %+v", runs)
+		}
+	})
+
+	t.Run("только канальная", func(t *testing.T) {
+		a, s, _ := newRotationApplyFixture(t)
+		mustExec(t, a.db, "DELETE FROM rotation_policy")
+		if err := s.savePolicy(&RotationPolicy{ScopeID: rotationApplyServer, Channel: "sen1", Policy: rotation.Policy{
+			Scope: rotation.ScopeChannel, Enabled: true, Preset: rotation.PresetCustom,
+			Components: []rotation.Component{rotation.CompPSK}, CohortTotal: 1,
+		}}); err != nil {
+			t.Fatal(err)
+		}
+		code, out := rotationCall(t, a.routes(), "POST", "/ui/rotation/start", a.sign(), `{"server_id":1}`)
+		if code != 409 || !strings.Contains(msgOf(out), "политики") {
+			t.Fatalf("канальная без серверной: %d %v", code, out)
+		}
+		if runs, _ := s.listServerRuns(rotationApplyServer, 0); len(runs) != 0 {
+			t.Fatalf("запуск создан без серверной политики: %+v", runs)
 		}
 	})
 
@@ -215,6 +237,7 @@ func TestRotationStartParallelOneWins(t *testing.T) {
 }
 
 func TestRotationStartAndRunDetail(t *testing.T) {
+	rotationStructuralOn(t)
 	a, s, _ := newRotationApplyFixture(t)
 	app := a.routes()
 	tok := a.sign()
@@ -327,8 +350,9 @@ func TestRotationStartBlocksAnyActiveRunOnServer(t *testing.T) {
 		}
 		runID := field(out, "run", "id")
 
-		// Канальная политика перекрывает серверную: новый запуск пошёл бы с другим
-		// policy_id, и индекс пары (policy_id, server_id) его бы пропустил.
+		// Канальная политика сохраняется, но в выборе не участвует. Повторный старт
+		// всё равно упирается в активный запуск сервера — индекс пары
+		// (policy_id, server_id) его одного бы не остановил.
 		if err := s.savePolicy(&RotationPolicy{ScopeID: rotationApplyServer, Channel: "sen1", Policy: rotation.Policy{
 			Scope: rotation.ScopeChannel, Enabled: true, Preset: rotation.PresetCustom,
 			Components: []rotation.Component{rotation.CompPSK}, CohortTotal: 1,

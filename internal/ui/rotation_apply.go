@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"os"
 	"strings"
 	"time"
 
@@ -61,17 +62,33 @@ func rotationAllComponents() []rotation.Component {
 	}
 }
 
+// rotationStructuralEnabled — временный лайт-режим: структурная ротация (server_key,
+// listen_port, subnet, identity) по умолчанию выключена и включается только явно через
+// ROTATION_STRUCTURAL=1|true|yes|on. Код структурной ротации при этом остаётся на месте.
+func rotationStructuralEnabled() bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv("ROTATION_STRUCTURAL"))) {
+	case "1", "true", "yes", "on":
+		return true
+	default:
+		return false
+	}
+}
+
 // supportedComponents — что панель умеет применить на канале. psk, device_key, i1 и
 // endpoint доступны везде (POST /api/masking?slot= умеет и SEN). Структурные
-// компоненты возможны только на SEN: на awg1 нет резервного канала, через который
-// меняются server_key/listen_port/subnet/identity.
+// компоненты возможны только на SEN и только при явно включённой структурной ротации:
+// на awg1 нет резервного канала, а в лайт-режиме (ROTATION_STRUCTURAL=off) структурные
+// выключены и на SEN.
 func supportedComponents(activeSlot string) []rotation.Component {
+	out := []rotation.Component{
+		rotation.CompPSK, rotation.CompDeviceKey, rotation.CompI1, rotation.CompEndpoint,
+	}
+	if !rotationStructuralEnabled() {
+		return out
+	}
 	slot := activeSlot
 	if _, err := normSlot(slot); err != nil || slot == "" {
 		slot = slotDefault
-	}
-	out := []rotation.Component{
-		rotation.CompPSK, rotation.CompDeviceKey, rotation.CompI1, rotation.CompEndpoint,
 	}
 	if slot != slotDefault {
 		out = append(out, rotation.CompServerKey, rotation.CompListenPort,
@@ -106,6 +123,9 @@ func unsupportedReason(c rotation.Component, slot string) string {
 	case rotation.CompServerKey, rotation.CompListenPort, rotation.CompSubnet, rotation.CompIdentity:
 		if slot == slotDefault {
 			return fmt.Sprintf("%s не поддерживается на awg1: структурная ротация идёт только через резервный SEN-канал", c)
+		}
+		if !rotationStructuralEnabled() {
+			return fmt.Sprintf("%s: структурная ротация временно отключена (ROTATION_STRUCTURAL=off)", c)
 		}
 		return fmt.Sprintf("%s не поддерживается", c)
 	default:

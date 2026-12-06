@@ -63,7 +63,8 @@ func TestRotationOverview(t *testing.T) {
 	mustExec(t, a.db, "INSERT INTO server_state (server_id, active_slot, updated_at) VALUES (0, 'sen0', 1)")
 
 	global := seedRotationPolicy(t, s, rotation.ScopeGlobal, 0, "", rotation.PresetSafe, nil)
-	server := seedRotationPolicy(t, s, rotation.ScopeServer, 1, "", rotation.PresetFull, nil)
+	server := seedRotationPolicy(t, s, rotation.ScopeServer, 1, "", rotation.PresetCustom,
+		[]rotation.Component{rotation.CompPSK, rotation.CompDeviceKey})
 	channel := seedRotationPolicy(t, s, rotation.ScopeChannel, 1, "sen0", rotation.PresetCustom,
 		[]rotation.Component{rotation.CompPSK, rotation.CompDeviceKey})
 	// Локальный сервер панели (id 0) — такой же сервер со своей канальной политикой.
@@ -95,14 +96,15 @@ func TestRotationOverview(t *testing.T) {
 	if got := field(out, "server_id"); got != float64(1) {
 		t.Errorf("server_id = %v", got)
 	}
-	// Канал не указан — активный канал сервера, политика канала sen0 побеждает.
+	// Канал не указан — активный канал сервера. Действует только серверная
+	// политика; политика канала sen0 сохранена, но не побеждает.
 	if got := field(out, "channel"); got != "sen0" {
 		t.Errorf("channel = %v, ожидали активный sen0", got)
 	}
-	if got := field(out, "resolved", "id"); got != float64(channel.ID) {
-		t.Errorf("resolved.id = %v, ожидали %d", got, channel.ID)
+	if got := field(out, "resolved", "id"); got != float64(server.ID) {
+		t.Errorf("resolved.id = %v, ожидали серверную %d", got, server.ID)
 	}
-	if got := field(out, "resolved", "scope"); got != "channel" {
+	if got := field(out, "resolved", "scope"); got != "server" {
 		t.Errorf("resolved.scope = %v", got)
 	}
 	if got := field(out, "resolved", "preset"); got != "custom" {
@@ -164,14 +166,14 @@ func TestRotationOverview(t *testing.T) {
 	if got := field(out, "channel"); got != "sen0" {
 		t.Errorf("server=0: channel = %v, ожидали активный sen0", got)
 	}
-	if got := field(out, "resolved", "id"); got != float64(local.ID) {
-		t.Errorf("server=0: resolved.id = %v, ожидали %d", got, local.ID)
+	if got := field(out, "resolved"); got != nil {
+		t.Errorf("server=0: resolved = %v, ожидали null без серверной политики", got)
 	}
-	if got := field(out, "resolved", "scope"); got != "channel" {
-		t.Errorf("server=0: resolved.scope = %v", got)
+	if got := field(out, "policies", "channel", "id"); got != float64(local.ID) {
+		t.Errorf("server=0: policies.channel.id = %v, ожидали %d", got, local.ID)
 	}
-	if got := field(out, "next_at"); got == nil {
-		t.Error("server=0: next_at = null, ожидали рассчитанное время")
+	if got := field(out, "next_at"); got != nil {
+		t.Error("server=0: next_at = null, ожидали отсутствие расписания без серверной политики")
 	}
 	if got := arr(field(out, "runs")); len(got) != 1 {
 		t.Errorf("server=0: runs = %v, ожидали один запуск", got)
@@ -291,11 +293,11 @@ func TestRotationPolicyPut(t *testing.T) {
 		t.Errorf("область global: %v", out)
 	}
 	if field(out, "interval_min_hours") != float64(60) || field(out, "interval_max_hours") != float64(120) ||
-		field(out, "cohort_total") != float64(3) {
+		field(out, "cohort_total") != float64(1) {
 		t.Errorf("значения по умолчанию: %v", out)
 	}
 	comps = arr(field(out, "components"))
-	if len(comps) != 2 || comps[0] != "i1" || comps[1] != "endpoint" {
+	if len(comps) != 1 || comps[0] != "i1" {
 		t.Errorf("components safe = %v", comps)
 	}
 

@@ -680,6 +680,22 @@ func (s *Sub) storedProfile(id int) jsjson.Object {
 	return o
 }
 
+// serverGen — известное поколение сервера: живой health важнее снимка профиля (после
+// обновления до 3.1 снимок может отставать). "" — поколение неизвестно.
+func (s *Sub) serverGen(id int) string {
+	if s.a.nodes != nil {
+		if g, ok := s.a.nodes.GenOf(id); ok {
+			return g
+		}
+	}
+	if prof := s.storedProfile(id); prof != nil {
+		if g, ok := prof.Get2("gen").(string); ok {
+			return g
+		}
+	}
+	return ""
+}
+
 func (s *Sub) refreshProfile(id int, ctrl Ctrl) (bool, error) {
 	r, err := ctrl("GET", "/api/profile", nil)
 	if err != nil {
@@ -1149,6 +1165,13 @@ func (s *Sub) configServer(prof jsjson.Object, l *linkRow) jsjson.Object {
 			}
 		}
 		return prof.Get(k)
+	}
+	// Панель управляет только AmneziaWG 3.1: сервер на 2.0 остаётся в панели, но его канал
+	// в config не попадает (клиент продолжает работать по ранее выданному конфигу).
+	if v, ok := from("gen"); ok {
+		if g, isStr := v.(string); isStr && !genAtLeast(g, MinAwgGen) {
+			return nil
+		}
 	}
 	pf := func(k string) {
 		if v, ok := prof.Get(k); ok {

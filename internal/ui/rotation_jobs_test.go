@@ -139,8 +139,13 @@ func TestRotationPolicyScopes(t *testing.T) {
 		t.Fatalf("канальная политика: %+v", ch.Policy)
 	}
 
-	if got := ResolveRotationPolicy(g, sv, ch); got != ch {
-		t.Fatalf("приоритет канала: %+v", got)
+	// Временно действует только серверная политика: заполненный канал её не
+	// перекрывает, но политика канала по-прежнему хранится и читается.
+	if got := ResolveRotationPolicy(g, sv, ch); got != sv {
+		t.Fatalf("действующая политика должна быть серверной: %+v", got)
+	}
+	if got, err := s.resolvePolicy(rotationTestServer, "sen2"); err != nil || got == nil || got.ID != sv.ID {
+		t.Fatalf("resolvePolicy при заполненном канале: %+v (%v)", got, err)
 	}
 
 	// Канал sen1 не перекрыт — работает серверная политика.
@@ -162,17 +167,22 @@ func TestRotationPolicyScopes(t *testing.T) {
 		t.Fatal(err)
 	}
 	if got := ResolveRotationPolicy(g3, sv3, ch3); got != sv3 {
-		t.Fatalf("отключённый канал не должен побеждать: %+v", got)
+		t.Fatalf("отключённый канал не должен влиять: %+v", got)
 	}
 
+	// enabled=false серверной политики — это «ротации нет», без наследования от
+	// глобальной или канальной.
 	server.Policy.Enabled = false
 	saveRotationTestPolicy(t, s, server)
 	g4, sv4, ch4, err := s.loadPolicies(rotationTestServer, "sen2")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := ResolveRotationPolicy(g4, sv4, ch4); got != g4 {
-		t.Fatalf("отключённые канал и сервер не должны побеждать: %+v", got)
+	if got := ResolveRotationPolicy(g4, sv4, ch4); got != nil {
+		t.Fatalf("отключённая серверная политика не должна наследовать другой уровень: %+v", got)
+	}
+	if got, err := s.resolvePolicy(rotationTestServer, "sen2"); err != nil || got != nil {
+		t.Fatalf("resolvePolicy при enabled=false: %+v (%v)", got, err)
 	}
 	if got := ResolveRotationPolicy(nil, nil, nil); got != nil {
 		t.Fatalf("пустой набор уровней: %+v", got)
@@ -288,7 +298,9 @@ func TestRotationDueCatchUpOnceAndFinishMovesNextAt(t *testing.T) {
 	}
 }
 
-// Глобальная политика — шаблон: Due её пропускает, Start отказывается.
+// Канальная и глобальная политики — задел на будущее: Due их пропускает, Start
+// отказывается, пока нет серверной. Включённая серверная политика не нужна — при
+// её отсутствии действующей политики нет.
 func TestRotationGlobalPolicyIsTemplate(t *testing.T) {
 	s, _, sc := newRotationFixture(t)
 	now := time.Date(2026, time.March, 2, 12, 0, 0, 0, time.UTC)
@@ -300,11 +312,27 @@ func TestRotationGlobalPolicyIsTemplate(t *testing.T) {
 	if due, err := sc.Due(now); err != nil || len(due) != 0 {
 		t.Fatalf("глобальная политика попала в due: %+v (%v)", due, err)
 	}
-	if _, _, err := sc.Start(now, rotationTestServer); !errors.Is(err, ErrGlobalRotationPolicy) {
+	if _, _, err := sc.Start(now, rotationTestServer); !errors.Is(err, ErrNoRotationPolicy) {
 		t.Fatalf("Start по глобальной политике: %v", err)
 	}
 	if runs, err := s.listRuns(g.ID, 0); err != nil || len(runs) != 0 {
 		t.Fatalf("запуск по глобальной политике создан: %+v (%v)", runs, err)
+	}
+
+	ch := &RotationPolicy{ScopeID: rotationTestServer, Channel: "sen1", Policy: rotation.Policy{
+		Scope: rotation.ScopeChannel, Enabled: true, Preset: rotation.PresetCustom,
+		Components: []rotation.Component{rotation.CompPSK}, CohortTotal: 1,
+	}}
+	saveRotationTestPolicy(t, s, ch)
+
+	if due, err := sc.Due(now); err != nil || len(due) != 0 {
+		t.Fatalf("канальная политика попала в due без серверной: %+v (%v)", due, err)
+	}
+	if _, _, err := sc.Start(now, rotationTestServer); !errors.Is(err, ErrNoRotationPolicy) {
+		t.Fatalf("Start по канальной политике без серверной: %v", err)
+	}
+	if runs, err := s.listRuns(ch.ID, 0); err != nil || len(runs) != 0 {
+		t.Fatalf("запуск по канальной политике создан: %+v (%v)", runs, err)
 	}
 }
 
@@ -394,6 +422,7 @@ func TestRotationUnsupportedPresetsOnAwg1Rejected(t *testing.T) {
 // Без резерва SEN-запуск не блокируется: Start сам создаёт канал (PrepareReserve).
 // Здесь проверяем Preview: would_start не из-за ErrReserveNotReady.
 func TestRotationPreviewSENStructuralWithoutReserve(t *testing.T) {
+	rotationStructuralOn(t)
 	s, _, sc := newRotationFixture(t)
 	now := time.Date(2026, time.March, 2, 12, 0, 0, 0, time.UTC)
 	p := &RotationPolicy{ScopeID: rotationTestServer, Policy: rotation.Policy{
@@ -545,9 +574,8 @@ func TestRotationRunResultIsComputed(t *testing.T) {
 	}
 }
 
-// Активный запуск сервера останавливает автоматический due и после смены политики:
-// у старого и нового запуска разные policy_id, поэтому проверка пары
-// (policy_id, server_id) второй запуск бы не остановила.
+// Активный запуск сервера останавливает автоматический due по серверной политике.
+// Канальная политика рядом сохранена, но в выборе не участвует.
 func TestRotationDueSkipsServerWithActiveRun(t *testing.T) {
 	s, _, sc := newRotationFixture(t)
 	now := time.Date(2026, time.March, 2, 12, 0, 0, 0, time.UTC)
@@ -563,15 +591,11 @@ func TestRotationDueSkipsServerWithActiveRun(t *testing.T) {
 	saveRotationTestPolicy(t, s, channel)
 	_, run, err := sc.Start(now, rotationTestServer)
 	if err != nil || run == nil {
-		t.Fatalf("старт по канальной политике: %v", err)
+		t.Fatalf("старт по серверной политике: %v", err)
 	}
-	if run.PolicyID != channel.ID {
-		t.Fatalf("запуск не по канальной политике: %+v", run)
+	if run.PolicyID != server.ID {
+		t.Fatalf("запуск не по серверной политике: %+v", run)
 	}
-
-	// Серверная политика снова действует, но запуск по канальной ещё идёт.
-	channel.Policy.Enabled = false
-	saveRotationTestPolicy(t, s, channel)
 
 	if due, err := sc.Due(now.Add(time.Minute)); err != nil || len(due) != 0 {
 		t.Fatalf("due при активном запуске сервера: %+v (%v)", due, err)

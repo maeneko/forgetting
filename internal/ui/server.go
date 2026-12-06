@@ -4,6 +4,7 @@
 package ui
 
 import (
+	"compress/gzip"
 	"crypto/ed25519"
 	"crypto/hmac"
 	"crypto/rand"
@@ -11,6 +12,8 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"fmt"
+	"io"
+	"mime"
 	"net/http"
 	"net/url"
 	"os"
@@ -78,6 +81,14 @@ type CtrlResp struct {
 // когда ответа нет вовсе (сеть, нет ключа); статусы ≥ 400 приходят как есть.
 type Ctrl func(method, path string, body any) (*CtrlResp, error)
 
+// RPCRequest — один запрос в пакете к awg-ctrl ноды. Batch шлёт их одним WSS-кадром:
+// страница «Пользователи» иначе делает три последовательных round-trip'а к ноде.
+type RPCRequest struct {
+	Method string
+	Path   string
+	Body   any
+}
+
 // decodeLikeAxios — тело ответа так, как его отдал бы axios: JSON — значением, иначе строкой.
 func decodeLikeAxios(raw []byte) any {
 	if len(raw) == 0 {
@@ -87,6 +98,12 @@ func decodeLikeAxios(raw []byte) any {
 		return v
 	}
 	return string(raw)
+}
+
+type proxyCacheEntry struct {
+	at     time.Time
+	status int
+	data   any
 }
 
 type App struct {
@@ -110,6 +127,11 @@ type App struct {
 	mu            sync.Mutex
 	revoked       map[string]bool
 	loginAttempts map[string]*rateEntry
+
+	// proxyCache — короткий кэш GET-ответов ноды: вкладки часто просят одни и те же
+	// users/health/peers подряд, а каждый такой запрос — WSS-раунд-трип.
+	proxyMu    sync.Mutex
+	proxyCache map[string]proxyCacheEntry
 
 	nodes     *Nodes
 	sub       *Sub
@@ -938,12 +960,48 @@ func (a *App) serverIDOf(c *Ctx) int {
 	return a.nodes.DefaultID()
 }
 
+// proxyCacheTTL — насколько можно отдать повторный GET без похода в ноду. Мутации
+// сбрасывают кэш сервера целиком, поэтому после создания/удаления данные свежие.
+const proxyCacheTTL = 2 * time.Second
+
 func (a *App) proxy(c *Ctx) bool {
-	r, err := a.nodes.CtrlFor(a.serverIDOf(c))(c.R.Method, c.R.RequestURI, c.Body)
+	id := a.serverIDOf(c)
+	key := strconv.Itoa(id) + "\x00" + c.R.Method + "\x00" + c.R.RequestURI
+	if c.R.Method == "GET" {
+		a.proxyMu.Lock()
+		e, ok := a.proxyCache[key]
+		a.proxyMu.Unlock()
+		if ok && time.Since(e.at) < proxyCacheTTL {
+			return c.JSON(e.status, e.data)
+		}
+	}
+
+	r, err := a.nodes.CtrlFor(id)(c.R.Method, c.R.RequestURI, c.Body)
 	if err != nil {
 		return c.Error(502, "awg-ctrl недоступен")
 	}
+	if c.R.Method != "GET" {
+		a.clearProxyCache(id)
+	} else if r.Status >= 200 && r.Status < 300 {
+		a.proxyMu.Lock()
+		if a.proxyCache == nil {
+			a.proxyCache = map[string]proxyCacheEntry{}
+		}
+		a.proxyCache[key] = proxyCacheEntry{at: time.Now(), status: r.Status, data: r.Data}
+		a.proxyMu.Unlock()
+	}
 	return c.JSON(r.Status, r.Data)
+}
+
+func (a *App) clearProxyCache(serverID int) {
+	prefix := strconv.Itoa(serverID) + "\x00"
+	a.proxyMu.Lock()
+	for k := range a.proxyCache {
+		if strings.HasPrefix(k, prefix) {
+			delete(a.proxyCache, k)
+		}
+	}
+	a.proxyMu.Unlock()
 }
 
 // extUser — внешний контракт: наружу только name/ip/gen/vpn_key, psk_key и pub_key остаются внутри.
@@ -1118,6 +1176,9 @@ func (a *App) routes() *Router {
 	// Возможности установки: сейчас — несколько сетей (MULTI_NETWORK). Старый фронтенд
 	// роут не знает и не ломается; новый без ответа считает все возможности выключенными.
 	app.Get("/ui/capabilities", auth, a.capabilities)
+	// Сводка для первого экрана: health, пользователи и их статистика одним запросом.
+	// К ноде уходит один req_batch, а не три последовательных WSS-раунд-трипа.
+	app.Get("/ui/overview", auth, a.overview)
 	// Вкладка «Сети» (P2b): только чтение — серверы, каналы, точки входа, переносы.
 	// Данные из ui.db, поэтому недоступная нода отвечает 200 с online:false, а не 5xx.
 	app.Get("/ui/networks", auth, a.networksList)
@@ -1142,6 +1203,7 @@ func (a *App) routes() *Router {
 	// psk/device_key/i1/endpoint применяются на месте, структурные — через резервный
 	// SEN-канал (PrepareReserve + switch); на awg1 структурные отклоняются.
 	app.Get("/ui/rotation", auth, a.rotationOverview)
+	app.Put("/ui/rotation/enabled", auth, a.rotationEnabledPut)
 	app.Put("/ui/rotation/policy", auth, a.rotationPolicyPut)
 	app.Get("/ui/rotation/runs", auth, a.rotationRunsList)
 	app.Post("/ui/rotation/start", auth, a.rotationStart)
@@ -1253,8 +1315,50 @@ func serveFile(w http.ResponseWriter, r *http.Request, f string) {
 	}
 	defer fh.Close()
 	st, _ := fh.Stat()
-	w.Header().Set("Cache-Control", "public, max-age=0")
+	// Vite кладёт в dist/assets файлы с хешем в имени: их можно кэшировать навсегда.
+	// index.html и остальное — без кэша, иначе после обновления панели браузер
+	// продолжит открывать старую сборку.
+	cache := "public, max-age=0"
+	if strings.Contains(filepath.ToSlash(f), "/assets/") {
+		cache = "public, max-age=31536000, immutable"
+	}
+	w.Header().Set("Cache-Control", cache)
+
+	// JS/CSS отдаём сжатыми: бандл панели заметно больше килобайта, а на удалённом
+	// канале разница видна сразу. ServeContent не умеет Content-Encoding, поэтому
+	// для GET с Accept-Encoding: gzip пишем сами; HEAD и Range остаются на нём.
+	if r.Method == "GET" && acceptsGzip(r) && compressible(f) {
+		w.Header().Set("Vary", "Accept-Encoding")
+		w.Header().Set("Content-Encoding", "gzip")
+		w.Header().Del("Content-Length")
+		if ct := mime.TypeByExtension(filepath.Ext(f)); ct != "" {
+			w.Header().Set("Content-Type", ct)
+		}
+		w.Header().Set("Last-Modified", st.ModTime().UTC().Format(http.TimeFormat))
+		w.WriteHeader(http.StatusOK)
+		gz := gzip.NewWriter(w)
+		_, _ = io.Copy(gz, fh)
+		_ = gz.Close()
+		return
+	}
 	http.ServeContent(w, r, st.Name(), st.ModTime(), fh)
+}
+
+func acceptsGzip(r *http.Request) bool {
+	for _, part := range strings.Split(r.Header.Get("Accept-Encoding"), ",") {
+		if strings.EqualFold(strings.TrimSpace(strings.SplitN(part, ";", 2)[0]), "gzip") {
+			return true
+		}
+	}
+	return false
+}
+
+func compressible(f string) bool {
+	switch strings.ToLower(filepath.Ext(f)) {
+	case ".js", ".mjs", ".css", ".json", ".svg", ".txt", ".map":
+		return true
+	}
+	return false
 }
 
 // Run слушает панель на :PORT и запускает фоновые части (хаб нод, подписку).

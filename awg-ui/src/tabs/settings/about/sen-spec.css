@@ -3,155 +3,551 @@ Copyright (c) 2026 Ivan Vasilev
 This source code is licensed under the MIT license found in the
 LICENSE file in the root directory of this source tree.
 */
-/* Диалог «Спецификация sen://» (settings/about/SenSpec.tsx). Каркас — общий диалог панели
-   (.node-scrim / .node-modal в App.css). Префикс ksp- — «key spec»; ss- занят настройками сервера. */
+/* Диалог «Спецификация sen://» (settings/about/SenSpec.tsx).
+   Каркас — примитив Dialog (.ui-scrim / .ui-dialog): шапка стоит на месте, прокручивается
+   только тело. Две зоны: документ-«бумага» слева и панель «Анатомия ключа» справа (≥1024);
+   на телефоне — одна колонка, анатомия идёт первой. Префикс ksp- — «key spec». */
 
-/* Спецификация длинная: карточка шире обычной панельки и прокручивается целиком */
-.ksp-card {
-    width: 100%; max-width: min(1040px, calc(100vw - 32px));
-    max-height: calc(100vh - 32px);
-    scroll-padding-bottom: 8px;
+/* ───── Каркас: шире обычной панельки, тело — единственный скролл ───── */
+.ui-dialog.ksp-dialog {
+    width: 100%;
+    max-width: min(1120px, calc(100vw - var(--space-8)));
+    padding: 0;
+    gap: 0;
+    overflow: hidden;
 }
+.ui-dialog.ksp-dialog > .ksp-body { flex: 1 1 auto; min-height: 0; }
 
-/* Кнопка закрытия — прямой ребёнок карточки (она же скролл-контейнер): sticky внутри узкой
-   строки заголовка не работает — элемент не выходит за пределы родителя. Отрицательные
-   поля убирают её из потока (заголовок остаётся на месте); при прокрутке кнопка прилипает
-   к верхней кромке диалога и остаётся плавающим кружком — фон card + тень закрывают контент */
-.ksp-close {
-    position: sticky; top: 8px;
-    align-self: flex-end;
-    margin: -16px 0 -40px auto;   /* по потоку: топ-край на 8px, следующий блок — на месте заголовка (24px) */
-    z-index: 1;
-    display: flex; align-items: center; justify-content: center;
-    width: 40px; height: 40px;
-    padding: 0; border: none; border-radius: 50%;
-    background: var(--surface-container-high);
+/* ───── Шапка: надзаголовок, крупный sen://, короткая подводка ───── */
+.ksp-head {
+    flex-shrink: 0;
+    display: flex;
+    align-items: flex-start;
+    gap: var(--space-4);
+    padding: var(--space-6) var(--space-6) var(--space-4);
+    border-bottom: 1px solid var(--outline-variant);
+}
+.ksp-head-text {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    flex: 1 1 auto;
+    min-width: 0;
+}
+.ksp-eyebrow {
+    margin: 0;
+    font-size: var(--label-medium-size);
+    line-height: var(--label-medium-line);
+    font-weight: var(--weight-medium);
+    color: var(--primary);
+}
+.ksp-title {
+    margin: 0;
+    font-family: var(--mono);
+    font-size: var(--headline-small-size);
+    line-height: var(--headline-small-line);
+    font-weight: var(--weight-medium);
+    letter-spacing: -0.02em;
+    color: var(--on-surface);
+}
+.ksp-lead {
+    margin: var(--space-2) 0 0;
+    max-width: 74ch;
+    font-size: var(--body-medium-size);
+    line-height: var(--body-medium-line);
     color: var(--on-surface-variant);
-    box-shadow: var(--elevation-1);
-    cursor: pointer;
-    transition: color var(--duration-short4) var(--ease-standard), box-shadow var(--duration-short4) var(--ease-standard);
 }
-.ksp-close:hover  { color: var(--on-surface); box-shadow: var(--elevation-2); }
-.ksp-close:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+.ksp-source {
+    margin: 0;
+    font-size: var(--body-small-size);
+    line-height: var(--body-small-line);
+    color: var(--neutral-text);
+}
+.ksp-close {
+    width: 40px;
+    height: 40px;
+    background: var(--surface-sunken);
+    color: var(--on-surface-variant);
+}
+.ksp-close:hover { color: var(--on-surface); }
+@media (pointer: coarse) {
+    .ksp-close { width: 44px; height: 44px; }
+}
 
-/* Подводка под заголовком — во всю ширину карточки */
-.ksp-lead { margin-bottom: 4px; }
-
-/* Тело диалога: описание слева, интерактивная анатомия справа (на узком — столбцом) */
-.ksp-cols {
+/* ───── Тело: сетка двух зон ───── */
+.ksp-body {
     display: grid;
-    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-    gap: 8px 28px;
-    align-items: start;
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-areas:
+        "anatomy"
+        "doc"
+        "api";
+    gap: var(--space-4);
+    padding: var(--space-5) var(--space-6) var(--space-6);
+    overflow-y: auto;
+    overscroll-behavior: contain;
 }
-.ksp-col { display: flex; flex-direction: column; gap: 16px; }
+@media (min-width: 1024px) {
+    .ksp-body {
+        grid-template-columns: minmax(0, 1fr) minmax(380px, 440px);
+        grid-template-areas:
+            "doc anatomy"
+            "api api";
+        gap: var(--space-6);
+        align-items: start;
+    }
+}
 
-/* Правая колонка — замкнутая карточка на самой светлой поверхности: поле ввода, кнопки и
-   таблица анатомии держатся вместе. Скрытой прокрутки внутри нет: таблица показывается
-   целиком, прокручивается сам диалог. */
-.ksp-col--anatomy {
-    gap: 10px;
-    background: var(--surface-container-lowest);
-    border-radius: var(--shape-large);
-    padding: 16px;
+/* ───── Документ: «бумага» с секциями через линию ─────
+   Публичный API — такая же карточка во всю ширину под обеими зонами. */
+.ksp-doc,
+.ksp-api {
+    min-width: 0;
+    background: var(--surface-card);
+    border: 1px solid var(--outline-variant);
+    border-radius: var(--radius-inner);
 }
-.ksp-col--anatomy .ksp-sub { margin-top: 0; }
-.ksp-sub {
-    margin: 8px 0 0;
-    font-size: var(--title-small-size); line-height: var(--title-small-line);
-    font-weight: var(--weight-medium); color: var(--on-surface);
+.ksp-doc {
+    grid-area: doc;
+    display: flex;
+    flex-direction: column;
+    padding: var(--space-2) var(--space-5) var(--space-4);
 }
-.ksp-list { margin: 4px 0 0; padding-left: 20px; display: flex; flex-direction: column; gap: 6px; }
-.ksp-list li { font-size: var(--body-small-size); line-height: var(--body-small-line); color: var(--neutral-text); overflow-wrap: anywhere; }
+.ksp-api {
+    grid-area: api;
+    padding: var(--space-3) var(--space-5);
+}
+.ksp-sec {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-2);
+    min-width: 0;
+    padding: var(--space-4) 0;
+}
+.ksp-sec + .ksp-sec { border-top: 1px solid var(--outline-variant); }
+.ksp-sec:first-child { padding-top: var(--space-2); }
+.ksp-sec:last-child  { padding-bottom: var(--space-2); }
+.ksp-sec-title {
+    margin: 0;
+    font-size: var(--title-medium-size);
+    line-height: var(--title-medium-line);
+    font-weight: var(--weight-medium);
+    color: var(--on-surface);
+}
+
+/* Проза и списки разделов */
+.ksp-prose {
+    margin: 0;
+    font-size: var(--body-medium-size);
+    line-height: var(--body-medium-line);
+    color: var(--on-surface-variant);
+    overflow-wrap: break-word;
+}
+.ksp-note {
+    margin: 0;
+    font-size: var(--body-small-size);
+    line-height: var(--body-small-line);
+    color: var(--neutral-text);
+    overflow-wrap: anywhere;
+}
+.ksp-list {
+    margin: 0;
+    padding-left: 18px;
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-2);
+}
+.ksp-list li {
+    font-size: var(--body-medium-size);
+    line-height: var(--body-medium-line);
+    color: var(--on-surface-variant);
+    overflow-wrap: break-word;
+}
+.ksp-list li b { font-weight: var(--weight-medium); color: var(--on-surface); }
+.ksp-list ::marker { color: var(--neutral-text); }
+
+/* Моноширинный фрагмент внутри текста — спокойный чип на вложенной поверхности */
+.ksp-code {
+    font-family: var(--mono);
+    font-size: 0.92em;
+    color: var(--on-surface);
+    background: var(--surface-sunken);
+    border-radius: var(--shape-extra-small);
+    padding: 0 4px;
+    overflow-wrap: break-word;
+}
+/* на шапке фон — тот же, что у листа: sunken на нём не виден, берём самую светлую ступень */
+.ksp-head .ksp-code { background: var(--surface-deep); }
+/* путь в заголовке раздела — моноширинно, тем же кеглем, без плашки */
+.ksp-mono {
+    font-family: var(--mono);
+    font-size: 0.92em;
+    font-weight: var(--weight-regular);
+}
+/* имя заголовка/параметра не рвётся по дефису: такие чипы короткие и переносятся целиком */
+.ksp-code--nw { white-space: nowrap; }
+
+/* Код и конфиг — блок на вложенной поверхности, переносы по словам, не по буквам */
 .ksp-pre {
-    margin: 4px 0 0; white-space: pre-wrap; text-align: left; user-select: all;
-    background: var(--surface-container-lowest);
-    /* break-all у .node-modal-cmd рвёт значения посреди («10.9.0.5/32») — только по пробелам */
-    word-break: normal; overflow-wrap: break-word;
+    margin: 0;
+    font-family: var(--mono);
+    font-size: var(--body-small-size);
+    line-height: 1.7;
+    color: var(--on-surface);
+    background: var(--surface-sunken);
+    border-radius: var(--shape-medium);
+    padding: var(--space-3) var(--space-4);
+    white-space: pre-wrap;
+    word-break: normal;
+    overflow-wrap: break-word;
+    user-select: all;
 }
 
-/* Таблицы раскладки: узкие колонки «Поле»/«Байт» и свободная «Значение»;
-   обёртка прокручивается вбок, если таблица шире карточки */
-.ksp-scroll { overflow-x: auto; }
-.ksp-table { width: 100%; border-collapse: collapse; font-size: var(--body-small-size); line-height: var(--body-small-line); }
-.ksp-table th { text-align: left; padding: 8px 10px 4px; font-weight: var(--weight-medium); color: var(--on-surface-variant); white-space: nowrap; }
-.ksp-table td { padding: 8px 10px 4px; border-top: .5px solid var(--outline-variant); color: var(--on-surface); vertical-align: top; overflow-wrap: anywhere; }
-.ksp-table td:first-child, .ksp-table th:first-child { padding-left: 0; white-space: nowrap; }
+/* ───── Таблицы документа ─────
+   Общие таблицы панели (App.css: thead th, tbody td) задают полосу шапки и отступы первых
+   ячеек — в документе это лишнее, поэтому гасим их точечно. */
+.ksp-table {
+    width: 100%;
+    min-width: 0;
+    border-collapse: collapse;
+    font-size: var(--body-medium-size);
+    line-height: var(--body-medium-line);
+}
+.ksp-table thead th { background: none; }
+.ksp-table th {
+    padding: 0 var(--space-3) var(--space-1) 0;
+    text-align: left;
+    font-size: var(--body-small-size);
+    line-height: var(--body-small-line);
+    font-weight: var(--weight-medium);
+    color: var(--neutral-text);
+    white-space: nowrap;
+}
+.ksp-table td {
+    padding: var(--space-2) var(--space-3) var(--space-2) 0;
+    border-top: 1px solid var(--outline-variant);
+    color: var(--on-surface-variant);
+    vertical-align: top;
+    overflow-wrap: anywhere;
+}
+.ksp-table th:first-child,
+.ksp-table td:first-child { padding-left: 0; }
+.ksp-table th:last-child,
+.ksp-table td:last-child  { padding-right: 0; }
+/* статичные строки документа не подсвечиваются: это не список, а текст */
+.ksp-dialog .ksp-table tbody tr:hover { background: transparent; }
+/* имя поля — моноширинно и темнее значения; байты — тихая цифра справа */
+.ksp-table--layout td:nth-child(1),
+.ksp-table--api td:nth-child(2) {
+    font-family: var(--mono);
+    font-size: var(--body-small-size);
+    line-height: var(--body-medium-line);
+    color: var(--on-surface);
+    white-space: nowrap;
+}
+.ksp-table--layout th:nth-child(2),
+.ksp-table--layout td:nth-child(2) {
+    text-align: right;
+    padding-right: var(--space-5);
+    font-family: var(--mono);
+    font-size: var(--body-small-size);
+    line-height: var(--body-medium-line);
+    color: var(--neutral-text);
+    white-space: nowrap;
+}
+.ksp-table--api td:nth-child(1) {
+    font-family: var(--mono);
+    font-size: var(--body-small-size);
+    line-height: var(--body-medium-line);
+    font-weight: var(--weight-medium);
+    color: var(--on-surface);
+}
+.ksp-table--api td:nth-child(2) { padding-right: var(--space-4); }
 
-/* Поле ввода и действия блока «Анатомия ключа» */
+/* Публичный API: запрос (метод + путь) одной моноширинной строкой, описание — второй колонкой */
+.ksp-table--endpoints th:nth-child(1) { width: 46%; }
+.ksp-table--endpoints td:nth-child(1) {
+    font-family: var(--mono);
+    font-size: var(--body-small-size);
+    line-height: var(--body-medium-line);
+    color: var(--on-surface);
+    overflow-wrap: anywhere;
+}
+.ksp-verb {
+    font-weight: var(--weight-medium);
+    color: var(--neutral-text);
+    margin-right: 2px;
+}
+
+/* ───── Панель «Анатомия ключа» ───── */
+.ksp-anatomy {
+    grid-area: anatomy;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-3);
+    padding: var(--space-4) var(--space-4) var(--space-5);
+    background: var(--surface-sunken);
+    border-radius: var(--radius-inner);
+}
 .ksp-input {
-    width: 100%; resize: vertical; min-height: 72px;
-    font-family: var(--mono); font-size: var(--body-small-size); line-height: var(--body-small-line);
-    color: var(--on-surface); background: var(--surface-container-lowest);
-    border: 1px solid var(--outline-variant); border-radius: var(--shape-medium);
-    padding: 10px 12px;
+    width: 100%;
+    min-height: 72px;
+    resize: vertical;
+    font-family: var(--mono);
+    font-size: var(--body-small-size);
+    line-height: 1.6;
+    color: var(--on-surface);
+    background: var(--surface-deep);
+    border: 1px solid var(--outline);
+    border-radius: var(--shape-medium);
+    padding: var(--space-3);
     word-break: break-all;
 }
-.ksp-input:focus-visible { outline: 2px solid var(--primary); outline-offset: -1px; }
-.ksp-actions { display: flex; gap: 8px; justify-content: flex-end; flex-wrap: wrap; }
-.ksp-error  { margin: 0; font-size: var(--body-small-size); line-height: var(--body-small-line); color: var(--on-error-container); }
-.ksp-total  { margin: 8px 0 0; font-weight: var(--weight-medium); color: var(--on-surface); }
+.ksp-input::placeholder { color: var(--neutral-text); }
+.ksp-input:focus-visible {
+    outline: 2px solid var(--primary);
+    outline-offset: -1px;
+    border-color: transparent;
+}
+.ksp-actions {
+    display: flex;
+    gap: var(--space-2);
+    flex-wrap: wrap;
+    justify-content: flex-end;
+}
+.ksp-error {
+    margin: 0;
+    padding: var(--space-2) var(--space-3);
+    font-size: var(--body-small-size);
+    line-height: var(--body-small-line);
+    color: var(--on-error-container);
+    background: var(--error-container);
+    border-radius: var(--shape-medium);
+}
 
-/* Таблица анатомии: байтовые колонки моноширинно; длинный HEX — перенос */
-.ksp-anatomy { margin-top: 4px; background: var(--surface-container-lowest); border-radius: var(--shape-medium); padding: 4px 12px 8px; }
-.ksp-bytes  { font-family: var(--mono); white-space: nowrap; color: var(--neutral-text); }
-.ksp-hex    { font-family: var(--mono); font-size: var(--body-small-size); color: var(--neutral-text); }
+/* Результат разбора: сводка, сама ссылка и таблица полей — одной стопкой, отдельно от ввода */
+.ksp-result {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-3);
+    min-width: 0;
+    padding-top: var(--space-3);
+    border-top: 1px solid var(--outline-variant);
+}
+.ksp-tags { display: flex; flex-wrap: wrap; gap: var(--space-1); }
 
-/* ── Подсветка «мест» в самой ссылке ──
-   8 цветов (закольцованы по номеру поля): подписи — те же токены, что работают в высокой
-   и тёмной темах; для ещё 3 — смеси color-mix, чтобы соседние поля не путались. */
-.ksp-card {
+/* ───── Ссылка с подсветкой мест ─────
+   11 цветов (закольцованы по номеру поля): подписи — те же токены, что работают в светлой
+   и тёмной темах; остальные — смеси color-mix, чтобы соседние поля не путались. */
+.ksp-dialog {
     --ksp-0: var(--primary);
     --ksp-1: var(--tertiary);
-    --ksp-2: var(--warn-dot);
+    --ksp-2: var(--secondary);
     --ksp-3: var(--success-dot);
     --ksp-4: var(--error-dot);
     --ksp-5: color-mix(in srgb, var(--primary) 55%, var(--tertiary));
-    --ksp-6: color-mix(in srgb, var(--tertiary) 60%, var(--error-dot));
+    --ksp-6: color-mix(in srgb, var(--secondary) 45%, var(--error-dot));
     --ksp-7: color-mix(in srgb, var(--primary) 50%, var(--error-dot));
     --ksp-8: color-mix(in srgb, var(--success-dot) 55%, var(--primary));
-    --ksp-9: color-mix(in srgb, var(--warn-dot) 55%, var(--primary));
+    --ksp-9: color-mix(in srgb, var(--secondary) 60%, var(--success-dot));
     --ksp-10: color-mix(in srgb, var(--success-dot) 55%, var(--tertiary));
 }
-/* сама ссылка: префикс нейтральный, сегменты тонируются по полю */
-.ksp-visual {
-    display: block; margin: 0;
-    font-family: var(--mono); font-size: var(--body-small-size); line-height: 1.9;
-    background: var(--surface-container); border-radius: var(--shape-medium);
-    padding: 10px 12px;
+.ksp-link {
+    font-family: var(--mono);
+    font-size: var(--body-small-size);
+    line-height: 1.85;
+    background: var(--surface-deep);
+    border-radius: var(--shape-medium);
+    padding: var(--space-3);
     word-break: break-all;
     user-select: all;
 }
-.ksp-visual-prefix { color: var(--neutral-text); }
-.ksp-c0 { --Vm: var(--ksp-0); }
-.ksp-c1 { --Vm: var(--ksp-1); }
-.ksp-c2 { --Vm: var(--ksp-2); }
-.ksp-c3 { --Vm: var(--ksp-3); }
-.ksp-c4 { --Vm: var(--ksp-4); }
-.ksp-c5 { --Vm: var(--ksp-5); }
-.ksp-c6 { --Vm: var(--ksp-6); }
-.ksp-c7 { --Vm: var(--ksp-7); }
-.ksp-c8 { --Vm: var(--ksp-8); }
-.ksp-c9 { --Vm: var(--ksp-9); }
+.ksp-link-prefix { color: var(--neutral-text); }
+.ksp-c0  { --Vm: var(--ksp-0); }
+.ksp-c1  { --Vm: var(--ksp-1); }
+.ksp-c2  { --Vm: var(--ksp-2); }
+.ksp-c3  { --Vm: var(--ksp-3); }
+.ksp-c4  { --Vm: var(--ksp-4); }
+.ksp-c5  { --Vm: var(--ksp-5); }
+.ksp-c6  { --Vm: var(--ksp-6); }
+.ksp-c7  { --Vm: var(--ksp-7); }
+.ksp-c8  { --Vm: var(--ksp-8); }
+.ksp-c9  { --Vm: var(--ksp-9); }
 .ksp-c10 { --Vm: var(--ksp-10); }
 .ksp-seg {
-    color: var(--on-surface); border-radius: 4px; padding: 1px 0;
-    background: color-mix(in srgb, var(--Vm) 22%, transparent);
-    box-shadow: inset 0 -0.25em 0 color-mix(in srgb, var(--Vm) 55%, transparent);
+    color: var(--on-surface);
+    border-radius: 3px;
+    padding: 1px 0;
+    box-shadow: inset 0 -2px 0 color-mix(in srgb, var(--Vm) 70%, transparent);
     cursor: default;
+    transition: background var(--motion-fast) linear, box-shadow var(--motion-fast) linear,
+                opacity var(--motion-fast) linear;
 }
-.ksp-seg--on { background: color-mix(in srgb, var(--Vm) 42%, transparent); font-weight: var(--weight-medium); }
-.ksp-off { opacity: .3; }
-
-/* строка таблицы подсвечивается вместе со своим сегментом */
-.ksp-row--on { background: color-mix(in srgb, var(--primary-container) 55%, transparent); }
-.ksp-row--on td:first-child { color: var(--on-surface); }
-/* цветной знак поля в таблице — образец того же цвета, что его сегмент в ссылке */
-.ksp-key { margin-right: 8px; }
-
-@media (max-width: 959px) {
-    .ksp-cols { grid-template-columns: 1fr; gap: 8px; }
+.ksp-seg--on {
+    background: color-mix(in srgb, var(--Vm) 24%, transparent);
+    box-shadow: inset 0 -2px 0 var(--Vm);
+    font-weight: var(--weight-medium);
 }
+.ksp-off { opacity: .45; }
+.ksp-row.ksp-off { opacity: .55; }
+
+/* ───── Таблица анатомии: компактная, HEX — подпись под именем поля ───── */
+.ksp-table--anatomy {
+    table-layout: fixed;
+    font-size: var(--body-small-size);
+    line-height: var(--body-small-line);
+}
+.ksp-table--anatomy th:nth-child(1) { width: 38%; }
+.ksp-table--anatomy th:nth-child(2) { width: 60px; text-align: right; }
+.ksp-table--anatomy td { padding: var(--space-2) var(--space-2) var(--space-2) 0; }
+.ksp-table--anatomy tr:first-child td { border-top: 0; }
+.ksp-table td.ksp-field {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+    white-space: normal;
+}
+.ksp-field-name {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    font-family: var(--mono);
+    font-size: var(--body-small-size);
+    line-height: var(--body-small-line);
+    color: var(--on-surface);
+    overflow-wrap: anywhere;
+}
+.ksp-key {
+    display: inline-block;
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    flex: none;
+}
+.ksp-hex {
+    font-family: var(--mono);
+    font-size: var(--body-small-size);
+    line-height: 1.45;
+    color: var(--neutral-text);
+    word-break: break-all;
+}
+.ksp-bytes {
+    font-family: var(--mono);
+    white-space: nowrap;
+    text-align: right;
+    color: var(--neutral-text);
+}
+.ksp-val { color: var(--on-surface-variant); }
+
+/* строка подсвечивается вместе со своим сегментом ссылки */
+.ksp-row--on td { background: color-mix(in srgb, var(--primary-container) 55%, transparent); }
+.ksp-row--on td:first-child { border-radius: var(--shape-small) 0 0 var(--shape-small); }
+.ksp-row--on td:last-child  { border-radius: 0 var(--shape-small) var(--shape-small) 0; }
+.ksp-row--on td.ksp-field .ksp-field-name { color: var(--on-surface); }
+
+/* ───── Публичный API: сворачиваемый раздел ───── */
+.ksp-details { display: block; }
+.ksp-summary {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-3);
+    padding: var(--space-1) 0;
+    list-style: none;
+    cursor: pointer;
+    border-radius: var(--shape-small);
+}
+.ksp-summary::-webkit-details-marker { display: none; }
+.ksp-summary:focus-visible { outline: 2px solid var(--secondary); outline-offset: 2px; }
+.ksp-summary-text {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+}
+.ksp-chev {
+    display: inline-flex;
+    flex: none;
+    color: var(--on-surface-variant);
+    transition: transform var(--motion-fast) var(--ease-standard);
+}
+.ksp-details[open] .ksp-chev { transform: rotate(180deg); }
+.ksp-details-body {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-3);
+    padding-top: var(--space-3);
+}
+/* коды ответов — пара «код — когда» в две колонки на широком */
+.ksp-codes {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+    gap: var(--space-2) var(--space-6);
+    margin: 0;
+}
+.ksp-code-row {
+    display: grid;
+    grid-template-columns: 36px minmax(0, 1fr);
+    gap: var(--space-2);
+    align-items: baseline;
+}
+.ksp-code-row dt {
+    font-family: var(--mono);
+    font-size: var(--body-small-size);
+    line-height: var(--body-small-line);
+    font-weight: var(--weight-medium);
+    color: var(--on-surface);
+}
+.ksp-code-row dd {
+    margin: 0;
+    font-size: var(--body-small-size);
+    line-height: var(--body-small-line);
+    color: var(--on-surface-variant);
+    overflow-wrap: anywhere;
+}
+
+/* ───── Телефон: строки таблиц — в две линии, без горизонтальной прокрутки ───── */
 @media (max-width: 599px) {
-    .ksp-actions .btn { flex: 1; }
+    /* на телефоне — нижний лист во всю ширину, как у остальных диалогов */
+    .ui-dialog.ksp-dialog { max-width: none; }
+    .ui-dialog.ksp-dialog::before { margin-top: var(--space-2); }
+    .ksp-head { padding: var(--space-3) var(--space-4); }
+    .ksp-body {
+        padding: var(--space-4) var(--space-4) calc(var(--space-6) + var(--safe-bottom));
+        gap: var(--space-3);
+    }
+    .ksp-doc { padding: var(--space-1) var(--space-4) var(--space-3); }
+    .ksp-api { padding: var(--space-2) var(--space-4) var(--space-3); }
+    .ksp-actions .btn { flex: 1 1 auto; }
+    .ksp-codes { grid-template-columns: minmax(0, 1fr); }
+
+    .ksp-table,
+    .ksp-table tbody { display: block; }
+    .ksp-table thead { display: none; }
+    .ksp-table tr {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) auto;
+        column-gap: var(--space-3);
+        row-gap: 2px;
+        padding: var(--space-2) 0;
+        border-top: 1px solid var(--outline-variant);
+    }
+    .ksp-table tr:first-child { border-top: 0; padding-top: 0; }
+    .ksp-table tr:last-child  { padding-bottom: 0; }
+    .ksp-table td { display: block; padding: 0; border-top: 0; }
+    .ksp-table td:nth-child(1) { grid-column: 1; }
+    .ksp-table td:nth-child(2) { grid-column: 2; text-align: right; padding-right: 0; }
+    .ksp-table td:nth-child(3) { grid-column: 1 / -1; }
+
+    /* в анатомии значение — третьей строкой, с отступом под имя поля */
+    .ksp-table--anatomy { table-layout: auto; }
+    .ksp-table--anatomy td:nth-child(3) { padding-left: 14px; padding-top: 2px; }
+
+    /* у публичного API запрос и описание стоят друг под другом во всю ширину */
+    .ksp-table--endpoints tr { grid-template-columns: minmax(0, 1fr); }
+    .ksp-table--endpoints th:nth-child(1) { width: auto; }
+    .ksp-table--endpoints td:nth-child(2) { grid-column: 1; text-align: left; padding-right: 0; }
 }

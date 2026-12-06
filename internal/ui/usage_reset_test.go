@@ -62,6 +62,12 @@ func newFakeAWG(t *testing.T) *fakeAWG {
 			fmt.Fprintf(w, `{"name":"ivan","blocked":true,"blocked_reason":%q}`, reason)
 		case r.Method == "POST" && strings.HasSuffix(r.URL.Path, "/unblock"):
 			io.WriteString(w, `{"name":"ivan","blocked":false,"blocked_reason":null}`)
+		case r.Method == "GET" && r.URL.Path == "/health":
+			io.WriteString(w, `{"status":"ok","server":"local","ip":"203.0.113.7","gen":"3.1","awg":{"status":"ok","peers":1,"module":"3.0.1","tools":"1.0.0"}}`)
+		case r.Method == "GET" && r.URL.Path == "/api/users":
+			io.WriteString(w, `{"users":[{"name":"ivan","ip":"10.9.0.2"}]}`)
+		case r.Method == "GET" && r.URL.Path == "/api/users/stats":
+			io.WriteString(w, `{"users":[{"name":"ivan","online":true}]}`)
 		default:
 			w.WriteHeader(404)
 			io.WriteString(w, `{"error":"нет такого пути"}`)

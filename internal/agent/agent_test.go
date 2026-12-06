@@ -222,6 +222,53 @@ func TestHandshakeAndRequests(t *testing.T) {
 	}
 }
 
+// Агент узнаёт поколение у локального awg-ctrl (GET /health с internal auth) и присылает его
+// в auth. Если ctrl не ответил — поле просто не отправляется, рукопожатие не ломается.
+func TestAuthSendsLocalGen(t *testing.T) {
+	var internalPub ed25519.PublicKey
+	genAsked := make(chan bool, 1)
+	ctrl := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/health" {
+			http.NotFound(w, r)
+			return
+		}
+		tok := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+		if !iauth.Verify(internalPub, tok, time.Now()) {
+			w.WriteHeader(401)
+			return
+		}
+		genAsked <- true
+		io.WriteString(w, `{"status":"ok","server":"node","gen":"3.1"}`)
+	}))
+	defer ctrl.Close()
+
+	frames := make(chan jsjson.Object, 1)
+	c := newCore(t, func(ctx context.Context, ws *websocket.Conn, read func() jsjson.Object) {
+		send(ctx, ws, jsjson.Object{{Key: "t", Val: "hello"}, {Key: "nonce", Val: "n0nce"}})
+		if auth := read(); auth != nil {
+			frames <- auth
+		}
+		send(ctx, ws, jsjson.Object{{Key: "t", Val: "ready"}})
+		ws.Close(websocket.StatusNormalClosure, "")
+	})
+	a, _ := newAgent(t, c, c.pin(t), ctrl.URL)
+	internalPub = a.internalKey.Public().(ed25519.PublicKey)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	a.connectOnce(ctx, nil)
+
+	auth := <-frames
+	if gen, _ := auth.Get2("gen").(string); gen != "3.1" {
+		t.Fatalf("auth.gen = %v, ожидали 3.1: %s", auth.Get2("gen"), jsjson.MustMarshal(auth))
+	}
+	select {
+	case <-genAsked:
+	default:
+		t.Error("агент не спросил поколение у локального awg-ctrl")
+	}
+}
+
 func TestWrongPinSendsNothing(t *testing.T) {
 	c := newCore(t, func(ctx context.Context, ws *websocket.Conn, read func() jsjson.Object) {
 		send(ctx, ws, jsjson.Object{{Key: "t", Val: "hello"}, {Key: "nonce", Val: "n"}})
@@ -467,5 +514,73 @@ func TestPrometheusOnNode(t *testing.T) {
 	}
 	if st, body := scrape("awgm_good"); st != 200 || body != "awg_up 1\n" {
 		t.Errorf("скрейп: %d %q", st, body)
+	}
+}
+
+func TestBatchRequests(t *testing.T) {
+	ctrl := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/health":
+			io.WriteString(w, "ok")
+		case "/api/users":
+			w.Header().Set("Content-Type", "application/json")
+			io.WriteString(w, `{"users":[{"name":"alice"}]}`)
+		case "/api/users/stats":
+			w.Header().Set("Content-Type", "application/json")
+			io.WriteString(w, `{"users":[{"name":"alice","online":true}]}`)
+		default:
+			w.WriteHeader(404)
+		}
+	}))
+	defer ctrl.Close()
+
+	c := newCore(t, func(ctx context.Context, ws *websocket.Conn, read func() jsjson.Object) {
+		send(ctx, ws, jsjson.Object{{Key: "t", Val: "hello"}, {Key: "nonce", Val: "n"}})
+		if read() == nil {
+			return
+		}
+		send(ctx, ws, jsjson.Object{{Key: "t", Val: "ready"}})
+		items := []any{
+			jsjson.Object{{Key: "method", Val: "GET"}, {Key: "path", Val: "/health"}},
+			jsjson.Object{{Key: "method", Val: "GET"}, {Key: "path", Val: "/api/users"}},
+			jsjson.Object{{Key: "method", Val: "GET"}, {Key: "path", Val: "/api/users/stats"}},
+			jsjson.Object{{Key: "method", Val: "GET"}, {Key: "path", Val: "/etc/passwd"}},
+		}
+		send(ctx, ws, jsjson.Object{{Key: "t", Val: "req_batch"}, {Key: "id", Val: 9}, {Key: "items", Val: items}})
+		read()
+		ws.Close(websocket.StatusNormalClosure, "")
+	})
+
+	a, _ := newAgent(t, c, c.pin(t), ctrl.URL)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	a.connectOnce(ctx, nil)
+
+	var got jsjson.Object
+	for i := 0; i < 2; i++ { // auth, затем res_batch
+		if f := <-c.frames; f.Get2("t") == "res_batch" {
+			got = f
+		}
+	}
+	if got == nil {
+		t.Fatal("агент не прислал res_batch")
+	}
+	if got.Get2("id") != float64(9) {
+		t.Fatalf("id: %#v", got.Get2("id"))
+	}
+	items, _ := got.Get2("items").([]any)
+	if len(items) != 4 {
+		t.Fatalf("items: %#v", items)
+	}
+	want := []float64{200, 200, 200, 400}
+	for i, v := range want {
+		item, _ := items[i].(jsjson.Object)
+		if st := item.Get2("status"); st != v {
+			t.Errorf("items[%d].status: %#v, want %v", i, st, v)
+		}
+	}
+	users, _ := items[1].(jsjson.Object).Get2("data").(jsjson.Object)
+	if string(jsjson.MustMarshal(users)) != `{"users":[{"name":"alice"}]}` {
+		t.Errorf("users: %s", jsjson.MustMarshal(users))
 	}
 }

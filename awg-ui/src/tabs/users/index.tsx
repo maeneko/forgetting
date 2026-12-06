@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Ivan Vasilev
 // This source code is licensed under the MIT license found in the
 // LICENSE file in the root directory of this source tree.
-import { useState, useEffect, useRef, useCallback, useLayoutEffect } from 'react';
+import { useState, useEffect, useRef, useCallback } from 'react';
 import {
     apiFetch, vpnKeyToConf, downloadFile, copyText, bytes, timeAgo, genLabel,
     limitBytes, limitDate, limitDay, timeLeft, inputDate, parseInputDate, blockText,
@@ -12,11 +12,10 @@ import { qrDataUrl } from '../../lib/qr';
 import { IcoPlus, IcoRefresh, IcoQR, IcoTrash, IcoGlobe, IcoSettings, IcoPower, IcoUsers, IcoKey } from '../../components/icons';
 import PriorityChip from '../../components/PriorityChip';
 import TorrentChip from '../../components/TorrentChip';
-import { Dialog, Segmented, Toolbar, type SegmentedOption } from '../../components/ui';
+import { Dialog, LoadState, Segmented, Toolbar, type SegmentedOption } from '../../components/ui';
 import MasterKeysPage from '../masterkeys';
-import DateField from './DateField';
+import DateField from '../../components/DateField';
 import './users.css';
-import './load-state.css';
 import './accounts.css';
 import './fab.css';
 
@@ -193,9 +192,9 @@ function VpnKeysPage({ token, showMsg, refreshSignal }: SectionProps) {
     // Открыт календарь срока: Esc в нём закрывает только поповер, а не весь диалог.
     const [dateOpen, setDateOpen] = useState(false);
     // Поколение, на котором сейчас работает интерфейс. Ключи, выданные на другом
-    // поколении, уже не подключатся — их надо перевыпустить.
-    const [serverGen, setServerGen] = useState<AwgGen>('2');
-    const [upgrading, setUpgrading]  = useState(false);
+    // поколении, уже не подключатся — их надо перевыпустить. null — сервер не сообщил
+    // поколение: тогда ничего не помечаем, чтобы не объявить рабочие ключи чужими.
+    const [serverGen, setServerGen] = useState<AwgGen | null>(null);
     const statsRef              = useRef<ReturnType<typeof setInterval> | null>(null);
     const nameRef               = useRef<HTMLInputElement | null>(null);
     // Куда вернуть фокус после закрытия диалога: сам FAB (у поля autoFocus, поэтому
@@ -203,62 +202,78 @@ function VpnKeysPage({ token, showMsg, refreshSignal }: SectionProps) {
     const fabRef                = useRef<HTMLButtonElement | null>(null);
     // Последний обработанный сигнал обновления: монтирование раздела не считается нажатием.
     const lastRefresh           = useRef(refreshSignal);
-    const stale                 = users.filter(u => u.key_gen !== serverGen);
+    const stale                 = serverGen ? users.filter(u => u.key_gen !== serverGen) : [];
     const noCore                = fail === 'no-core';
     // Список показываем, только когда он действительно загружен: при «сервер не на связи»
     // остаётся последний удачный, при «здесь нет VPN» — ничего.
     const showList              = !noCore && (loadedOnce || fail === null);
 
-    const loadStats = useCallback(async (tok: string) => {
-        try {
-            const data = await apiFetch('GET', '/api/users/stats', tok);
-            setStatsDown(false);
-            setUsers(prev => prev.map(u => {
-                const s = (data.users as User[] ?? []).find(x => x.name === u.name);
-                if (!s) return u;
-                // Лимиты живут только в /stats (старый /api/users их не отдаёт вовсе), поэтому
-                // переносим их целиком — но лишь те, что пришли: undefined не должен стереть
-                // известное значение, иначе строка навсегда «без лимитов».
-                const out: User = {
-                    ...u,
-                    online: s.online, lastHandshake: s.lastHandshake, rx: s.rx, tx: s.tx,
-                };
-                for (const k of STAT_FIELDS) {
-                    if (s[k] !== undefined) (out as any)[k] = s[k];
-                }
-                return out;
-            }));
-        } catch { setStatsDown(true); }
+    // Слияние /api/users/stats с уже загруженным списком. Вынесено отдельно, чтобы
+    // stats можно было тянуть параллельно с /api/users, а не третьим запросом подряд.
+    const applyStats = useCallback((data: any) => {
+        setStatsDown(false);
+        setUsers(prev => prev.map(u => {
+            const s = (data.users as User[] ?? []).find(x => x.name === u.name);
+            if (!s) return u;
+            // Лимиты живут только в /stats (старый /api/users их не отдаёт вовсе), поэтому
+            // переносим их целиком — но лишь те, что пришли: undefined не должен стереть
+            // известное значение, иначе строка навсегда «без лимитов».
+            const out: User = {
+                ...u,
+                online: s.online, lastHandshake: s.lastHandshake, rx: s.rx, tx: s.tx,
+            };
+            for (const k of STAT_FIELDS) {
+                if (s[k] !== undefined) (out as any)[k] = s[k];
+            }
+            return out;
+        }));
     }, []);
 
-    const loadUsers = useCallback(async (tok: string) => {
+    const loadStats = useCallback(async (tok: string) => {
         try {
-            const data = await apiFetch('GET', '/api/users', tok);
-            setUsers(prev => keepStats(data.users ?? [], prev));
-            setFail(null);
-            setLoadedOnce(true);
-            setLoadedAt(Date.now());
-            // /health нужен только для пометки устаревших ключей: его сбой не должен
-            // прятать уже загруженный список.
-            try {
-                const health = await apiFetch('GET', '/health', tok);
-                setServerGen(health.gen ?? '2');
-            } catch { /* не критично */ }
-            await loadStats(tok);
-        } catch (e) {
+            applyStats(await apiFetch('GET', '/api/users/stats', tok));
+        } catch { setStatsDown(true); }
+    }, [applyStats]);
+
+    const loadUsers = useCallback(async (tok: string) => {
+        // Один /ui/overview вместо трёх запросов: панель собирает /health, /api/users и
+        // /api/users/stats, а к ноде уходит один WSS-пакет req_batch. Раньше экран ждал
+        // три последовательных round-trip'а; теперь — один.
+        let ov: any;
+        try {
+            ov = await apiFetch('GET', '/ui/overview', tok);
+        } catch (e: any) {
             const why = classifyApiError(e);
             setFail(why);
-            // Панель без локального VPN: пользователей здесь нет в принципе. Список с другой
-            // ноды (если был) не показываем — он к этому серверу не относится.
             if (why === 'no-core') setUsers([]);
-            // «Нет связи» и «нет VPN» объясняет блок на месте списка, тост — только у настоящей ошибки.
             if (why === 'error') showMsg('Ошибка загрузки');
+            return;
         }
-    }, [loadStats, showMsg]);
+        const part = (p: any) => p && typeof p.status === 'number'
+            ? p : { status: 502, data: { error: 'Сервер недоступен' } };
+        const u = part(ov?.users);
+        const h = part(ov?.health);
+        const s = part(ov?.stats);
+        if (u.status >= 400) {
+            const why = classifyApiError({ response: { status: u.status, data: u.data } } as any);
+            setFail(why);
+            if (why === 'no-core') setUsers([]);
+            if (why === 'error') showMsg('Ошибка загрузки');
+            return;
+        }
+        setUsers(prev => keepStats(u.data?.users ?? [], prev));
+        setFail(null);
+        setLoadedOnce(true);
+        setLoadedAt(Date.now());
+        if (h.status < 400) setServerGen(h.data?.gen ?? null);
+        if (s.status < 400) applyStats(s.data);
+        else setStatsDown(true);
+    }, [applyStats, showMsg]);
 
     // Пересобирает vpn:// ключи всех пользователей на текущих параметрах интерфейса.
     // IP и ключевая пара сохраняются, но клиентам нужно заново импортировать ключ.
     const reissueKeys = useCallback(async () => {
+        if (!serverGen) return;
         if (!confirm(
             `Перевыпустить ключи (${stale.length} шт.) на поколении ${genLabel(serverGen)}?\n\n` +
             'Старые ключи перестанут работать — всем придётся импортировать ключ заново.',
@@ -271,28 +286,6 @@ function VpnKeysPage({ token, showMsg, refreshSignal }: SectionProps) {
             showMsg('Не удалось перевыпустить ключи');
         }
     }, [stale.length, serverGen, token, loadUsers, showMsg]);
-
-    // Перевод сервера с 2.0 на 3.1 без переустановки: awg-ctrl дописывает
-    // 3.x-параметры в awg1.conf, перезапускает интерфейс (с откатом, если ядро
-    // их не примет) и сразу перевыпускает ключи — старые собраны на
-    // 2.0-параметрах и работать не будут.
-    const upgradeGen = useCallback(async () => {
-        if (!confirm(
-            'Перевести сервер на AmneziaWG 3.1?\n\n' +
-            'Интерфейс будет перезапущен, а все vpn:// ключи перевыпущены — ' +
-            'клиентам придётся импортировать ключ заново.',
-        )) return;
-        setUpgrading(true);
-        try {
-            const r = await apiFetch('POST', '/awg/upgrade', token);
-            showMsg(`Сервер переведён на ${genLabel(r.gen)}, перевыпущено ключей: ${r.reissue?.reissued ?? 0}`);
-            await loadUsers(token);
-        } catch (e: any) {
-            showMsg(e?.response?.data?.error ?? 'Не удалось перейти на 3.1');
-        } finally {
-            setUpgrading(false);
-        }
-    }, [token, loadUsers, showMsg]);
 
     // Создание живёт в диалоге: FAB только открывает его. Каждое открытие — с чистого листа,
     // чтобы прошлое имя, срок и ошибки не всплывали снова.
@@ -466,21 +459,14 @@ function VpnKeysPage({ token, showMsg, refreshSignal }: SectionProps) {
     return (
         <>
             {/* Поле имени и «Обновить» ушли из тулбара: создание — в диалоге FAB, обновление —
-                кнопкой у переключателя разделов. Здесь остаются только серверные действия,
-                поэтому тулбар появляется, лишь когда есть что показать. */}
-            {!noCore && (serverGen !== '3.1' || stale.length > 0) && (
+                кнопкой у переключателя разделов. Здесь остаётся только перевыпуск ключей,
+                поэтому тулбар появляется, лишь когда есть что перевыпустить. */}
+            {!noCore && stale.length > 0 && (
                 <Toolbar ariaLabel="Действия со всеми ключами">
                     <div className="toolbar-btns">
-                        {serverGen !== '3.1' && (
-                            <button className="btn btn--danger" onClick={upgradeGen} disabled={upgrading}>
-                                <IcoRefresh /> {upgrading ? 'Переход…' : 'Перейти на AWG 3.1'}
-                            </button>
-                        )}
-                        {stale.length > 0 && (
-                            <button className="btn btn--danger" onClick={reissueKeys}>
-                                <IcoRefresh /> Перевыпустить ключи ({stale.length})
-                            </button>
-                        )}
+                        <button className="btn btn--danger" onClick={reissueKeys}>
+                            <IcoRefresh /> Перевыпустить ключи ({stale.length})
+                        </button>
                     </div>
                 </Toolbar>
             )}
@@ -488,35 +474,35 @@ function VpnKeysPage({ token, showMsg, refreshSignal }: SectionProps) {
             {/* Состояние вместо списка: «здесь нет VPN», «сервер не на связи», сбой загрузки.
                 «Нет пользователей» говорим, только когда сервер правда ответил пустым списком. */}
             {fail === 'no-core' && (
-                <div className="load-state" role="status">
-                    <p className="load-state-title">На этом сервере нет VPN (панель без awg-ctrl).</p>
-                    <p className="load-state-text">
-                        Выберите сервер в шапке — пользователи живут на нодах. Ничего не сломано:
-                        локальный awg-ctrl на этой панели просто не запущен.
-                    </p>
-                </div>
+                <LoadState
+                    title="На этом сервере нет VPN (панель без awg-ctrl)."
+                    text="Выберите сервер в шапке — пользователи живут на нодах. Ничего не сломано: локальный awg-ctrl на этой панели просто не запущен."
+                />
             )}
             {fail === 'offline' && (
-                <div className="load-state load-state--warm" role="status">
-                    <p className="load-state-title">Сервер не на связи</p>
-                    <p className="load-state-text">
-                        {users.length
-                            ? `Показан последний загруженный список${loadedAt && Date.now() - loadedAt >= 60_000 ? ` — ${timeAgo(Math.floor(loadedAt / 1000))} назад` : ''}.`
-                            : 'Список пользователей сейчас недоступен — сервер не отвечает.'}
-                    </p>
-                    <button className="btn btn--tonal" onClick={() => loadUsers(token)}>
-                        <IcoRefresh /> Повторить
-                    </button>
-                </div>
+                <LoadState
+                    tone="warm"
+                    title="Сервер не на связи"
+                    text={users.length
+                        ? `Показан последний загруженный список${loadedAt && Date.now() - loadedAt >= 60_000 ? ` — ${timeAgo(Math.floor(loadedAt / 1000))} назад` : ''}.`
+                        : 'Список пользователей сейчас недоступен — сервер не отвечает.'}
+                    actions={
+                        <button className="btn btn--tonal" onClick={() => loadUsers(token)}>
+                            <IcoRefresh /> Повторить
+                        </button>
+                    }
+                />
             )}
             {fail === 'error' && !loadedOnce && (
-                <div className="load-state" role="status">
-                    <p className="load-state-title">Не удалось загрузить список</p>
-                    <p className="load-state-text">Сервер ответил ошибкой — можно попробовать ещё раз.</p>
-                    <button className="btn btn--tonal" onClick={() => loadUsers(token)}>
-                        <IcoRefresh /> Повторить
-                    </button>
-                </div>
+                <LoadState
+                    title="Не удалось загрузить список"
+                    text="Сервер ответил ошибкой — можно попробовать ещё раз."
+                    actions={
+                        <button className="btn btn--tonal" onClick={() => loadUsers(token)}>
+                            <IcoRefresh /> Повторить
+                        </button>
+                    }
+                />
             )}
             {fail === 'error' && loadedOnce && (
                 <p className="load-note" role="status">Список не обновился — показан последний загруженный.</p>
@@ -553,7 +539,7 @@ function VpnKeysPage({ token, showMsg, refreshSignal }: SectionProps) {
                                     <span className="user-name-cell">
                                         <span className="user-name-line">
                                             <span className="user-name-text">{u.name}</span>
-                                            {u.key_gen !== serverGen && (
+                                            {serverGen && u.key_gen !== serverGen && (
                                                 <span
                                                     className="tip-wrap user-gen"
                                                     data-tip={`Ключ выдан на ${genLabel(u.key_gen)}, сервер работает на ${genLabel(serverGen)}`}
@@ -608,7 +594,7 @@ function VpnKeysPage({ token, showMsg, refreshSignal }: SectionProps) {
                             <div className="user-card-title">
                                 <span className="user-card-num">#{i + 1}</span>
                                 <span className="user-card-name">{u.name}</span>
-                                {u.key_gen !== serverGen && (
+                                {serverGen && u.key_gen !== serverGen && (
                                     <span className="chip chip--error">
                                         <span className="chip-dot" />
                                         {genLabel(u.key_gen)}
@@ -923,38 +909,10 @@ export default function UsersPage({ token, showMsg }: PageProps) {
     const [shown, setShown] = useState<AccountsView>('vpn');
     const [leaving, setLeaving] = useState(false);
     const swapTimer = useRef<number | null>(null);
-    // Геометрия подложки: одна общая пилюля, которая едет под выбранным сегментом.
-    // Считаем по фактическим прямоугольникам — сегменты разной ширины, поэтому
-    // анимируются и сдвиг, и ширина.
-    const segRef = useRef<HTMLDivElement | null>(null);
-    const [pill, setPill] = useState<{ x: number; w: number } | null>(null);
     // «Обновить» у переключателя: одна кнопка на два раздела. Счётчик — сигнал активному
     // разделу; в DOM живёт только показанный, поэтому скрытый список не перезагружается.
     const [refreshSignal, setRefreshSignal] = useState(0);
     const refreshActive = useCallback(() => setRefreshSignal(n => n + 1), []);
-
-    const measure = useCallback(() => {
-        const box = segRef.current;
-        const active = box?.querySelector<HTMLElement>('.ui-segment[aria-checked="true"]');
-        if (!box || !active) return;
-        const b = box.getBoundingClientRect();
-        const r = active.getBoundingClientRect();
-        const border = parseFloat(getComputedStyle(box).borderLeftWidth) || 0;
-        setPill({ x: r.left - b.left - border, w: r.width });
-    }, []);
-
-    // useLayoutEffect — чтобы пилюля встала на место до первой отрисовки и не «въезжала» при открытии
-    useLayoutEffect(() => { measure(); }, [view, measure]);
-
-    // Шрифты и поворот экрана меняют ширину подписей — подложка едет следом
-    useEffect(() => {
-        const box = segRef.current;
-        if (!box || typeof ResizeObserver === 'undefined') return;
-        const ro = new ResizeObserver(measure);
-        ro.observe(box);
-        box.querySelectorAll('.ui-segment').forEach(el => ro.observe(el));
-        return () => ro.disconnect();
-    }, [measure]);
 
     useEffect(() => () => { if (swapTimer.current) window.clearTimeout(swapTimer.current); }, []);
 
@@ -981,22 +939,13 @@ export default function UsersPage({ token, showMsg }: PageProps) {
     return (
         <div className="accounts">
             <div className="accounts-head">
-                <div className="accounts-seg" ref={segRef}>
-                    <span
-                        className="accounts-pill"
-                        aria-hidden="true"
-                        style={pill
-                            ? { transform: `translateX(${pill.x}px)`, width: pill.w }
-                            : { opacity: 0, width: 0 }}
-                    />
-                    <Segmented<AccountsView>
-                        className="accounts-seg-ctl"
-                        value={view}
-                        options={ACCOUNTS_VIEWS}
-                        onChange={select}
-                        ariaLabel="Раздел: VPN-ключи или мастер-ключи"
-                    />
-                </div>
+                <Segmented<AccountsView>
+                    className="accounts-seg-ctl"
+                    value={view}
+                    options={ACCOUNTS_VIEWS}
+                    onChange={select}
+                    ariaLabel="Раздел: VPN-ключи или мастер-ключи"
+                />
                 {/* Одна кнопка на оба раздела: обновляет тот, что открыт. Ширина не зависит
                     от содержимого сегментов, поэтому при переключении она не прыгает. */}
                 <button

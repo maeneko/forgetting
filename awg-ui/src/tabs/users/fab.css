@@ -39,7 +39,7 @@ LICENSE file in the root directory of this source tree.
         transform var(--motion-fast) var(--ease-standard),
         background var(--motion-fast) var(--ease-standard),
         box-shadow var(--motion-fast) var(--ease-standard);
-    animation: fab-in 180ms var(--ease-standard) both;
+    animation: motion-rise var(--motion-base) var(--ease-standard) both;
 }
 .fab:has(> svg:first-child) { padding-left: 16px; }
 @media (hover: hover) {
@@ -61,16 +61,8 @@ LICENSE file in the root directory of this source tree.
     border-radius: 50%;
     border: 2px solid color-mix(in srgb, currentColor 30%, transparent);
     border-top-color: currentColor;
-    animation: spin 0.7s linear infinite;
+    animation: motion-spin .7s linear infinite;
 }
-@keyframes fab-in {
-    from { opacity: 0; transform: translateY(8px) scale(0.96); }
-    to   { opacity: 1; transform: none; }
-}
-@keyframes spin {
-    to { transform: rotate(360deg); }
-}
-
 /* Место под кнопкой: последняя строка таблицы и кнопки действий в карточке остаются видны.
    Пустой блок в потоке страницы — проще, чем padding у фрагмента списка. */
 .fab-pad { flex: none; height: 64px; }
@@ -79,7 +71,7 @@ LICENSE file in the root directory of this source tree.
     /* Над нижней навигацией (64 px) с запасом под safe-area, справа — тоже с учётом выреза.
        Отступ тот же, что у карточек списка: правые края кнопки, карточек и «Обновить» совпадают. */
     .fab {
-        right: calc(16px + var(--safe-right));
+        right: calc(20px + var(--safe-right));
         bottom: calc(76px + var(--safe-bottom));
         width: 56px;
         padding: 0;

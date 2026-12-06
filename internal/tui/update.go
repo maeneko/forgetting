@@ -41,6 +41,17 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.setLoaded(ScreenJournal)
 		return m, nil
 
+	case recentMsg:
+		m.finish()
+		// Ошибка журнала остаётся подписью на «Обзоре», а не ошибкой экрана:
+		// последний снимок не стирается.
+		m.recentErr = msg.err
+		if msg.err == nil {
+			data := msg.data
+			m.recent = &data
+		}
+		return m, nil
+
 	case panelMsg:
 		m.finish()
 		if msg.data.Configured || m.panel == nil {
@@ -318,20 +329,9 @@ func (m Model) updateKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "down":
 		return m.moveSelection(1)
 	case "r":
-		if m.busy {
-			return m, nil
-		}
-		return m, m.startLoad(m.screen)
+		return m.refresh()
 	case "enter":
-		switch m.screen {
-		case ScreenPanel:
-			return m.showPanel()
-		case ScreenMaintenance:
-			if a, ok := m.selectedAction(); ok {
-				m.confirm = &confirmState{kind: confirmMaintenance, action: a, title: a.Title, text: a.Confirm}
-			}
-		}
-		return m, nil
+		return m.activate()
 	case "o":
 		if m.screen == ScreenPanel {
 			return m.showPanel()
@@ -363,7 +363,7 @@ func (m Model) updateKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if m.screen == ScreenRotation {
 			return m.rotationAct("resume")
 		}
-		return m, nil
+		return m.restartVPN()
 	case "k":
 		if m.screen == ScreenRotation {
 			return m.rotationAct("skip")
@@ -386,10 +386,102 @@ func (m Model) updateKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
+// activate — Enter на текущем экране. Списки выполняют выбранное действие,
+// «Обзор» запускает строку из быстрых действий, панель показывает адрес.
+func (m Model) activate() (tea.Model, tea.Cmd) {
+	switch m.screen {
+	case ScreenOverview:
+		return m.runQuick()
+	case ScreenChannels:
+		if ch, ok := m.selectedChannel(); ok {
+			if ch.Up {
+				return m.channelDown()
+			}
+			return m.channelUp()
+		}
+	case ScreenRotation:
+		return m.rotationStart()
+	case ScreenMigration:
+		return m.migrationCreate()
+	case ScreenPanel:
+		return m.showPanel()
+	case ScreenMaintenance:
+		if a, ok := m.selectedAction(); ok {
+			m.confirm = &confirmState{kind: confirmMaintenance, action: a, title: a.Title, text: a.Confirm}
+		}
+	}
+	return m, nil
+}
+
+// refresh — r на любом экране. На «Обзоре» заодно перечитывает действия,
+// чтобы доступность перезапуска не отставала от состояния сервиса.
+func (m Model) refresh() (tea.Model, tea.Cmd) {
+	if m.busy {
+		return m, nil
+	}
+	if m.screen == ScreenOverview {
+		return m, tea.Batch(
+			m.startLoad(ScreenOverview),
+			m.startLoad(ScreenMaintenance),
+			m.startLoadRecent(),
+		)
+	}
+	return m, m.startLoad(m.screen)
+}
+
+func (m Model) runQuick() (tea.Model, tea.Cmd) {
+	acts := m.quickActions()
+	if m.quickAt < 0 || m.quickAt >= len(acts) {
+		m.quickAt = 0
+	}
+	if len(acts) == 0 {
+		return m, nil
+	}
+	qa := acts[m.quickAt]
+	switch qa.kind {
+	case quickRefresh:
+		return m.refresh()
+	case quickRestart:
+		if !qa.enabled {
+			m.status = m.restartBlockedReason()
+			return m, nil
+		}
+		return m.restartVPN()
+	case quickOpen:
+		if qa.screen < ScreenOverview || qa.screen > ScreenMaintenance {
+			return m, nil
+		}
+		return m, m.switchScreen(qa.screen)
+	}
+	return m, nil
+}
+
+// restartVPN открывает подтверждение. Само действие остаётся прежним:
+// confirmMaintenance → service.Perform(ActionRestartVPN).
+func (m Model) restartVPN() (tea.Model, tea.Cmd) {
+	if !m.restartAvailable() {
+		m.status = m.restartBlockedReason()
+		return m, nil
+	}
+	a, ok := m.restartAction()
+	if !ok {
+		m.status = m.restartBlockedReason()
+		return m, nil
+	}
+	m.confirm = &confirmState{kind: confirmMaintenance, action: a, title: a.Title, text: a.Confirm}
+	return m, nil
+}
+
 // moveSelection двигает выбор внутри экрана. На экранах без списка стрелки
 // по-прежнему переключают разделы, как раньше.
 func (m Model) moveSelection(delta int) (tea.Model, tea.Cmd) {
 	switch m.screen {
+	case ScreenOverview:
+		acts := m.quickActions()
+		if len(acts) > 0 {
+			m.quickAt = clamp(m.quickAt+delta, 0, len(acts)-1)
+		}
+		return m, nil
 	case ScreenChannels:
 		if len(m.channels) > 0 {
 			m.channelAt = clamp(m.channelAt+delta, 0, len(m.channels)-1)

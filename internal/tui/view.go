@@ -9,43 +9,68 @@ import (
 )
 
 const (
-	cardPrefix = "  ┃ "
-	cardWidth  = 4
+	padX       = 2  // поля слева и справа от всего кадра
+	railWidth  = 20 // рельс разделов на широком терминале
+	colGap     = 2  // зазор между рельсом и контентом
+	detailGap  = 3  // зазор перед правой колонкой
+	factLabelW = 11 // подписи в компактном статусе
 )
 
 type layout struct {
 	railW   int
+	quickW  int
 	mainW   int
 	detailW int
 	wide    bool
+	quick   bool // отдельная колонка быстрых действий на «Обзоре»
+	detail  bool
+	width   int // доступная ширина без внешних полей
 }
 
+// layout растягивает контент на всю доступную ширину. Жёсткого потолка в 88
+// колонок нет; правая колонка появляется только там, где для выбранного
+// элемента действительно есть данные.
 func (m Model) layout() layout {
 	w := m.width
 	if w < 20 {
 		w = 20
 	}
-	l := layout{}
-	if w >= 100 {
-		l.railW = 20
+	l := layout{width: w - 2*padX}
+	if l.width < 1 {
+		l.width = 1
 	}
-	area := w - l.railW
-	l.mainW = area - cardWidth
-	if w >= 110 {
-		l.detailW = 28
-		l.mainW = area - cardWidth - l.detailW - 2 - cardWidth
-		if l.mainW < 40 {
+
+	if w >= 96 {
+		l.railW = railWidth
+	}
+
+	avail := l.width - l.railW
+	if avail < 12 {
+		avail = 12
+	}
+
+	// «Обзор» на широком терминале: рельс разделов, отдельная узкая колонка
+	// быстрых действий и основной контент правее.
+	if m.screen == ScreenOverview && w >= 120 {
+		l.quick = true
+		l.quickW = 22
+		l.mainW = avail - colGap - l.quickW - detailGap
+	} else if m.detailAvailable() && w >= 112 {
+		l.detail = true
+		l.detailW = clamp(avail/3, 26, 38)
+		l.mainW = avail - l.detailW - detailGap
+		if l.mainW < 46 {
+			l.detail = false
 			l.detailW = 0
-			l.mainW = area - cardWidth
+			l.mainW = avail
 		}
-	}
-	if l.mainW > 88 {
-		l.mainW = 88
+	} else {
+		l.mainW = avail
 	}
 	if l.mainW < 12 {
 		l.mainW = 12
 	}
-	l.wide = l.railW > 0
+	l.wide = l.railW > 0 || l.detail || l.quick
 	return l
 }
 
@@ -57,28 +82,36 @@ func (m Model) View() string {
 	switch {
 	case m.confirm != nil:
 		body := m.confirmBody()
-		if top := (m.height - len(header) - len(body) - 1) / 2; top > 0 {
+		if top := (m.height - len(header) - len(body) - 2) / 2; top > 0 {
 			body = append(make([]string, top), body...)
 		}
-		return m.frame(header, body, []string{m.cardLine(m.st.muted.Render("← → выбор · ⏎ подтвердить · Esc отмена"))})
+		return m.frame(header, body, []string{
+			m.ruleLine(),
+			strings.Repeat(" ", padX) + m.st.muted.Render("← → выбор · ⏎ подтвердить · Esc отмена"),
+		})
 	case m.targetPick != nil:
 		body := m.targetPickBody()
-		if top := (m.height - len(header) - len(body) - 1) / 2; top > 0 {
+		if top := (m.height - len(header) - len(body) - 2) / 2; top > 0 {
 			body = append(make([]string, top), body...)
 		}
-		return m.frame(header, body, []string{m.cardLine(m.st.muted.Render("↑ ↓ цель · ⏎ далее · Esc отмена"))})
+		return m.frame(header, body, []string{
+			m.ruleLine(),
+			strings.Repeat(" ", padX) + m.st.muted.Render("↑ ↓ цель · ⏎ далее · Esc отмена"),
+		})
 	case m.help:
-		return m.frame(header, m.helpBody(), []string{m.cardLine(m.st.muted.Render("Esc закрыть · ? закрыть"))})
+		return m.frame(header, m.helpBody(), []string{
+			m.ruleLine(),
+			strings.Repeat(" ", padX) + m.st.muted.Render("Esc назад · ? закрыть"),
+		})
 	default:
 		return m.frame(header, m.bodyRows(), m.footerLines())
 	}
 }
 
 func (m Model) headerLines() []string {
-	w := m.width - cardWidth
-	if w < 1 {
-		w = 1
-	}
+	l := m.layout()
+	w := l.width
+
 	brand := "Forgetting"
 	channel, version := "", ""
 	right := ""
@@ -92,67 +125,98 @@ func (m Model) headerLines() []string {
 			right = m.overview.ServerName
 		}
 	}
+
+	tabs, short := m.tabsLine(w)
 	left := m.st.accentBold.Render("◆") + " " + m.st.bold(brand)
 	if sub := joinNonEmpty(channel, version); sub != "" {
 		left += "  " + m.st.muted.Render(sub)
 	}
-	tabs, short := m.tabsLine(w)
 	if short {
 		// Вкладки сокращены — полное имя раздела остаётся в шапке.
 		left += "  " + m.st.muted.Render("· "+screenLabel(m.screen))
 	}
-	line1 := m.cardLine(twoCols(left, m.st.muted.Render(right), w))
-	line2 := m.cardLine(m.st.muted.Render(strings.Repeat("─", w)))
-	lines := []string{line1}
-	if !m.layout().wide {
-		lines = append(lines, m.cardLine(fit(tabs, w)))
+
+	lines := []string{strings.Repeat(" ", padX) + twoCols(left, m.st.muted.Render(right), w)}
+	if !l.wide {
+		lines = append(lines, strings.Repeat(" ", padX)+fit(tabs, w))
 	}
-	return append(lines, line2)
+	lines = append(lines, m.ruleLine())
+	return lines
 }
 
 func (m Model) bodyRows() []string {
 	l := m.layout()
 	main := m.contentLines()
-	detail := m.detailLines()
-	if l.detailW > 0 && len(detail) == 0 {
-		l.detailW = 0
-		l.mainW = m.width - l.railW - cardWidth
-		if l.mainW > 88 {
-			l.mainW = 88
+	var detail []string
+	if l.detail {
+		detail = m.detailLines()
+		if len(detail) == 0 {
+			l.detail = false
+			l.detailW = 0
+			l.mainW = l.width - l.railW
+			if l.mainW < 12 {
+				l.mainW = 12
+			}
 		}
 	}
 
 	if !l.wide {
 		rows := make([]string, 0, len(main))
 		for _, line := range main {
-			rows = append(rows, m.cardLine(fit(line, l.mainW)))
+			rows = append(rows, strings.Repeat(" ", padX)+fit(line, l.mainW))
 		}
 		return rows
 	}
 
-	n := max(len(main), len(detail), len(screens))
-	rows := make([]string, n)
-	rail := m.railLines(n)
+	var quick []string
+	if l.quick {
+		quick = m.actionBlockLines(l.quickW, false)
+	}
+
+	n := max(len(main), len(detail))
+	if l.railW > 0 {
+		n = max(n, len(screens))
+	}
+	if l.quick {
+		n = max(n, len(quick))
+	}
+	rows := make([]string, 0, n)
+	var rail []string
+	if l.railW > 0 {
+		rail = m.railLines(n)
+	}
 	for i := 0; i < n; i++ {
-		var line string
-		if i < len(rail) {
-			line = padRight(fit(rail[i], l.railW), l.railW)
-		} else {
-			line = strings.Repeat(" ", l.railW)
+		line := strings.Repeat(" ", padX)
+		if l.railW > 0 {
+			r := ""
+			if i < len(rail) {
+				r = rail[i]
+			}
+			line += padRight(fit(r, l.railW), l.railW) + strings.Repeat(" ", colGap)
 		}
+		if l.quick {
+			q := ""
+			if i < len(quick) {
+				q = quick[i]
+			}
+			line += padRight(fit(q, l.quickW), l.quickW) + strings.Repeat(" ", detailGap)
+		}
+
 		text := ""
 		if i < len(main) {
 			text = main[i]
 		}
-		line += cardPrefix + padRight(fit(text, l.mainW), l.mainW)
-		if l.detailW > 0 {
+		if l.detail {
+			line += padRight(fit(text, l.mainW), l.mainW)
 			d := ""
 			if i < len(detail) {
 				d = detail[i]
 			}
-			line += "  " + cardPrefix + fit(d, l.detailW)
+			line += strings.Repeat(" ", detailGap) + fit(d, l.detailW)
+		} else {
+			line += fit(text, l.mainW)
 		}
-		rows[i] = line
+		rows = append(rows, line)
 	}
 	return rows
 }
@@ -163,10 +227,11 @@ func (m Model) railLines(n int) []string {
 		if i >= n {
 			break
 		}
+		num := fmt.Sprintf("%d %s", i+1, d.label)
 		if d.screen == m.screen {
-			lines[i] = "  " + m.st.accentBold.Render("▌ ") + m.st.primaryBold.Render(d.label)
+			lines[i] = m.st.accentBold.Render("▌") + " " + m.st.primaryBold.Render(num)
 		} else {
-			lines[i] = "  " + m.st.muted.Render(d.label)
+			lines[i] = "  " + m.st.muted.Render(num)
 		}
 	}
 	return lines
@@ -175,26 +240,40 @@ func (m Model) railLines(n int) []string {
 // tabsLine собирает вкладки полными подписями, если они влезают, иначе —
 // сокращёнными. Второе значение — были ли подписи сокращены.
 func (m Model) tabsLine(w int) (string, bool) {
-	build := func(short bool) string {
+	build := func(short, numbered bool, sep string) string {
 		parts := make([]string, 0, len(screens))
-		for _, d := range screens {
+		for i, d := range screens {
 			label := d.label
 			if short {
 				label = d.short
 			}
+			if numbered {
+				label = fmt.Sprintf("%d %s", i+1, label)
+			}
 			if d.screen == m.screen {
-				parts = append(parts, m.st.accentBold.Render("▌ "+label))
+				parts = append(parts, m.st.accentBold.Render("▌")+" "+m.st.primaryBold.Render(label))
 			} else {
 				parts = append(parts, m.st.muted.Render(label))
 			}
 		}
-		return strings.Join(parts, "  ")
+		return strings.Join(parts, sep)
 	}
-	full := build(false)
-	if ansi.StringWidth(full) <= w {
-		return full, false
+	candidates := []struct {
+		short, numbered bool
+		sep             string
+	}{
+		{false, true, "  "},
+		{false, true, " "},
+		{true, true, "  "},
+		{true, false, "  "},
 	}
-	return build(true), true
+	for _, c := range candidates {
+		line := build(c.short, c.numbered, c.sep)
+		if ansi.StringWidth(line) <= w {
+			return line, c.short
+		}
+	}
+	return build(true, false, "  "), true
 }
 
 func (m Model) contentLines() []string {
@@ -217,37 +296,168 @@ func (m Model) contentLines() []string {
 	return nil
 }
 
+func (m Model) fact(label, value string) string {
+	return "  " + m.st.muted.Render(padRight(label, factLabelW)) + value
+}
+
 func (m Model) overviewLines() []string {
+	l := m.layout()
+
+	// На узком экране быстрые действия стоят под вкладками, до статуса.
+	// На широком они живут отдельной колонкой между рельсом и контентом.
+	var lines []string
+	if !l.quick {
+		lines = append(lines, m.actionBlockLines(l.mainW, true)...)
+		lines = append(lines, "")
+	}
+
 	if m.overview == nil {
 		if m.err != nil {
-			return m.errorLines("Обзор", m.err)
+			return append(lines, m.errorLines("Обзор", m.err)...)
 		}
-		return m.loadingLines("Обзор")
+		return append(lines, m.loadingLines("Обзор")...)
 	}
 	ov := m.overview
-	lines := []string{
-		m.st.bold("Обзор"),
-		"",
-		m.st.bold("Сервер"),
-		"  " + joinNonEmpty(ov.ServerName, ov.ServerIP, ov.OSName, "ядро "+orDash(ov.Kernel)),
-		"",
-		m.st.bold("Сервисы"),
-	}
+
+	st := service.StatusUnknown
 	for _, s := range ov.Services {
-		lines = append(lines, "  "+padRight(s.Name, 8)+" "+m.statusLine(s.Status, s.Detail))
+		if s.Name == "ctrl" {
+			st = s.Status
+			break
+		}
 	}
-	lines = append(lines, "",
-		m.st.bold("AmneziaWG"),
-		"  "+joinNonEmpty("модуль "+orDash(ov.Module), "tools "+orDash(ov.Tools), "поколение "+orDash(ov.Gen), fmt.Sprintf("пиров %d", ov.Peers)),
-		"",
-		m.st.bold("Панель"),
+	summary := joinNonEmpty(ov.ServerName, ov.ServerIP)
+	if summary == "" {
+		summary = ov.Role
+	}
+	lines = append(lines, "  "+m.statusLine(st, summary))
+
+	valueW := l.mainW - padX - factLabelW
+	full := m.servicesInline(ov)
+	switch {
+	case full == "":
+		lines = append(lines, m.fact("Сервисы", m.st.muted.Render("нет данных")))
+	case ansi.StringWidth(full) <= valueW:
+		lines = append(lines, m.fact("Сервисы", full))
+	default:
+		// На узкой колонке порты не влезают в одну строку. Каждый сервис
+		// остаётся отдельной строкой, а подпись занимает первую из них.
+		for i, s := range ov.Services {
+			label := "  " + strings.Repeat(" ", factLabelW)
+			if i == 0 {
+				label = m.fact("Сервисы", "")
+			}
+			lines = append(lines, label+padRight(s.Name, 6)+" "+m.statusLine(s.Status, s.Detail))
+		}
+	}
+
+	awg := joinNonEmpty(
+		"поколение "+orDash(ov.Gen),
+		fmt.Sprintf("пиров %d", ov.Peers),
+		withPrefix("модуль ", ov.Module),
+		withPrefix("tools ", ov.Tools),
 	)
+	lines = append(lines, m.fact("AmneziaWG", awg))
+
+	panel := m.st.muted.Render("не настроена · UI_PORT пуст")
 	if ov.Panel.Configured {
-		lines = append(lines, "  "+m.st.muted.Render(ov.Panel.URL))
-	} else {
-		lines = append(lines, "  "+m.st.muted.Render("не настроена (UI_PORT пуст)"))
+		panel = m.statusLine(ov.Panel.Status, ov.Panel.URL)
+	}
+	lines = append(lines, m.fact("Панель", panel))
+	lines = append(lines, "")
+	lines = append(lines, m.recentLines()...)
+	return lines
+}
+
+// actionBlockLines — «Быстрые действия»: только refresh и перезапуск.
+// showKeys=false — узкая колонка, где клавиши уже видны в нижней панели.
+func (m Model) actionBlockLines(w int, showKeys bool) []string {
+	lines := []string{m.st.bold("Быстрые действия")}
+	acts := m.quickActions()
+	for i := 0; i < len(acts); i++ {
+		lines = append(lines, m.quickActionLine(acts[i], i == m.quickAt, w, showKeys))
 	}
 	return lines
+}
+
+// recentLines — последние подключения под быстрыми действиями. Журнал здесь
+// вспомогательный: его ошибка не превращает обзор в экран ошибки.
+func (m Model) recentLines() []string {
+	lines := []string{"  " + m.st.bold("Последние подключения")}
+	switch {
+	case m.recent == nil && m.recentErr != nil:
+		return append(lines, "  "+m.st.muted.Render("журнал недоступен: "+m.recentErr.Error()))
+	case m.recent == nil:
+		return append(lines, "  "+m.st.muted.Render("загрузка…"))
+	case len(m.recent.Events) == 0:
+		return append(lines, "  "+m.st.muted.Render("пока нет событий"))
+	}
+	for _, e := range m.recent.Events {
+		line := "  " + m.localTime(e.At) + "  " + eventWord(e.Event) + "  " + who(e)
+		if e.IP != "" {
+			line += " · " + e.IP
+		}
+		if e.Event == "disconnect" {
+			var details []string
+			if e.Duration > 0 {
+				details = append(details, humanDuration(e.Duration))
+			}
+			if e.Rx+e.Tx > 0 {
+				details = append(details, fmt.Sprintf("↓ %s ↑ %s", humanBytes(e.Rx), humanBytes(e.Tx)))
+			}
+			if len(details) > 0 {
+				line += " · " + strings.Join(details, " · ")
+			}
+		}
+		lines = append(lines, line)
+	}
+	return lines
+}
+
+func (m Model) servicesInline(ov *service.Overview) string {
+	parts := make([]string, 0, len(ov.Services))
+	for _, s := range ov.Services {
+		parts = append(parts, padRight(s.Name, 5)+" "+m.statusLine(s.Status, s.Detail))
+	}
+	return strings.Join(parts, "   ")
+}
+
+func (m Model) quickActionLine(qa quickAction, selected bool, w int, showKey bool) string {
+	marker := "  "
+	label := qa.label
+	if selected {
+		marker = m.st.accentBold.Render("›") + " "
+	}
+	switch {
+	case qa.enabled && selected:
+		label = m.st.primaryBold.Render(label)
+	case qa.enabled:
+		label = m.st.bold(label)
+	default:
+		if qa.kind == quickRestart {
+			if w < 40 {
+				label = "Перезапуск: нет"
+			} else {
+				label = "Перезапуск недоступен"
+			}
+		} else {
+			label += " · недоступно"
+		}
+		label = m.st.muted.Render(label)
+	}
+	left := "  " + marker + label
+	if !showKey {
+		return fit(left, w)
+	}
+	key := qa.key
+	if !qa.enabled {
+		key = m.st.muted.Render(key)
+	} else if selected {
+		key = m.st.accentBold.Render(key)
+	} else {
+		key = m.st.muted.Render(key)
+	}
+	return twoCols(left, key, w)
 }
 
 func (m Model) channelStatus(ch service.Channel) string {
@@ -269,9 +479,10 @@ func (m Model) channelLines() []string {
 		}
 		return m.loadingLines("Каналы")
 	}
+	l := m.layout()
 	title := m.st.bold("Каналы")
 	if n := len(m.channels); n > 0 {
-		title = twoCols(title, m.st.muted.Render(fmt.Sprintf("%d", n)), m.layout().mainW)
+		title = twoCols(title, m.st.muted.Render(fmt.Sprintf("%d", n)), l.mainW)
 	}
 	lines := []string{title, ""}
 	if len(m.channels) == 0 {
@@ -284,20 +495,22 @@ func (m Model) channelLines() []string {
 	for i, ch := range m.channels {
 		marker, name := "  ", m.st.muted.Render(padRight(ch.Name, 10))
 		if i == m.channelAt {
-			marker = m.st.accentBold.Render("▌ ")
+			marker = m.st.accentBold.Render("›") + " "
 			name = m.st.primaryBold.Render(padRight(ch.Name, 10))
 		}
-		line := "  " + marker + name + "  " + m.st.muted.Render(padRight(ch.Kind, 4)) + " " +
+		row := "  " + marker + name + " " +
+			m.st.muted.Render(padRight(ch.Kind, 4)) + " " +
 			padRight(m.channelStatus(ch), 12) + " " +
-			m.st.muted.Render(padRight(fmt.Sprintf("%d", ch.ListenPort), 6)+padRight(orDash(ch.Subnet), 8)) +
-			m.st.muted.Render(fmt.Sprintf("%d п.", ch.Peers))
-		lines = append(lines, line)
+			m.st.muted.Render(fmt.Sprintf(":%d", ch.ListenPort))
+		if ch.Peers > 0 {
+			row += "  " + m.st.muted.Render(fmt.Sprintf("%d п.", ch.Peers))
+		}
+		lines = append(lines, row)
 	}
-	if !m.layout().wide {
+	if !l.detail {
 		lines = append(lines, "")
 		lines = append(lines, m.channelDetailLines()...)
 	}
-	lines = append(lines, "", "  "+m.st.muted.Render(strings.Join(m.channelHints(), " · ")))
 	return lines
 }
 
@@ -345,18 +558,6 @@ func (m Model) channelDetailLines() []string {
 	return lines
 }
 
-func (m Model) channelHints() []string {
-	var parts []string
-	if ch, ok := m.selectedChannel(); ok {
-		if ch.Up {
-			parts = append(parts, "d опустить")
-		} else {
-			parts = append(parts, "u поднять")
-		}
-	}
-	return append(parts, "r обновить")
-}
-
 func (m Model) policySummary(p *service.RotationPolicy) string {
 	if p == nil {
 		return m.st.muted.Render("не задана")
@@ -367,7 +568,7 @@ func (m Model) policySummary(p *service.RotationPolicy) string {
 	}
 	cohort := ""
 	if p.CohortTotal > 0 {
-		cohort = fmt.Sprintf(" · когорта %d/%d", p.CohortIndex+1, p.CohortTotal)
+		cohort = fmt.Sprintf(" · волна %d/%d", p.CohortIndex+1, p.CohortTotal)
 	}
 	return joinNonEmpty(state, orDash(p.Preset),
 		fmt.Sprintf("%.0f–%.0f ч", p.IntervalMin.Hours(), p.IntervalMax.Hours())) + cohort
@@ -380,11 +581,12 @@ func (m Model) rotationLines() []string {
 		}
 		return m.loadingLines("Ротация")
 	}
+	l := m.layout()
 	v := m.rotation
 	title := m.st.bold("Ротация")
 	sub := joinNonEmpty(fmt.Sprintf("сервер %d", v.ServerID), v.Channel)
 	if sub != "" {
-		title = twoCols(title, m.st.muted.Render(sub), m.layout().mainW)
+		title = twoCols(title, m.st.muted.Render(sub), l.mainW)
 	}
 	lines := []string{title, "", m.st.bold("Политики")}
 	for _, row := range []struct {
@@ -403,7 +605,7 @@ func (m Model) rotationLines() []string {
 		lines = append(lines,
 			"",
 			"  "+m.st.muted.Render(padRight("действует", 10))+" "+m.policySummary(v.Resolved),
-			"  "+m.st.muted.Render(padRight("компоненты", 10))+" "+fit(strings.Join(v.Resolved.Components, ", "), m.layout().mainW-14),
+			"  "+m.st.muted.Render(padRight("компоненты", 10))+" "+fit(strings.Join(v.Resolved.Components, ", "), max(12, l.mainW-14)),
 		)
 	}
 	if len(v.Unsupported) > 0 {
@@ -421,14 +623,13 @@ func (m Model) rotationLines() []string {
 		lines = append(lines, "  "+m.st.muted.Render("История запусков пуста."))
 	}
 	for i, r := range runs {
-		marker := "  "
-		head := m.st.muted.Render("#" + itoa(r.ID))
+		marker, head := "  ", m.st.muted.Render("#"+itoa(r.ID))
 		if i == m.rotationAt {
-			marker = m.st.accentBold.Render("▌ ")
+			marker = m.st.accentBold.Render("›") + " "
 			head = m.st.primaryBold.Render("#" + itoa(r.ID))
 		}
 		line := "  " + marker + head + "  " + padRight(m.runStateMark(r.State), 13)
-		details := []string{}
+		var details []string
 		if v.ActiveRun != nil && r.ID == v.ActiveRun.ID {
 			details = append(details, "активный")
 		}
@@ -446,11 +647,9 @@ func (m Model) rotationLines() []string {
 		}
 		lines = append(lines, line)
 	}
-	if m.rotationRun != nil && !m.layout().wide {
-		// В широком режиме прогресс живёт в правой колонке и не дублируется.
+	if m.rotationRun != nil && !l.detail {
 		lines = append(lines, "", "  "+m.st.muted.Render("прогресс")+"  "+m.rotationProgressText(m.rotationRun.Progress))
 	}
-	lines = append(lines, "", "  "+m.st.muted.Render(strings.Join(m.rotationHints(), " · ")))
 	return lines
 }
 
@@ -497,26 +696,6 @@ func (m Model) rotationDeviceLines() []string {
 	return lines
 }
 
-func (m Model) rotationHints() []string {
-	var parts []string
-	if m.rotationStartAvailable() {
-		parts = append(parts, "s запустить")
-	}
-	for _, a := range []struct {
-		key, action, label string
-	}{
-		{"p", "pause", "пауза"},
-		{"R", "resume", "продолжить"},
-		{"k", "skip", "пропустить"},
-		{"a", "abort", "прервать"},
-	} {
-		if m.rotationRunActionAvailable(a.action) {
-			parts = append(parts, a.key+" "+a.label)
-		}
-	}
-	return append(parts, "r обновить")
-}
-
 func (m Model) migrationLines() []string {
 	if m.migrations == nil {
 		if m.err != nil {
@@ -524,23 +703,23 @@ func (m Model) migrationLines() []string {
 		}
 		return m.loadingLines("Перенос")
 	}
+	l := m.layout()
 	title := m.st.bold("Перенос SEN")
 	if n := len(m.migrations); n > 0 {
-		title = twoCols(title, m.st.muted.Render(fmt.Sprintf("заданий %d", n)), m.layout().mainW)
+		title = twoCols(title, m.st.muted.Render(fmt.Sprintf("заданий %d", n)), l.mainW)
 	}
 	lines := []string{title, ""}
 	if len(m.migrations) == 0 {
 		lines = append(lines,
 			"  "+m.st.muted.Render("Заданий переноса нет."),
-			"  "+m.st.muted.Render("s создаст перенос устройств на SEN-канал."),
+			"  "+m.st.muted.Render("⏎ создаст перенос устройств на SEN-канал."),
 		)
-		lines = append(lines, "", "  "+m.st.muted.Render(strings.Join(m.migrationHints(), " · ")))
 		return lines
 	}
 	for i, j := range m.migrations {
 		marker, head := "  ", m.st.muted.Render("#"+itoa(j.ID))
 		if i == m.migrationAt {
-			marker = m.st.accentBold.Render("▌ ")
+			marker = m.st.accentBold.Render("›") + " "
 			head = m.st.primaryBold.Render("#" + itoa(j.ID))
 		}
 		line := "  " + marker + head + "  " + padRight(m.jobStateMark(j.State), 14) +
@@ -553,11 +732,10 @@ func (m Model) migrationLines() []string {
 		}
 		lines = append(lines, line)
 	}
-	if !m.layout().wide {
+	if !l.detail {
 		lines = append(lines, "")
 		lines = append(lines, m.migrationDetailLines()...)
 	}
-	lines = append(lines, "", "  "+m.st.muted.Render(strings.Join(m.migrationHints(), " · ")))
 	return lines
 }
 
@@ -610,17 +788,6 @@ func (m Model) migrationDetailLines() []string {
 	return lines
 }
 
-func (m Model) migrationHints() []string {
-	parts := []string{"s создать"}
-	if m.migrationRetryAvailable() {
-		parts = append(parts, "t повторить")
-	}
-	if m.migrationAbortAvailable() {
-		parts = append(parts, "a прервать")
-	}
-	return append(parts, "r обновить")
-}
-
 func (m Model) targetPickBody() []string {
 	width := m.layout().mainW
 	if width > 60 {
@@ -644,7 +811,7 @@ func (m Model) targetPickBody() []string {
 	pad := max(2, (m.width-width-4)/2)
 	out := make([]string, 0, len(body))
 	for _, line := range body {
-		out = append(out, strings.Repeat(" ", pad)+m.st.muted.Render("┃")+" "+fit(line, width))
+		out = append(out, strings.Repeat(" ", pad)+m.st.muted.Render("│")+" "+fit(line, width))
 	}
 	return out
 }
@@ -656,10 +823,13 @@ func (m Model) journalLines() []string {
 		}
 		return m.loadingLines("Журнал")
 	}
+	l := m.layout()
 	title := m.st.bold("Журнал")
-	if n := len(m.journal.Events); n > 0 {
-		title = twoCols(title, m.st.muted.Render(fmt.Sprintf("последние %d", n)), m.layout().mainW)
+	meta := fmt.Sprintf("последние %d", len(m.journal.Events))
+	if m.journal.KeepDays > 0 {
+		meta += fmt.Sprintf(" · хранение %d дн", m.journal.KeepDays)
 	}
+	title = twoCols(title, m.st.muted.Render(meta), l.mainW)
 	lines := []string{title, ""}
 	if len(m.journal.Events) == 0 {
 		lines = append(lines,
@@ -706,10 +876,12 @@ func (m Model) panelLines() []string {
 		)
 		return lines
 	}
-	lines = append(lines, "  "+m.statusLine(p.Status, ""), "",
-		m.st.muted.Render("Адрес"),
-	)
-	width := m.layout().mainW - 2
+	lines = append(lines, "  "+m.statusLine(p.Status, ""), "", m.st.muted.Render("  Адрес"))
+
+	width := m.layout().mainW - padX
+	if width < 12 {
+		width = 12
+	}
 	if m.panelFull {
 		for _, part := range wrapText(p.URL, width) {
 			lines = append(lines, "  "+m.st.muted.Render(part))
@@ -723,7 +895,6 @@ func (m Model) panelLines() []string {
 	} else {
 		lines = append(lines, "  "+m.st.warning.Render("⚠ секретный путь не задан"))
 	}
-	lines = append(lines, "  "+m.st.muted.Render("⏎ показать полностью · c скопировать"))
 	return lines
 }
 
@@ -734,128 +905,107 @@ func (m Model) maintenanceLines() []string {
 		}
 		return m.loadingLines("Обслуживание")
 	}
-	lines := []string{m.st.bold("Обслуживание"), ""}
+	l := m.layout()
+	title := m.st.bold("Обслуживание")
+	if n := len(m.actions); n > 0 {
+		title = twoCols(title, m.st.muted.Render(fmt.Sprintf("действий %d", n)), l.mainW)
+	}
+	lines := []string{title, ""}
 	if len(m.actions) == 0 {
 		lines = append(lines, "  "+m.st.muted.Render("Нет действий, доступных через сервисный слой."))
 		return lines
 	}
 	for i, a := range m.actions {
-		marker, title := "  ", m.st.muted.Render(a.Title)
+		marker, head := "  ", m.st.muted.Render(a.Title)
 		if i == m.actionAt {
-			marker, title = m.st.accentBold.Render("▌ "), m.st.primaryBold.Render(a.Title)
+			marker, head = m.st.accentBold.Render("›")+" ", m.st.primaryBold.Render(a.Title)
 		}
-		lines = append(lines, "  "+marker+title)
+		lines = append(lines, "  "+marker+head)
 		if a.Hint != "" {
 			lines = append(lines, "    "+m.st.muted.Render(a.Hint))
 		}
 		lines = append(lines, "")
 	}
-	lines = append(lines, m.st.muted.Render("⏎ выполнить · действие подтверждается отдельно"))
 	return lines
 }
 
-func (m Model) detailLines() []string {
-	if !m.layout().wide {
-		return nil
-	}
+func (m Model) detailAvailable() bool {
 	switch m.screen {
 	case ScreenChannels:
-		if m.channels == nil {
-			return nil
-		}
+		return len(m.channels) > 0
+	case ScreenRotation:
+		return m.rotation != nil && m.rotationRun != nil
+	case ScreenMigration:
+		return len(m.migrations) > 0
+	}
+	return false
+}
+
+func (m Model) detailLines() []string {
+	switch m.screen {
+	case ScreenChannels:
 		return m.channelDetailLines()
 	case ScreenRotation:
-		if m.rotation == nil {
-			return nil
-		}
-		if m.rotationRun == nil {
-			return []string{m.st.bold("Прогресс"), "", m.st.muted.Render("Выберите запуск стрелками.")}
-		}
-		w := m.layout().detailW - 2
-		if w < 12 {
-			w = 12
-		}
-		lines := []string{m.st.bold("Прогресс"), ""}
-		for _, part := range wrapText(m.rotationProgressText(m.rotationRun.Progress), w) {
-			lines = append(lines, part)
-		}
-		lines = append(lines, "")
-		lines = append(lines, m.rotationDeviceLines()...)
-		if m.rotationRun.Run.Error != "" {
-			lines = append(lines, "", m.st.danger.Render(m.rotationRun.Run.Error))
-		}
-		for _, note := range m.rotationRun.Run.Notes {
-			lines = append(lines, m.st.muted.Render(note))
-		}
-		return lines
+		return m.rotationDetailLines()
 	case ScreenMigration:
-		if m.migrations == nil {
-			return nil
-		}
 		return m.migrationDetailLines()
-	case ScreenOverview:
-		if m.overview == nil {
-			return nil
-		}
-		ov := m.overview
-		return []string{
-			m.st.bold("Детали"), "",
-			m.st.muted.Render("роль"), "  " + orDash(ov.Role),
-			m.st.muted.Render("адрес"), "  " + orDash(ov.ServerIP),
-			m.st.muted.Render("ОС"), "  " + orDash(ov.OSName),
-			m.st.muted.Render("ядро"), "  " + orDash(ov.Kernel),
-			"",
-			m.st.muted.Render("модуль"), "  " + orDash(ov.Module),
-			m.st.muted.Render("tools"), "  " + orDash(ov.Tools),
-			m.st.muted.Render("пиров"), "  " + fmt.Sprintf("%d", ov.Peers),
-		}
-	case ScreenJournal:
-		if m.journal == nil {
-			return nil
-		}
-		return []string{
-			m.st.bold("Хранение"), "",
-			m.st.muted.Render("дней"), "  " + fmt.Sprintf("%d", m.journal.KeepDays),
-			m.st.muted.Render("событий"), "  " + fmt.Sprintf("%d", len(m.journal.Events)),
-		}
-	case ScreenPanel:
-		if m.panel == nil {
-			return nil
-		}
-		return []string{
-			m.st.bold("Состояние"), "",
-			m.st.muted.Render("UI_PORT"), "  " + orDash(portFromURL(m.panel.URL)),
-		}
-	case ScreenMaintenance:
-		if m.actions == nil {
-			return nil
-		}
-		return []string{
-			m.st.bold("Действия"), "",
-			m.st.muted.Render("доступно"), "  " + fmt.Sprintf("%d", len(m.actions)),
-		}
 	}
 	return nil
 }
 
+func (m Model) rotationDetailLines() []string {
+	if m.rotationRun == nil {
+		return nil
+	}
+	p := m.rotationRun.Progress
+	lines := []string{m.st.bold("Прогресс"), ""}
+	for _, row := range []struct {
+		label string
+		value int
+	}{
+		{"подтверждено", p.Confirmed},
+		{"ожидает", p.Pending},
+		{"просрочено", p.Timeout},
+		{"ошибок", p.Failed},
+	} {
+		lines = append(lines, m.st.muted.Render(padRight(row.label, 12))+" "+fmt.Sprintf("%d", row.value))
+	}
+	lines = append(lines, m.st.muted.Render(padRight("всего", 12))+" "+fmt.Sprintf("%d", p.Total))
+	if p.Applied > 0 {
+		lines = append(lines, m.st.muted.Render(padRight("применено", 12))+" "+fmt.Sprintf("%d", p.Applied))
+	}
+	lines = append(lines, "")
+	lines = append(lines, m.rotationDeviceLines()...)
+	if m.rotationRun.Run.Error != "" {
+		lines = append(lines, "", m.st.danger.Render(m.rotationRun.Run.Error))
+	}
+	for _, note := range m.rotationRun.Run.Notes {
+		lines = append(lines, m.st.muted.Render(note))
+	}
+	return lines
+}
+
 func (m Model) errorLines(title string, err error) []string {
-	width := m.layout().mainW - 2
+	width := m.layout().mainW - padX
 	if width < 12 {
 		width = 12
 	}
-	lines := []string{
-		m.st.bold(title),
-		"",
-		"  " + m.st.danger.Render("✗ Не удалось получить данные"),
+	var lines []string
+	// С рельсом раздел уже назван слева — второй заголовок не дублируем.
+	if !m.layout().wide && title != "" {
+		lines = append(lines, m.st.bold(title), "")
 	}
+	lines = append(lines, "  "+m.st.danger.Render("✗ Не удалось получить данные"))
 	for _, part := range wrapText(err.Error(), width) {
 		lines = append(lines, "  "+part)
 	}
-	lines = append(lines, "", "  "+m.st.muted.Render("r повторить"))
 	return lines
 }
 
 func (m Model) loadingLines(title string) []string {
+	if m.layout().wide && title != "" {
+		return []string{"  " + m.st.muted.Render("Загрузка…")}
+	}
 	return []string{m.st.bold(title), "", "  " + m.st.muted.Render("Загрузка…")}
 }
 
@@ -886,73 +1036,192 @@ func (m Model) confirmBody() []string {
 	pad := max(2, (m.width-width-4)/2)
 	out := make([]string, 0, len(body))
 	for _, line := range body {
-		out = append(out, strings.Repeat(" ", pad)+m.st.muted.Render("┃")+" "+fit(line, width))
+		out = append(out, strings.Repeat(" ", pad)+m.st.muted.Render("│")+" "+fit(line, width))
 	}
 	return out
 }
 
 func (m Model) helpBody() []string {
-	l := m.layout()
-	lines := []string{
-		m.st.bold("Помощь"),
-		"",
-		"  ↑ ↓      выбор в списке",
-		"  ← →      раздел",
-		"  ⏎        открыть / выполнить",
-		"  1–7      раздел",
-		"  u d      поднять / опустить канал",
-		"  s        запуск ротации / перенос",
-		"  p R k a  пауза / продолжить / пропуск / прервать",
-		"  t        повторить перенос",
-		"  r        обновить",
-		"  ?        помощь",
-		"  Esc      назад",
-		"  q        выход",
+	rows := []struct{ key, text string }{
+		{"↑ ↓", "выбор в списке"},
+		{"← →", "раздел"},
+		{"1–7", "раздел"},
+		{"⏎", "открыть / выполнить"},
+		{"Esc", "назад / закрыть"},
+		{"r", "обновить"},
+		{"R", "перезапустить VPN (на «Ротации» — продолжить)"},
+		{"u d", "поднять / опустить канал"},
+		{"s", "запуск ротации / создать перенос"},
+		{"p R k a", "пауза / продолжить / пропуск / прервать"},
+		{"t", "повторить перенос"},
+		{"?", "помощь"},
+		{"q", "выход"},
+	}
+	w := m.layout().width
+	lines := []string{m.st.bold("Помощь"), ""}
+	for _, row := range rows {
+		lines = append(lines, "  "+m.st.muted.Render(padRight(row.key, 9))+row.text)
 	}
 	out := make([]string, 0, len(lines))
 	for _, line := range lines {
-		out = append(out, m.cardLine(fit(line, l.mainW)))
+		out = append(out, strings.Repeat(" ", padX)+fit(line, w))
 	}
 	return out
+}
+
+type actionHint struct {
+	key     string
+	label   string
+	enabled bool
+}
+
+func (m Model) actionHints() []actionHint {
+	nav := func(list bool) []actionHint {
+		if !list {
+			return []actionHint{{"←→", "раздел", true}}
+		}
+		if m.width >= 96 {
+			return []actionHint{{"↑↓", "выбор", true}, {"←→", "раздел", true}}
+		}
+		// На 80 колонок нижняя панель должна остаться одной строкой: стрелки
+		// вверх/вниз видны, а разделы и так подписаны цифрами сверху.
+		return []actionHint{{"↑↓", "выбор", true}}
+	}
+	last := []actionHint{{"?", "Помощь", true}, {"q", "Выход", true}}
+
+	switch m.screen {
+	case ScreenOverview:
+		var h []actionHint
+		if m.overview == nil {
+			// Списка ещё нет: не обещаем Enter и стрелки по пустому экрану.
+			h = append(h, actionHint{"r", "Обновить", true}, actionHint{"R", "недоступен", false})
+			return append(h, last...)
+		}
+		h = nav(true)
+		h = append(h, actionHint{"⏎", "открыть", true}, actionHint{"r", "Обновить", true})
+		if m.restartAvailable() {
+			h = append(h, actionHint{"R", "Перезапустить VPN", true})
+		} else {
+			h = append(h, actionHint{"R", "недоступен", false})
+		}
+		return append(h, last...)
+
+	case ScreenChannels:
+		h := nav(true)
+		if ch, ok := m.selectedChannel(); ok {
+			if ch.Up {
+				h = append(h, actionHint{"⏎", "опустить", true}, actionHint{"d", "опустить", true})
+			} else {
+				h = append(h, actionHint{"⏎", "поднять", true}, actionHint{"u", "поднять", true})
+			}
+		}
+		h = append(h, actionHint{"r", "Обновить", true})
+		return append(h, last...)
+
+	case ScreenRotation:
+		h := nav(true)
+		if m.rotationStartAvailable() {
+			h = append(h, actionHint{"⏎", "запустить", true})
+		} else {
+			h = append(h, actionHint{"⏎", "запуск недоступен", false})
+		}
+		for _, a := range []struct {
+			key, action, label string
+		}{
+			{"p", "pause", "пауза"},
+			{"R", "resume", "продолжить"},
+			{"k", "skip", "пропуск"},
+			{"a", "abort", "прервать"},
+		} {
+			if m.rotationRunActionAvailable(a.action) {
+				h = append(h, actionHint{a.key, a.label, true})
+			}
+		}
+		h = append(h, actionHint{"r", "Обновить", true})
+		return append(h, last...)
+
+	case ScreenMigration:
+		h := nav(true)
+		h = append(h, actionHint{"⏎", "создать", true})
+		if m.migrationRetryAvailable() {
+			h = append(h, actionHint{"t", "повторить", true})
+		}
+		if m.migrationAbortAvailable() {
+			h = append(h, actionHint{"a", "прервать", true})
+		}
+		h = append(h, actionHint{"r", "Обновить", true})
+		return append(h, last...)
+
+	case ScreenJournal:
+		return append(append(nav(false), actionHint{"r", "Обновить", true}), last...)
+
+	case ScreenPanel:
+		h := nav(false)
+		h = append(h, actionHint{"⏎", "показать", true}, actionHint{"c", "копировать", true},
+			actionHint{"r", "Обновить", true})
+		return append(h, last...)
+
+	case ScreenMaintenance:
+		h := nav(true)
+		h = append(h, actionHint{"⏎", "выполнить", true}, actionHint{"r", "Обновить", true})
+		return append(h, last...)
+	}
+	return append(nav(false), last...)
+}
+
+func (m Model) renderHint(h actionHint) string {
+	if !h.enabled {
+		return m.st.muted.Render(h.key + " " + h.label)
+	}
+	return m.st.accentBold.Render(h.key) + " " + h.label
+}
+
+func (m Model) actionBarLines() []string {
+	w := m.layout().width
+	const sep = "   "
+	var lines []string
+	cur, curW := "", 0
+	add := func(tok string) {
+		tw := ansi.StringWidth(tok)
+		if cur == "" {
+			cur, curW = tok, tw
+			return
+		}
+		if curW+len(sep)+tw > w {
+			lines = append(lines, strings.Repeat(" ", padX)+cur)
+			cur, curW = tok, tw
+			return
+		}
+		cur += sep + tok
+		curW += len(sep) + tw
+	}
+	for _, h := range m.actionHints() {
+		add(m.renderHint(h))
+	}
+	if cur != "" {
+		lines = append(lines, strings.Repeat(" ", padX)+cur)
+	}
+	return lines
 }
 
 func (m Model) footerLines() []string {
-	out := make([]string, 0, 3)
+	out := []string{m.ruleLine()}
+	w := m.layout().width
+	if m.busy {
+		out = append(out, strings.Repeat(" ", padX)+m.st.accent.Render("◐ обновление"))
+	}
 	if m.status != "" {
-		out = append(out, m.cardLine(m.st.muted.Render(m.status)))
+		out = append(out, strings.Repeat(" ", padX)+fit(m.st.muted.Render(m.status), w))
 	}
 	if m.err != nil {
-		out = append(out, m.cardLine(m.st.danger.Render("✗ ")+fit(m.err.Error(), m.width-cardWidth-2)))
+		out = append(out, strings.Repeat(" ", padX)+m.st.danger.Render("✗ ")+fit(m.err.Error(), w-2))
 	}
-	hint := m.hints()
-	if m.busy {
-		hint = m.st.accent.Render("◐ обновление") + "  " + hint
-	}
-	out = append(out, m.cardLine(m.st.muted.Render(hint)))
+	out = append(out, m.actionBarLines()...)
 	return out
 }
 
-func (m Model) hints() string {
-	if m.width < 90 {
-		return "↑↓ · ⏎ · 1–7 · ? · q"
-	}
-	switch m.screen {
-	case ScreenOverview:
-		return "↑↓ раздел · 1–7 · r обновить · ? помощь · q выход"
-	case ScreenChannels:
-		return "↑↓ канал · " + strings.Join(m.channelHints(), " · ") + " · ? · q"
-	case ScreenRotation:
-		return "↑↓ запуск · " + strings.Join(m.rotationHints(), " · ") + " · ? · q"
-	case ScreenMigration:
-		return "↑↓ задание · " + strings.Join(m.migrationHints(), " · ") + " · ? · q"
-	case ScreenJournal:
-		return "↑↓ раздел · r обновить · 1–7 · ? помощь · q выход"
-	case ScreenPanel:
-		return "⏎ показать · c скопировать · 1–7 · ? помощь · q выход"
-	case ScreenMaintenance:
-		return "↑↓ действие · ⏎ выполнить · 1–7 · ? помощь · q выход"
-	}
-	return "↑↓ · 1–7 · r · ? · q"
+func (m Model) ruleLine() string {
+	return strings.Repeat(" ", padX) + m.st.muted.Render(strings.Repeat("─", m.layout().width))
 }
 
 func (m Model) frame(header, body, footer []string) string {
@@ -986,8 +1255,6 @@ func (m Model) frame(header, body, footer []string) string {
 	}
 	return strings.Join(all, "\n")
 }
-
-func (m Model) cardLine(text string) string { return cardPrefix + text }
 
 func clipLines(lines []string, n int) []string {
 	if n <= 0 {
@@ -1079,6 +1346,13 @@ func orDash(s string) string {
 		return "—"
 	}
 	return s
+}
+
+func withPrefix(prefix, value string) string {
+	if strings.TrimSpace(value) == "" {
+		return ""
+	}
+	return prefix + value
 }
 
 func portFromURL(raw string) string {
