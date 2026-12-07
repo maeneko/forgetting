@@ -69,6 +69,17 @@ type linkStats struct {
 	TxErrors  float64 `json:"tx_errors"`
 }
 
+func (l *linkStats) add(o linkStats) {
+	l.RxBytes += o.RxBytes
+	l.TxBytes += o.TxBytes
+	l.RxPackets += o.RxPackets
+	l.TxPackets += o.TxPackets
+	l.RxDropped += o.RxDropped
+	l.TxDropped += o.TxDropped
+	l.RxErrors += o.RxErrors
+	l.TxErrors += o.TxErrors
+}
+
 type metricsBody struct {
 	Up    bool   `json:"up"`
 	Gen   string `json:"gen"`
@@ -208,10 +219,14 @@ func (s *Server) collectMetrics() (*metricsBody, error) {
 			s.linkCounterFor(name, "rx_errors"), s.linkCounterFor(name, "tx_errors"),
 		}
 		b.Slots = append(b.Slots, ms)
-		// Верхние поля — по-прежнему awg1: имена существующих серий не меняются.
-		if name == s.defaultSlotName() {
-			b.Up, b.Peers, b.RxBytes, b.TxBytes, b.Link = ms.Up, ms.Peers, ms.RxBytes, ms.TxBytes, ms.Link
-		}
+		// Верхние поля — сумма по всем каналам: после переезда SEN-пиров на sen0
+		// awg1 больше не отражает сервер целиком. Детализация остаётся в slots[].
+		b.Up = b.Up || ms.Up
+		b.Peers.Total += ms.Peers.Total
+		b.Peers.Online += ms.Peers.Online
+		b.RxBytes += ms.RxBytes
+		b.TxBytes += ms.TxBytes
+		b.Link.add(ms.Link)
 	}
 	b.Shaping = s.shaping.Status()
 	b.Torrent = s.torrent.Status()

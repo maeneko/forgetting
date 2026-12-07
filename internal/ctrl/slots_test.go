@@ -454,6 +454,27 @@ func TestMetricsPerSlot(t *testing.T) {
 			t.Errorf("метка slot для %s = %q, ждём %q (list: %+v)", key, got, want, b.List)
 		}
 	}
+
+	// Верхние поля — сумма по каналам: иначе после переезда мастер-ключей на sen0
+	// монитор и /api/v1/health показывают только awg1 и «онлайн» падает.
+	var total, online int
+	var rx, tx float64
+	var link linkStats
+	var up bool
+	for _, ms := range b.Slots {
+		total += ms.Peers.Total
+		online += ms.Peers.Online
+		rx += ms.RxBytes
+		tx += ms.TxBytes
+		up = up || ms.Up
+		link.add(ms.Link)
+	}
+	if b.Peers.Total != total || b.Peers.Online != online {
+		t.Errorf("верхние peers = %d/%d, ждём сумму каналов %d/%d", b.Peers.Total, b.Peers.Online, total, online)
+	}
+	if b.RxBytes != rx || b.TxBytes != tx || b.Link != link || b.Up != up {
+		t.Errorf("верхние трафик/link/up не равны сумме каналов: %+v vs rx=%v tx=%v link=%+v up=%v", b, rx, tx, link, up)
+	}
 }
 
 // diag отдаёт каналы без приватных ключей.

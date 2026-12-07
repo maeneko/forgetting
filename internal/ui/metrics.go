@@ -267,6 +267,47 @@ func (m *Metrics) scrapeServer(s serverInfo) any {
 	}
 }
 
+// slotMetric — сумма по slots[], если сервер её прислал (0.6.0+). Панель без локального
+// VPN читает ноды и складывает каналы сама; старые ctrl без slots[] отдают верхние поля.
+func slotMetric(d any, top func(any) any, slot func(any) any) float64 {
+	slots := arr(field(d, "slots"))
+	if len(slots) == 0 {
+		return metricNum(top(d))
+	}
+	var sum float64
+	for _, s := range slots {
+		sum += metricNum(slot(s))
+	}
+	return sum
+}
+
+func metricNum(v any) float64 {
+	switch n := v.(type) {
+	case float64:
+		return n
+	case int:
+		return float64(n)
+	case int64:
+		return float64(n)
+	case uint64:
+		return float64(n)
+	}
+	return 0
+}
+
+func anySlotUp(d any) bool {
+	slots := arr(field(d, "slots"))
+	if len(slots) == 0 {
+		return truthy(field(d, "up"))
+	}
+	for _, s := range slots {
+		if truthy(field(s, "up")) {
+			return true
+		}
+	}
+	return false
+}
+
 func (m *Metrics) render() string {
 	t0 := time.Now()
 	list := m.a.nodes.List()
@@ -323,19 +364,30 @@ func (m *Metrics) render() string {
 	out.add("awg_scrape_ok", "gauge", "Метрики сервера получены в этом скрейпе (1/0).", scrapeOK)
 	out.add("awg_node_info", "gauge", "Версия Forgetting и поколение AWG на сервере.", info)
 
-	out.add("awg_up", "gauge", "Интерфейс AWG поднят (1/0).", per(one(func(d any) any { return b2f(truthy(field(d, "up"))) })))
-	out.add("awg_peers", "gauge", "Пиров в интерфейсе.", per(one(func(d any) any { return or0(field(d, "peers", "total")) })))
-	out.add("awg_peers_online", "gauge", "Пиров с рукопожатием за последние 3 минуты.", per(one(func(d any) any { return or0(field(d, "peers", "online")) })))
+	out.add("awg_up", "gauge", "Хотя бы один канал AWG поднят (1/0).", per(one(func(d any) any { return b2f(anySlotUp(d)) })))
+	out.add("awg_peers", "gauge", "Пиров во всех каналах сервера.", per(one(func(d any) any {
+		return slotMetric(d, func(d any) any { return or0(field(d, "peers", "total")) }, func(s any) any { return or0(field(s, "peers", "total")) })
+	})))
+	out.add("awg_peers_online", "gauge", "Пиров во всех каналах с рукопожатием за последние 3 минуты.", per(one(func(d any) any {
+		return slotMetric(d, func(d any) any { return or0(field(d, "peers", "online")) }, func(s any) any { return or0(field(s, "peers", "online")) })
+	})))
 	// Сумма по пирам — gauge, а не counter: при удалении пира сумма уменьшается.
-	out.add("awg_peers_received_bytes", "gauge", "Принято от клиентов (их отдача), байт, сумма по пирам. Уменьшается при удалении пира.", per(one(func(d any) any { return or0(field(d, "rx_bytes")) })))
-	out.add("awg_peers_sent_bytes", "gauge", "Отправлено клиентам (их загрузка), байт, сумма по пирам. Уменьшается при удалении пира.", per(one(func(d any) any { return or0(field(d, "tx_bytes")) })))
+	out.add("awg_peers_received_bytes", "gauge", "Принято от клиентов (их отдача), байт, сумма по пирам всех каналов. Уменьшается при удалении пира.", per(one(func(d any) any {
+		return slotMetric(d, func(d any) any { return or0(field(d, "rx_bytes")) }, func(s any) any { return or0(field(s, "rx_bytes")) })
+	})))
+	out.add("awg_peers_sent_bytes", "gauge", "Отправлено клиентам (их загрузка), байт, сумма по пирам всех каналов. Уменьшается при удалении пира.", per(one(func(d any) any {
+		return slotMetric(d, func(d any) any { return or0(field(d, "tx_bytes")) }, func(s any) any { return or0(field(s, "tx_bytes")) })
+	})))
 	for _, x := range [][3]string{
 		{"rx_bytes", "receive_bytes", "байт"}, {"tx_bytes", "transmit_bytes", "байт"},
 		{"rx_packets", "receive_packets", "пакетов"}, {"tx_packets", "transmit_packets", "пакетов"},
 		{"rx_dropped", "receive_dropped", "потерянных пакетов"}, {"tx_dropped", "transmit_dropped", "потерянных пакетов"},
 		{"rx_errors", "receive_errors", "ошибок"}, {"tx_errors", "transmit_errors", "ошибок"},
 	} {
-		out.add("awg_link_"+x[1]+"_total", "counter", "Интерфейс awg1: "+x[2]+" ("+x[0]+").", per(one(func(d any) any { return or0(field(d, "link", x[0])) })))
+		key := x[0]
+		out.add("awg_link_"+x[1]+"_total", "counter", "Все каналы: "+x[2]+" ("+key+").", per(one(func(d any) any {
+			return slotMetric(d, func(d any) any { return or0(field(d, "link", key)) }, func(s any) any { return or0(field(s, "link", key)) })
+		})))
 	}
 
 	// Нагрузка хоста. CPU — счётчики секунд по режимам: доля = rate() в Prometheus.

@@ -7,7 +7,6 @@
   "icon": "rotate",
   "group": "server",
   "order": 8.5,
-  "requiresMultiNetwork": true,
   "chrome": {
     "serverBar": true,
     "restart": false

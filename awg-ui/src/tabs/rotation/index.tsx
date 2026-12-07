@@ -2290,6 +2290,20 @@ export default function RotationPage({ token, showMsg }: PageProps) {
             </div>
         );
     }
+    // Панель без локального VPN и без нод: вкладка теперь видна всегда, но запускать
+    // ротацию не на чем — честное пустое состояние вместо вечного скелетона.
+    if (serverId === null) {
+        return (
+            <div className="rot-page">
+                <div className="rot-main">
+                    <EmptyState
+                        title="Серверов пока нет"
+                        text="Добавьте ноду — ротация появится для каждого сервера в шапке."
+                    />
+                </div>
+            </div>
+        );
+    }
 
     return (
         <div className="rot-page">
