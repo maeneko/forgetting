@@ -52,6 +52,7 @@ func (a *App) netEntrypointInput(c *Ctx, e *entrypointRow) (string, int) {
 	if v, ok := o.Get2("host").(string); ok {
 		e.Host = strings.TrimSpace(v)
 	}
+	e.Host = normHost(e.Host)
 	if e.Host == "" {
 		return "адрес точки входа не задан", 400
 	}
@@ -119,15 +120,46 @@ func (a *App) netEntrypointInput(c *Ctx, e *entrypointRow) (string, int) {
 	if row == nil || !row.isRelay() {
 		return "релей не найден", 400
 	}
-	// Привязка vpn этого релея к серверу, если она есть, должна указывать на тот же канал:
-	// иначе клиент пойдёт через релей в чужую сеть.
+	publicHost := normHost(row.PublicHost.String)
+	if publicHost == "" {
+		return fmt.Sprintf("у релея «%s» не задан публичный адрес (public_host)", row.Name), 400
+	}
+	if !sameHost(e.Host, publicHost) {
+		return fmt.Sprintf("адрес точки входа должен совпадать с публичным адресом релея %s", publicHost), 400
+	}
+	// Привязка vpn этого релея к серверу и каналу должна существовать, а порт точки входа —
+	// совпадать с фактическим портом прослушивания привязки.
+	var match []relayBind
+	otherSlot := ""
 	for _, b := range a.nodes.bindsOf(e.RelayID.Int64) {
 		if b.Kind != "vpn" || !b.ServerID.Valid || b.ServerID.Int64 != e.ServerID {
 			continue
 		}
-		if b.Slot != e.Slot {
-			return fmt.Sprintf("релей привязан к каналу %s сервера #%d", b.Slot, e.ServerID), 409
+		slot := b.Slot
+		if slot == "" {
+			slot = slotDefault
 		}
+		if slot != e.Slot {
+			otherSlot = slot
+			continue
+		}
+		match = append(match, b)
+	}
+	if len(match) == 0 {
+		if otherSlot != "" {
+			return fmt.Sprintf("релей привязан к каналу %s сервера #%d", otherSlot, e.ServerID), 409
+		}
+		return fmt.Sprintf("у релея нет vpn-привязки к серверу #%d (канал %s)", e.ServerID, e.Slot), 400
+	}
+	portOK := false
+	for _, b := range match {
+		if b.Listen == int(e.Port) {
+			portOK = true
+			break
+		}
+	}
+	if !portOK {
+		return fmt.Sprintf("порт точки входа должен совпадать с портом прослушивания привязки (%d)", match[0].Listen), 400
 	}
 	return "", 0
 }
@@ -182,10 +214,7 @@ func (a *App) networksEntrypointCreate(c *Ctx) bool {
 	if msg, status := a.netEntrypointInput(c, e); msg != "" {
 		return c.Error(status, msg)
 	}
-	if err := a.sub.saveEntrypoint(e); err != nil {
-		return c.Error(400, err.Error())
-	}
-	return c.JSON(201, netEntrypointJSON(e))
+	return a.netEntrypointSave(c, e, 201)
 }
 
 // networksEntrypointUpdate — PUT /ui/networks/:server/entrypoints/:id. Тело правит
@@ -202,10 +231,43 @@ func (a *App) networksEntrypointUpdate(c *Ctx) bool {
 	if msg, status := a.netEntrypointInput(c, e); msg != "" {
 		return c.Error(status, msg)
 	}
-	if err := a.sub.saveEntrypoint(e); err != nil {
+	return a.netEntrypointSave(c, e, 200)
+}
+
+// netEntrypointSave — сохранить точку входа с инвариантом «один published на
+// server_id+slot»: другой опубликованный entrypoint требует confirm_replace и переводится
+// в draining в той же транзакции.
+func (a *App) netEntrypointSave(c *Ctx, e *entrypointRow, status int) bool {
+	confirm := c.Obj().Get2("confirm_replace") == true
+	var conflict *entrypointRow
+	err := a.tx(func(tx *sql.Tx) error {
+		if e.State == entrypointPublished {
+			others := a.sub.publishedEntrypointsQ(tx, e.ServerID, e.Slot, e.ID)
+			if len(others) > 0 {
+				if !confirm {
+					conflict = others[0]
+					return errEntrypointConflict
+				}
+				for _, o := range others {
+					if _, err := tx.Exec("UPDATE entrypoints SET state = ? WHERE id = ?", entrypointDraining, o.ID); err != nil {
+						return err
+					}
+				}
+			}
+		}
+		return a.sub.saveEntrypointQ(tx, e)
+	})
+	if err == errEntrypointConflict {
+		return c.JSON(409, jsjson.Object{
+			{Key: "error", Val: "на канале уже есть опубликованная точка входа — подтвердите замену"},
+			{Key: "old_entrypoint", Val: netEntrypointJSON(conflict)},
+			{Key: "confirm_required", Val: true},
+		})
+	}
+	if err != nil {
 		return c.Error(400, err.Error())
 	}
-	return c.JSON(200, netEntrypointJSON(e))
+	return c.JSON(status, netEntrypointJSON(e))
 }
 
 // networksEntrypointAction — POST /publish, /drain, /retire: только смена состояния.
@@ -223,6 +285,36 @@ func (a *App) networksEntrypointAction(action string) handler {
 		e, ok := a.netEntrypointOf(c, server)
 		if !ok {
 			return false
+		}
+		if state == entrypointPublished {
+			confirm := c.Obj().Get2("confirm_replace") == true
+			var conflict *entrypointRow
+			err := a.tx(func(tx *sql.Tx) error {
+				others := a.sub.publishedEntrypointsQ(tx, e.ServerID, e.Slot, e.ID)
+				if len(others) > 0 {
+					if !confirm {
+						conflict = others[0]
+						return errEntrypointConflict
+					}
+					for _, o := range others {
+						if _, err := tx.Exec("UPDATE entrypoints SET state = ? WHERE id = ?", entrypointDraining, o.ID); err != nil {
+							return err
+						}
+					}
+				}
+				return a.sub.setEntrypointStateQ(tx, e.ID, entrypointPublished)
+			})
+			if err == errEntrypointConflict {
+				return c.JSON(409, jsjson.Object{
+					{Key: "error", Val: "на канале уже есть опубликованная точка входа — подтвердите замену"},
+					{Key: "old_entrypoint", Val: netEntrypointJSON(conflict)},
+					{Key: "confirm_required", Val: true},
+				})
+			}
+			if err != nil {
+				return c.Error(404, err.Error())
+			}
+			return c.JSON(200, netEntrypointJSON(a.sub.entrypoint(e.ID)))
 		}
 		if err := a.sub.setEntrypointState(e.ID, state); err != nil {
 			return c.Error(404, err.Error())

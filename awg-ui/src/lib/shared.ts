@@ -170,18 +170,28 @@ export interface RelayInfo {
     pending:   boolean;
     last_seen: number | null;
     version?:  string | null;
+    public_host?:   string | null;   // подтверждённый публичный адрес релея (клиентский адрес, режим «через наш релей»)
+    observed_host?: string | null;   // последний IP, с которого подключался агент — подсказка для public_host
+    route_error?:   string | null;   // почему последний пуш маршрутов не прошёл проверку петель/целей
     binds?:    RelayBindInput[];
 }
 // Пересылка релея: куда и что пересылать. listen не задан — порт цели,
 // занятый другой привязкой порт панель сдвигает сама (детерминированно).
+// Для vpn цель — либо server_id (канал сервера slot), либо внешняя пара
+// target_host/target_port (только UDP, например Amnezia Cascade); server_id
+// у внешней цели необязателен.
 export interface RelayBindInput {
     kind:      'vpn' | 'hub' | 'sub' | 'ui';
-    server_id?: number;      // только для kind 'vpn'
+    server_id?: number | null;      // только для kind 'vpn'
     listen?:    number;
+    slot?:      string;             // канал сервера для vpn; пусто — awg1
+    target_host?: string | null;    // внешняя цель vpn (UDP)
+    target_port?: number | null;
 }
 // Ответ POST /ui/relays, POST /ui/relays/:id/bind и POST /ui/relays/:id/join: строка для
 // `awg-ctrl join 'awgrelay://…'` на машине релея, действует час. bind у подключённого
-// релея вместо join отдаёт pushed — привязки ушли агенту по пушу.
+// релея вместо join отдаёт pushed — привязки ушли агенту по пушу; binds — фактические
+// привязки после сохранения (listen — реально занятый порт слушателя).
 export interface RelayJoinResult {
     id:         number;
     name:       string;
@@ -189,6 +199,8 @@ export interface RelayJoinResult {
     expires_in?: number;
     pushed?:    boolean;
     note?:      string;
+    binds?:     RelayBindInput[];
+    public_host?: string | null;
 }
 
 // Блокировка BitTorrent (GET/PUT /api/torrent на awg-ctrl сервера).

@@ -1522,9 +1522,12 @@ func (s *Sub) register(c *Ctx) error {
 		}
 		rowID, _ = res.LastInsertId()
 		for _, sid := range serverIDs {
-			// Новый пир — на активном канале сервера, а не всегда на awg1.
-			if _, err := tx.Exec("INSERT OR IGNORE INTO device_peers (device_id, server_id, slot) VALUES (?, ?, ?)",
-				rowID, sid, s.activeSlotQ(tx, int64(sid))); err != nil {
+			// Новый пир — на активном канале сервера, а не всегда на awg1; единственная
+			// published-точка входа канала наследуется сразу.
+			active := s.activeSlotQ(tx, int64(sid))
+			ep := s.defaultEntrypointID(tx, int64(sid), active)
+			if _, err := tx.Exec("INSERT OR IGNORE INTO device_peers (device_id, server_id, slot, entrypoint_id) VALUES (?, ?, ?, ?)",
+				rowID, sid, active, ep); err != nil {
 				return err
 			}
 		}

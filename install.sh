@@ -7,9 +7,10 @@
 #   bash <(curl -Ls https://raw.githubusercontent.com/maeneko/forgetting/main/install.sh)
 # Поверх установки — меню: обновить, переустановить, удалить. Параметры (ROLE, JOIN, AWG_GEN,
 # AWG_PORT, AWG_MTU, SEN_NETWORK, SEN_PORT, SEN_SUBNET, UI_PREFIX, UNINSTALL…) задаются
-# окружением — таблица в README, «Параметры установщика».
+# окружением или флагами (--role, --join, --auto; полный список — install.sh --help);
+# таблица в README, «Параметры установщика».
 #
-# Порядок файла: помощники вывода → константы → функции → сценарий (с «Сценарий» ниже).
+# Порядок файла: флаги → помощники вывода → константы → функции → сценарий (с «Сценарий» ниже).
 
 set -euo pipefail
 
@@ -18,6 +19,88 @@ set -euo pipefail
 case "${BASH_SOURCE[0]:-}" in
     */awg-install-[0-9]*.sh) rm -f -- "${BASH_SOURCE[0]}" ;;
 esac
+
+# ── Флаги командной строки ────────────────────────────────────────────────────
+# Короткие псевдонимы переменных окружения для запуска
+#   bash <(curl -Ls …/install.sh) --role node --join 'awgjoin://…' --auto
+# Без флагов всё работает как раньше — вопросы, меню и параметры из окружения.
+usage() {
+    cat <<'EOF'
+Forgetting — установка панели управления VPN и серверов AmneziaWG.
+
+Запуск от root:
+  bash <(curl -Ls https://raw.githubusercontent.com/maeneko/forgetting/main/install.sh) [флаги]
+
+Без флагов установщик задаёт вопросы и показывает меню. Флаг --auto отключает вопросы:
+необязательные значения берутся по умолчанию, обязательные задаются явно (--role, а для
+node и relay — ещё --join). Параметры без флагов задаются переменными окружения —
+полная таблица в README, раздел «Параметры установщика».
+
+Флаги:
+  -h, --help               эта справка
+  -y, --auto               без вопросов; ошибка, если не хватает обязательного значения
+  --role РОЛЬ              standalone | core | node | relay
+  --join СТРОКА            awgjoin://… (node) или awgrelay://… (relay)
+  --action ДЕЙСТВИЕ        update | reinstall | uninstall — без меню
+  --uninstall              удалить без меню и подтверждения (UNINSTALL=y)
+  --server-name ИМЯ        имя VPN-сервера (SERVER_NAME)
+  --awg-port N             UDP-порт VPN (AWG_PORT)
+  --awg-mtu N              MTU туннеля 1280–1500 (AWG_MTU)
+  --sen-network y|n        готовить канал sen0 (SEN_NETWORK)
+  --sen-port N             UDP-порт sen0 (SEN_PORT)
+  --sen-subnet N           октет подсети 10.N.0.0/16 (SEN_SUBNET)
+  --ui-port N              порт панели (UI_PORT)
+  --ui-user ЛОГИН          логин панели (UI_USER)
+  --ui-pass ПАРОЛЬ         пароль панели (UI_PASS)
+  --ui-prefix ПУТЬ|off     секретный путь панели (UI_PREFIX)
+  --sub-port N             порт подписки sen:// (SUB_PORT)
+  --sub-tls on|off         HTTPS подписки sen:// (SUB_TLS)
+  --node-port N            порт приёма нод (NODE_PORT)
+  --mtg 1|0                ставить ли mtg — MTProto-прокси для Telegram (MTG)
+  --mtg-version ВЕРСИЯ     версия mtg (MTG_VERSION)
+
+Значение можно писать и через «=»: --role=node. Переменные окружения (работают без флагов):
+ROLE, JOIN, ACTION, UNINSTALL, AUTO, AWG_GEN, AWG_PIN, AWG_PORT, AWG_MTU, SEN_NETWORK,
+SEN_PORT, SEN_SUBNET, UI_PORT, UI_USER, UI_PASS, UI_PREFIX, SERVER_NAME, SUB_PORT,
+SUB_TLS, NODE_PORT, MTG, MTG_VERSION, AMNEZIA_PPA_SUITE, REPO_BASE, REPO_FALLBACK,
+ARCHIVE_URL, AWG_LOCAL_TARBALL, BRAND, CHANNEL — см. README.
+
+Примеры:
+  # новая нода без вопросов
+  bash <(curl -Ls …/install.sh) --role node --join 'awgjoin://…' --server-name de-2 --auto
+  # панель + VPN с фиксированными портами и без mtg
+  bash <(curl -Ls …/install.sh) --role standalone --ui-port 8443 --awg-port 51820 --mtg 0 --auto
+  # обновить существующую установку (вопросов нет; устаревшая версия — понятная ошибка)
+  bash <(curl -Ls …/install.sh) --action update --auto
+EOF
+}
+arg_fail() { echo "install.sh: $*" >&2; echo "Справка: install.sh --help" >&2; exit 2; }
+auto() { [[ "${AUTO:-}" =~ ^([Yy]|yes|1)$ ]]; }
+
+while [[ $# -gt 0 ]]; do
+    _flag_arg="$1"; shift
+    _flag_has_val=0; _flag_val=""
+    if [[ "$_flag_arg" == --*=* ]]; then
+        _flag_val="${_flag_arg#*=}"; _flag_arg="${_flag_arg%%=*}"; _flag_has_val=1
+    fi
+    case "$_flag_arg" in
+        -h|--help) usage; exit 0 ;;
+        -y|--auto) AUTO="y"; continue ;;
+        --uninstall) UNINSTALL="y"; continue ;;
+        --role|--join|--action|--server-name|--awg-port|--awg-mtu|\
+        --sen-network|--sen-port|--sen-subnet|--ui-port|--ui-user|--ui-pass|\
+        --ui-prefix|--sub-port|--sub-tls|--node-port|--mtg|--mtg-version)
+            if [[ "$_flag_has_val" == 0 ]]; then
+                [[ $# -gt 0 ]] || arg_fail "$_flag_arg: нужно значение"
+                _flag_val="$1"; shift
+            fi
+            _flag_var=$(printf '%s' "${_flag_arg#--}" | tr 'a-z-' 'A-Z_')
+            printf -v "$_flag_var" '%s' "$_flag_val"
+            ;;
+        *) arg_fail "неизвестный флаг: $_flag_arg" ;;
+    esac
+done
+unset _flag_arg _flag_has_val _flag_val _flag_var
 
 # Цвета — настоящие ESC-символы ($'…'), а не '\033' строкой: так они работают и в echo -e,
 # и в приглашениях read -p. ACC — фиолетовый акцент панели (design.md). Без терминала
@@ -149,10 +232,15 @@ ask() {
 }
 
 # ask_def VAR "вопрос" ПО_УМОЛЧАНИЮ [secret] — спросить, только если VAR не задана окружением;
-# пустой ответ — значение по умолчанию.
+# пустой ответ — значение по умолчанию. В авторежиме (AUTO=y / --auto) вопрос пропускается:
+# сразу берётся значение по умолчанию, как при нажатии Enter.
 ask_def() {
     local __v="$1"
     [[ -n "${!__v:-}" ]] && return 0
+    if auto; then
+        printf -v "$__v" '%s' "$3"
+        return 0
+    fi
     ask "$__v" "$2" "${4:-}"
     [[ -n "${!__v}" ]] || printf -v "$__v" '%s' "$3"
 }
@@ -188,7 +276,7 @@ trap 'exec >&- 2>&-; wait "$LOG_PID" 2>/dev/null || true; exec 3>&-
 # ⚠️ Дублирует .env из репозитория: установщик собирает URL релиза и печатает
 # баннер ДО того, как архив с .env скачан, поэтому взять их оттуда не может.
 # При бампе версии правь оба места.
-VERSION="0.6.1.1"
+VERSION="0.6.2"
 CHANNEL="${CHANNEL:-Beta}"
 
 # Откуда брать архив и как называется продукт. По умолчанию — релизы на GitHub; источник
@@ -378,14 +466,15 @@ uninstall_all() {
                   echo -e "    ${DIM}Подключённые к этой панели ноды останутся без панели — их VPN продолжит работать.${NC}" ;;
     esac
     echo
-    if [[ ! "${UNINSTALL:-}" =~ ^([Yy]|yes|1)$ ]]; then
+    # В авторежиме подтверждение не спрашиваем: удаление запрошено явно (--action uninstall).
+    if [[ ! "${UNINSTALL:-}" =~ ^([Yy]|yes|1)$ ]] && ! auto; then
         ask CONFIRM "Для подтверждения введи «удалить»: "
         [[ "$CONFIRM" == "удалить" ]] || fail "Отменено — ничего не тронуто"
     fi
 
     # Копия данных — по умолчанию да: без неё выданные ключи не восстановить.
     if [[ -d "$AMNEZIA_DIR" || -f "$PROJECT/cli/cli.env" ]]; then
-        ask KEEP_BACKUP "Сохранить копию данных (пользователи, ключи, cli.env) в /root? [Y/n]: "
+        auto || ask KEEP_BACKUP "Сохранить копию данных (пользователи, ключи, cli.env) в /root? [Y/n]: "
         if [[ "${KEEP_BACKUP:-y}" =~ ^[Yy]$ ]]; then
             local bak items=()
             bak="/root/forgetting-backup-$(date +%Y%m%d-%H%M%S).tar.gz"
@@ -498,7 +587,7 @@ uninstall_all() {
 
     if dpkg -s amneziawg &>/dev/null || dpkg -s amneziawg-tools &>/dev/null; then
         echo
-        ask DROP_AWG "Удалить и AmneziaWG (пакеты, модуль ядра, репозиторий)? [y/N]: "
+        auto || ask DROP_AWG "Удалить и AmneziaWG (пакеты, модуль ядра, репозиторий)? [y/N]: "
         if [[ "${DROP_AWG:-n}" =~ ^[Yy]$ ]]; then
             run apt-mark unhold amneziawg amneziawg-dkms amneziawg-tools || true
             rmmod amneziawg 2>/dev/null || true
@@ -1270,12 +1359,18 @@ elif [[ -n "$ACTION" ]]; then
     esac
     if [[ "$OUTDATED" == "y" && "$INSTALL_MODE" != "uninstall" ]]; then
         outdated_card
+        # Сброс всех ключей в авторежиме не делаем: устаревшую установку сначала нужно
+        # осознанно переустановить вручную (без --auto).
+        if auto; then
+            fail "Автоустановка: установлена устаревшая версия ${PREV_VERSION:-(неизвестна)} — её нельзя обновить или переустановить с сохранением данных. Запусти установщик без --auto (полная переустановка сотрёт ключи) или удали: --action uninstall."
+        fi
         ask WIPE_YN "Переустановить с удалением всех ключей? [y/N]: "
         [[ "${WIPE_YN:-n}" =~ ^[Yy]$ ]] || { echo "  Отменено — ничего не изменено."; exit 0; }
         INSTALL_MODE="fresh"; WIPE="y"
     fi
 elif [[ -d "$PROJECT" && "$OUTDATED" == "y" ]]; then
     outdated_card
+    auto && fail "Автоустановка: установлена устаревшая версия ${PREV_VERSION:-(неизвестна)} — нужна полная переустановка вручную (без --auto) или удаление: --action uninstall."
     echo -e "    ${ACC}${BLD}1${NC}  Переустановить   ${DIM}с удалением всех ключей и данных${NC}"
     echo -e "    ${ACC}${BLD}2${NC}  Удалить          ${DIM}полностью: сервисы, данные, правила фаервола, по желанию AmneziaWG${NC}"
     ask INST_CHOICE "Выбери [1/2, Enter — отменить]: "
@@ -1291,7 +1386,7 @@ elif [[ -d "$PROJECT" ]]; then
     echo -e "    ${ACC}${BLD}1${NC}  Обновить         ${DIM}до ${VERSION}; настройки, пользователи и роль сохранятся${NC}"
     echo -e "    ${ACC}${BLD}2${NC}  Переустановить   ${DIM}с нуля; данные можно будет сохранить${NC}"
     echo -e "    ${ACC}${BLD}3${NC}  Удалить          ${DIM}полностью: сервисы, данные, правила фаервола, по желанию AmneziaWG${NC}"
-    ask INST_CHOICE "Выбери [1–3, Enter — 1]: "
+    auto || ask INST_CHOICE "Выбери [1–3, Enter — 1]: "
     case "${INST_CHOICE:-1}" in
         1) INSTALL_MODE="update" ;;
         2) INSTALL_MODE="fresh" ;;
@@ -1340,21 +1435,28 @@ if [[ "$INSTALL_MODE" == "update" ]]; then
     fi
     ROLE="${PREV_ROLE:-standalone}"
 elif [[ -z "$ROLE" ]]; then
-    case "$PREV_ROLE" in node) ROLE_DEF=3 ;; core) ROLE_DEF=2 ;; relay) ROLE_DEF=4 ;; *) ROLE_DEF=1 ;; esac
-    echo
-    echo -e "  ${BLD}Роль сервера${NC}"
-    echo -e "    ${ACC}${BLD}1${NC}  Панель + VPN    ${DIM}самостоятельный сервер; к нему можно подключать ноды${NC}"
-    echo -e "    ${ACC}${BLD}2${NC}  Только панель   ${DIM}без VPN на этой машине; серверы подключаются нодами${NC}"
-    echo -e "    ${ACC}${BLD}3${NC}  Нода            ${DIM}VPN без панели; подключается к уже установленной${NC}"
-    echo -e "    ${ACC}${BLD}4${NC}  Релей           ${DIM}только пересылка: без VPN и панели (экспериментальная)${NC}"
-    ask ROLE_CHOICE "Выбери [1–4, Enter — ${ROLE_DEF}]: "
-    case "${ROLE_CHOICE:-$ROLE_DEF}" in
-        1) ROLE="standalone" ;;
-        2) ROLE="core" ;;
-        3) ROLE="node" ;;
-        4) ROLE="relay" ;;
-        *) fail "Неверный выбор: введи 1, 2, 3 или 4" ;;
-    esac
+    if auto; then
+        # При переустановке роль по умолчанию прежняя (как Enter в меню); на чистой машине
+        # роль — обязательный параметр.
+        [[ -n "$PREV_ROLE" ]] || fail "Автоустановка: не задана роль — укажи --role standalone|core|node|relay (или ROLE=…)"
+        ROLE="$PREV_ROLE"
+    else
+        case "$PREV_ROLE" in node) ROLE_DEF=3 ;; core) ROLE_DEF=2 ;; relay) ROLE_DEF=4 ;; *) ROLE_DEF=1 ;; esac
+        echo
+        echo -e "  ${BLD}Роль сервера${NC}"
+        echo -e "    ${ACC}${BLD}1${NC}  Панель + VPN    ${DIM}самостоятельный сервер; к нему можно подключать ноды${NC}"
+        echo -e "    ${ACC}${BLD}2${NC}  Только панель   ${DIM}без VPN на этой машине; серверы подключаются нодами${NC}"
+        echo -e "    ${ACC}${BLD}3${NC}  Нода            ${DIM}VPN без панели; подключается к уже установленной${NC}"
+        echo -e "    ${ACC}${BLD}4${NC}  Релей           ${DIM}только пересылка: без VPN и панели (экспериментальная)${NC}"
+        ask ROLE_CHOICE "Выбери [1–4, Enter — ${ROLE_DEF}]: "
+        case "${ROLE_CHOICE:-$ROLE_DEF}" in
+            1) ROLE="standalone" ;;
+            2) ROLE="core" ;;
+            3) ROLE="node" ;;
+            4) ROLE="relay" ;;
+            *) fail "Неверный выбор: введи 1, 2, 3 или 4" ;;
+        esac
+    fi
 fi
 [[ "$ROLE" =~ ^(standalone|core|node|relay)$ ]] || fail "ROLE должен быть standalone, core, node или relay (задано: $ROLE)"
 case "$ROLE" in
@@ -1574,7 +1676,7 @@ elif [[ "$ROLE" == "core" ]]; then
     if [[ -f "$UI_DB_FILE" ]]; then
         echo
         warn "Найдены данные панели: $UI_DB_FILE"
-        ask KD "Сохранить серверы, ключи API и мастер-ключи? [Y/n]: "
+        auto || ask KD "Сохранить серверы, ключи API и мастер-ключи? [Y/n]: "
         [[ "${KD:-y}" =~ ^[Yy]$ ]] && KEEP_DATA="y"
     fi
 elif [[ -f "$DB_FILE" || -f "$PRIV_KEY_FILE" ]]; then
@@ -1584,7 +1686,7 @@ elif [[ -f "$DB_FILE" || -f "$PRIV_KEY_FILE" ]]; then
     [[ -f "$PRIV_KEY_FILE" ]] && echo "    ключ сервера:       $PRIV_KEY_FILE"
 
     if [[ -f "$DB_FILE" && -f "$PRIV_KEY_FILE" && -f "$PUB_KEY_FILE" ]]; then
-        ask KD "Сохранить пользователей и ключ сервера? [Y/n]: "
+        auto || ask KD "Сохранить пользователей и ключ сервера? [Y/n]: "
         [[ "${KD:-y}" =~ ^[Yy]$ ]] && KEEP_DATA="y"
     else
         warn "Для сохранения нужны и база, и оба ключа сервера — часть отсутствует."
@@ -1625,7 +1727,7 @@ if [[ "$HAS_PANEL" == 1 ]]; then
 
     SUB_TLS="${SUB_TLS:-$(keep SUB_TLS)}"
     if [[ -z "$SUB_TLS" ]]; then
-        ask ST "Подписка sen:// по HTTPS (самоподписанный сертификат, домен не нужен)? [Y/n]: "
+        auto || ask ST "Подписка sen:// по HTTPS (самоподписанный сертификат, домен не нужен)? [Y/n]: "
         [[ "${ST:-y}" =~ ^[Nn]$ ]] && SUB_TLS="off" || SUB_TLS="on"
     fi
     [[ "$SUB_TLS" == "on" ]] || SUB_TLS="off"
@@ -1639,7 +1741,7 @@ if [[ "$HAS_PANEL" == 1 ]]; then
             DEF=$(gen_tcp_port "$UI_PORT" "$SUB_PORT")
             ask_def NODE_PORT "Порт для подключения нод [$DEF]: " "$DEF"
         else
-            ask NODE_PORT "Порт для подключения нод (Enter — не принимать ноды, «+» — случайный): "
+            auto || ask NODE_PORT "Порт для подключения нод (Enter — не принимать ноды, «+» — случайный): "
             [[ "$NODE_PORT" == "+" ]] && NODE_PORT=$(gen_tcp_port "$UI_PORT" "$SUB_PORT")
         fi
     fi
@@ -1687,7 +1789,7 @@ if [[ "$ROLE" == "node" || "$ROLE" == "relay" ]]; then
     # Переустановка: подключение уже настроено и ключ на месте — можно не перевыписывать
     # строку, а оставить прежнюю привязку к панели.
     if [[ -z "$JOIN" && "$WIPE" != "y" && ( "$PREV_ROLE" == "node" || "$PREV_ROLE" == "relay" ) && -n "$(prev_val CORE_HOST)" && -f "$NODE_KEY_FILE" ]]; then
-        ask KJ "Оставить подключение к панели $(prev_val CORE_HOST):$(prev_val CORE_PORT) ($ROLE_LABEL #$(prev_val NODE_ID))? [Y/n]: "
+        auto || ask KJ "Оставить подключение к панели $(prev_val CORE_HOST):$(prev_val CORE_PORT) ($ROLE_LABEL #$(prev_val NODE_ID))? [Y/n]: "
         if [[ "${KJ:-y}" =~ ^[Yy]$ ]]; then
             CORE_HOST="$(prev_val CORE_HOST)"; CORE_PORT="$(prev_val CORE_PORT)"
             CORE_PIN="$(prev_val CORE_PIN)";   NODE_ID="$(prev_val NODE_ID)"
@@ -1696,6 +1798,12 @@ if [[ "$ROLE" == "node" || "$ROLE" == "relay" ]]; then
     fi
     if [[ -z "$CORE_HOST" ]]; then
         if [[ -z "$JOIN" ]]; then
+            if auto; then
+                if [[ "$ROLE" == "relay" ]]; then
+                    fail "Автоустановка: для релея нужна строка подключения — укажи --join 'awgrelay://…' (или JOIN=…)"
+                fi
+                fail "Автоустановка: для ноды нужна строка подключения — укажи --join 'awgjoin://…' (или JOIN=…)"
+            fi
             if [[ "$ROLE" == "relay" ]]; then
                 ask JOIN "Строка подключения к панели (awgrelay://…): "
             else
@@ -1774,7 +1882,7 @@ card_line "$ACC" "${DIM}Каталог        ${NC} ${DIM}$PROJECT${NC}"
 card_line "$ACC"
 echo
 
-ask YN "Продолжить? [Y/n]: "
+auto || ask YN "Продолжить? [Y/n]: "
 [[ "${YN:-y}" =~ ^[Nn]$ ]] && { echo "  Отменено."; exit 0; }
 
 # Переустановка: прежние процессы и каталог убираем только после подтверждения — отказ на
@@ -1946,7 +2054,7 @@ download_extract
 
 # mtg — по вопросу: нужен только для Telegram-прокси из панели, VPN работает и без него.
 if [[ -z "$MTG" ]]; then
-    ask MTG "Установить mtg — MTProto-прокси для Telegram из панели? [Y/n]: "
+    auto || ask MTG "Установить mtg — MTProto-прокси для Telegram из панели? [Y/n]: "
 fi
 install_mtg
 

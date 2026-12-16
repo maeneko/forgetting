@@ -31,6 +31,7 @@ LICENSE file in the root directory of this source tree.
 .relay-list {
     display: grid;
     grid-template-columns: minmax(0, 1fr);
+    align-items: start;
     gap: 12px;
     min-width: 0;
 }
@@ -148,13 +149,18 @@ LICENSE file in the root directory of this source tree.
 .relay-bind {
     display: grid;
     grid-template-columns: 78px minmax(0, 1fr) auto;
+    grid-template-areas:
+        "kind target port"
+        ".    act    act";
     align-items: center;
-    gap: 8px;
+    gap: 2px 8px;
     min-height: 32px;
-    padding: 4px 0;
+    padding: 6px 0;
 }
 .relay-bind + .relay-bind { border-top: 0.5px solid var(--outline-variant); }
 .relay-kind {
+    grid-area: kind;
+    align-self: center;
     font-size: var(--body-small-size); line-height: var(--body-small-line);
     font-weight: var(--weight-medium);
     color: var(--on-secondary-container);
@@ -168,6 +174,7 @@ LICENSE file in the root directory of this source tree.
     text-overflow: ellipsis;
 }
 .relay-bind-target {
+    grid-area: target;
     display: flex;
     align-items: center;
     flex-wrap: wrap;
@@ -184,11 +191,49 @@ LICENSE file in the root directory of this source tree.
 }
 .relay-bind-flag { padding: 1px 8px; }
 .relay-bind-port {
+    grid-area: port;
     font-family: var(--mono);
     font-size: var(--body-small-size); line-height: var(--body-small-line);
     color: var(--on-surface-variant);
     font-variant-numeric: tabular-nums;
     white-space: nowrap;
+}
+/* Действие привязки — тихая текстовая кнопка под целью: не тянет на себя вес статуса */
+.relay-bind-act-row {
+    grid-area: act;
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+    min-width: 0;
+}
+.relay-bind-act {
+    display: inline-flex;
+    align-items: center;
+    min-height: 28px;
+    padding: 0 8px;
+    margin-left: -8px;
+    border: 0;
+    border-radius: var(--shape-full);
+    background: transparent;
+    color: var(--primary);
+    font-family: var(--font);
+    font-size: var(--body-small-size); line-height: var(--body-small-line);
+    font-weight: var(--weight-medium);
+    cursor: pointer;
+    transition: background var(--motion-fast) var(--ease-standard), color var(--motion-fast) var(--ease-standard);
+}
+.relay-bind-act:hover { background: var(--primary-container); color: var(--on-primary-container); }
+.relay-bind-act[aria-disabled="true"] { color: var(--disabled-content); cursor: default; }
+.relay-bind-act[aria-disabled="true"]:hover { background: transparent; color: var(--disabled-content); }
+/* Подсказка у действия: ширина по содержимому и перенос строк, чтобы не уезжала за карточку */
+.relay-bind-tip.tip-wrap { width: auto; }
+.relay-bind-tip::after {
+    white-space: normal;
+    width: max-content;
+    max-width: 240px;
+    text-align: left;
+    border-radius: var(--shape-medium);
 }
 .relay-binds-empty {
     margin: 0;
@@ -341,36 +386,130 @@ LICENSE file in the root directory of this source tree.
 }
 .relay-cmd-copy { align-self: center; }
 
-/* ── Редактор привязок ────────────────────────────────────────────────────── */
-.relay-editor { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
-.relay-editor-head,
-.relay-bind-row {
-    display: grid;
-    grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr) 112px 36px;
-    gap: 8px;
-    align-items: center;
+/* ── Адрес релея, предупреждения и ошибка маршрутов ───────────────────────── */
+.relay-addr {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
     min-width: 0;
-}
-.relay-editor-head {
     font-size: var(--body-small-size); line-height: var(--body-small-line);
     color: var(--on-surface-variant);
 }
-.relay-editor-head > span:last-child { visibility: hidden; }
-.relay-bind-rows { display: flex; flex-direction: column; gap: 8px; }
-.relay-edit-field { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
-.relay-edit-label { display: none; font-size: var(--body-small-size); line-height: var(--body-small-line); color: var(--on-surface-variant); }
-.relay-edit-static {
+.relay-addr-row {
+    margin: 0;
     display: flex;
-    align-items: center;
-    height: 40px;
-    padding: 0 16px;
-    font-size: var(--body-medium-size); line-height: var(--body-medium-line);
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 4px 8px;
+    min-width: 0;
+}
+.relay-addr-label { color: var(--on-surface-variant); }
+.relay-addr-value {
+    font-family: var(--mono);
+    font-size: var(--body-small-size); line-height: var(--body-small-line);
+    color: var(--on-surface);
+    overflow-wrap: anywhere;
+}
+.relay-addr-obs { color: var(--on-surface-variant); overflow-wrap: anywhere; }
+.relay-addr-obs code { font-family: var(--mono); }
+.relay-warn {
+    margin: 0;
+    padding: 8px 12px;
+    border-radius: var(--shape-medium);
+    background: var(--tertiary-container);
+    color: var(--on-tertiary-container);
+    font-size: var(--body-small-size); line-height: var(--body-small-line);
+    overflow-wrap: anywhere;
+}
+.relay-warn--soft {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    background: var(--surface-container);
     color: var(--on-surface-variant);
-    border: 1px dashed var(--outline);
-    border-radius: var(--shape-full);
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
+}
+.relay-warn--soft p { margin: 0; }
+.relay-route-err {
+    margin: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    padding: 8px 12px;
+    border-radius: var(--shape-medium);
+    background: var(--error-container);
+    color: var(--on-error-container);
+    font-size: var(--body-small-size); line-height: var(--body-small-line);
+    overflow-wrap: anywhere;
+}
+.relay-route-err-title { font-weight: var(--weight-medium); }
+
+/* ── Редактор привязок ────────────────────────────────────────────────────── */
+.relay-editor { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.relay-bind-rows { display: flex; flex-direction: column; gap: 8px; }
+/* Привязка — мини-карточка: подписи у полей видны на всех ширинах */
+.relay-bind-row {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    min-width: 0;
+    padding: 12px;
+    background: var(--surface-container-lowest);
+    border: 1px solid var(--outline-variant);
+    border-radius: var(--shape-large);
+}
+.relay-bind-line {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-end;
+    gap: 8px;
+    min-width: 0;
+}
+.relay-edit-field { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.relay-edit-label {
+    display: block;
+    font-size: var(--body-small-size); line-height: var(--body-small-line);
+    color: var(--on-surface-variant);
+}
+.relay-bind-line .relay-edit-kind   { flex: 1 1 170px; }
+.relay-bind-line .relay-edit-slot   { flex: 0 0 92px; }
+.relay-bind-line .relay-edit-listen { flex: 0 0 116px; }
+.relay-bind-line .relay-bind-del    { flex: 0 0 auto; align-self: flex-end; }
+.relay-bind-sub {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-end;
+    gap: 8px;
+    min-width: 0;
+    padding-top: 10px;
+    border-top: 0.5px dashed var(--outline-variant);
+}
+.relay-edit-mode { flex: 0 0 auto; }
+.relay-field .ui-segmented,
+.relay-edit-mode .ui-segmented { align-self: flex-start; }
+.relay-edit-target { flex: 1 1 170px; }
+.relay-edit-host   { flex: 1 1 140px; }
+.relay-edit-tport  { flex: 0 0 100px; }
+/* Внешняя цель: необязательный сервер и пояснение в одной строке, чтобы карточка не росла */
+.relay-bind-extra {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px 12px;
+    min-width: 0;
+}
+.relay-edit-srvopt { flex: 1.2 1 220px; max-width: 280px; }
+.relay-target-warn {
+    flex: 1 1 180px;
+    margin: 0;
+    font-size: var(--body-small-size); line-height: var(--body-small-line);
+    color: var(--on-surface-variant);
+    overflow-wrap: anywhere;
+}
+.relay-bind-err {
+    margin: 0;
+    font-size: var(--body-small-size); line-height: var(--body-small-line);
+    color: var(--error);
+    overflow-wrap: anywhere;
 }
 .relay-editor-empty {
     margin: 0;
@@ -387,6 +526,213 @@ LICENSE file in the root directory of this source tree.
 /* Удаление пересылки — тише «Сохранить»: нейтральная иконка в строке, не кнопка в футере */
 .relay-bind-del { justify-self: end; width: 36px; height: 36px; }
 .relay-add-bind { align-self: flex-start; }
+
+/* ── Формы в модалках (настройки релея, Cascade, клиентский адрес) ─────────── */
+.relay-form-grid {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    gap: 12px;
+    align-items: start;
+}
+.relay-form-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    align-items: flex-start;
+    min-width: 0;
+}
+/* Строка «адрес + порт» в форме Cascade: адрес тянется, порт — фиксированный */
+.relay-form-row .relay-addr-input { flex: 1 1 140px; min-width: 0; }
+.relay-form-row .relay-port-input { flex: 0 0 88px; min-width: 0; }
+.relay-opt {
+    font-weight: var(--weight-regular);
+    font-size: var(--body-small-size);
+    color: var(--on-surface-variant);
+}
+.relay-link-btn {
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: var(--primary);
+    font: inherit;
+    cursor: pointer;
+    text-decoration: underline;
+    text-underline-offset: 2px;
+}
+.relay-link-btn:hover { color: var(--primary); text-decoration-thickness: 2px; }
+.relay-inline-code { font-family: var(--mono); font-size: var(--body-small-size); overflow-wrap: anywhere; }
+.relay-check {
+    display: flex;
+    align-items: flex-start;
+    gap: 12px;
+    padding: 10px 12px;
+    background: var(--surface-container-lowest);
+    border: 1px solid var(--outline-variant);
+    border-radius: var(--shape-large);
+    cursor: pointer;
+    min-width: 0;
+}
+.relay-check input {
+    width: 18px; height: 18px;
+    margin: 3px 0 0;
+    accent-color: var(--primary);
+    flex-shrink: 0;
+}
+.relay-check-text {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+    font-size: var(--body-medium-size); line-height: var(--body-medium-line);
+    color: var(--on-surface);
+}
+.relay-check-text b { font-weight: var(--weight-medium); }
+.relay-check-hint {
+    font-size: var(--body-small-size); line-height: var(--body-small-line);
+    color: var(--on-surface-variant);
+}
+.relay-field-error {
+    margin: 0;
+    font-size: var(--body-small-size); line-height: var(--body-small-line);
+    color: var(--error);
+    overflow-wrap: anywhere;
+}
+
+/* ── Результат и подтверждения ────────────────────────────────────────────── */
+.relay-result {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    min-width: 0;
+    padding: 12px;
+    background: var(--surface-container-lowest);
+    border: 1px solid var(--outline-variant);
+    border-radius: var(--shape-large);
+}
+.relay-result .relay-cmd-row { min-width: 0; }
+.relay-result-label {
+    margin: 0;
+    font-size: var(--body-small-size); line-height: var(--body-small-line);
+    color: var(--on-surface-variant);
+}
+.relay-result-line {
+    margin: 0;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px 8px;
+    font-size: var(--body-small-size); line-height: var(--body-small-line);
+    color: var(--on-surface-variant);
+}
+.relay-confirm {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    min-width: 0;
+    padding: 12px;
+    border-radius: var(--shape-large);
+    background: var(--error-container);
+    color: var(--on-error-container);
+}
+.relay-confirm-title {
+    margin: 0;
+    font-size: var(--title-small-size); line-height: var(--title-small-line);
+    font-weight: var(--weight-medium);
+}
+.relay-confirm-text {
+    margin: 0;
+    font-size: var(--body-medium-size); line-height: var(--body-medium-line);
+    overflow-wrap: anywhere;
+}
+.relay-confirm-note {
+    margin: 0;
+    font-size: var(--body-small-size); line-height: var(--body-small-line);
+    overflow-wrap: anywhere;
+}
+.relay-ep-list {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+}
+.relay-ep-item {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 2px 8px;
+    min-width: 0;
+    padding: 6px 10px;
+    border-radius: var(--shape-medium);
+    background: var(--surface-container-lowest);
+    color: var(--on-surface);
+}
+.relay-ep-addr {
+    font-family: var(--mono);
+    font-size: var(--body-small-size); line-height: var(--body-small-line);
+    overflow-wrap: anywhere;
+}
+.relay-ep-meta {
+    font-size: var(--body-small-size); line-height: var(--body-small-line);
+    color: var(--on-surface-variant);
+}
+.relay-what-list {
+    margin: 0;
+    padding-left: 18px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    font-size: var(--body-medium-size); line-height: var(--body-medium-line);
+    color: var(--on-surface);
+    overflow-wrap: anywhere;
+}
+.relay-what-list code { font-family: var(--mono); font-size: var(--body-small-size); }
+
+/* ── Карточка Cascade-подключения ─────────────────────────────────────────── */
+.relay-ep-kv {
+    display: flex;
+    flex-direction: column;
+    margin: 0;
+    min-width: 0;
+    padding-top: 8px;
+    border-top: 1px solid var(--outline-variant);
+}
+.relay-ep-row {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 12px;
+    min-width: 0;
+    padding: 4px 0;
+}
+.relay-ep-row + .relay-ep-row { border-top: 0.5px solid var(--outline-variant); }
+.relay-ep-row dt {
+    flex-shrink: 0;
+    font-size: var(--body-small-size); line-height: var(--body-small-line);
+    color: var(--on-surface-variant);
+}
+.relay-ep-row dd {
+    margin: 0;
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    flex-wrap: wrap;
+    gap: 4px;
+    min-width: 0;
+    font-size: var(--body-medium-size); line-height: var(--body-medium-line);
+    color: var(--on-surface);
+    text-align: right;
+    overflow-wrap: anywhere;
+}
+.relay-ep-copy { width: 28px; height: 28px; flex-shrink: 0; }
+.relay-ep-note {
+    font-size: var(--body-small-size); line-height: var(--body-small-line);
+    color: var(--on-surface-variant);
+}
+
+/* ── Переключатель разделов «Релеи» / «Amnezia Cascade» ───────────────────── */
+.relay-view-bar { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; min-width: 0; }
 
 /* ── Телефон ─────────────────────────────────────────────────────────────── */
 @media (max-width: 599px) {
@@ -456,20 +802,25 @@ LICENSE file in the root directory of this source tree.
     .relay-cmd-row { flex-direction: column; }
     .relay-cmd-copy { align-self: stretch; height: 44px; }
 
-    /* Привязки — мини-карточками: подписи у полей вместо шапки таблицы */
-    .relay-editor-head { display: none; }
-    .relay-bind-row {
-        grid-template-columns: minmax(0, 1fr) 44px;
-        gap: 8px;
-        padding: 12px;
-        background: var(--surface-container);
-        border-radius: var(--shape-large);
-    }
-    .relay-bind-row > .relay-edit-field:nth-child(1) { grid-column: 1; grid-row: 1; }
-    .relay-bind-row > .relay-edit-field:nth-child(2) { grid-column: 1 / -1; grid-row: 2; }
-    .relay-bind-row > .relay-edit-field:nth-child(3) { grid-column: 1 / -1; grid-row: 3; }
-    .relay-bind-row > .relay-bind-del { grid-column: 2; grid-row: 1; align-self: end; }
-    .relay-edit-label { display: block; }
+    /* Формы и привязки на телефоне — одной колонкой, поля на всю ширину */
+    .relay-form-grid { grid-template-columns: minmax(0, 1fr); }
+    .relay-bind-row { padding: 10px; }
+    .relay-bind-line { gap: 8px; }
+    .relay-bind-line .relay-edit-kind { flex: 1 1 100%; }
+    .relay-bind-line .relay-edit-slot { flex: 1 1 84px; }
+    .relay-bind-line .relay-edit-listen { flex: 1 1 120px; }
+    .relay-bind-line .relay-bind-del { flex: 0 0 44px; }
+    .relay-bind-sub { padding-top: 8px; }
+    .relay-edit-mode { flex: 1 1 100%; }
+    .relay-edit-mode .ui-segmented { max-width: 100%; }
+    .relay-edit-target,
+    .relay-edit-srvopt,
+    .relay-edit-host,
+    .relay-edit-tport,
+    .relay-target-warn { flex: 1 1 100%; }
+    .relay-bind-extra { align-items: flex-start; }
+    .relay-bind-act { min-height: 44px; margin-left: 0; padding: 0 4px; }
+    .relay-ep-copy { width: 44px; height: 44px; }
 }
 
 /* Тач-цели ≥ 44px */
@@ -477,6 +828,8 @@ LICENSE file in the root directory of this source tree.
     .relay-modal-x,
     .relay-card-del { width: 44px; height: 44px; }
     .relay-bind-del { width: 44px; height: 44px; }
+    .relay-bind-act { min-height: 44px; }
+    .relay-ep-copy { width: 44px; height: 44px; }
 }
 
 /* Меньше движения — без входа карточек и блика загрузки */

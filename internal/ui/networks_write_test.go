@@ -190,7 +190,10 @@ func TestEntrypointsRelay(t *testing.T) {
 	app := a.routes()
 	networksSeedServer(t, a, 0)
 	tok := a.sign()
-	mustExec(t, a.db, "INSERT INTO nodes (id, name, role, created_at) VALUES (9, 'Relay', 'relay', 1)")
+	mustExec(t, a.db, "INSERT INTO nodes (id, name, role, created_at, public_host) VALUES (9, 'Relay', 'relay', 1, '203.0.113.9')")
+	mustExec(t, a.db, "INSERT INTO nodes (id, name, role, created_at) VALUES (10, 'NoHostRelay', 'relay', 1)")
+	mustExec(t, a.db, `INSERT INTO relay_binds (relay_id, idx, kind, server_id, listen, slot)
+        VALUES (9, 0, 'vpn', 0, 51821, 'awg1')`)
 
 	// Релей — не сервер: точки входа ему не пишутся.
 	if code, _, _ := networksWriteCall(t, app, "POST", "/ui/networks/9/entrypoints", tok,
@@ -198,34 +201,39 @@ func TestEntrypointsRelay(t *testing.T) {
 		t.Errorf("релей как сервер: %d, ожидали 404", code)
 	}
 
+	// direct не носит relay_id: ответ null. Канал sen0, чтобы не конфликтовать с relay awg1.
 	code, ep, _ := networksWriteCall(t, app, "POST", "/ui/networks/0/entrypoints", tok,
-		`{"kind":"relay","relay_id":9,"host":"203.0.113.9","port":443,"slot":"awg1"}`)
+		`{"kind":"direct","relay_id":9,"host":"198.51.100.7","port":51820,"slot":"sen0"}`)
+	if code != 201 || field(ep, "relay_id") != nil {
+		t.Fatalf("relay_id у direct: %d %v", code, ep)
+	}
+
+	// Валидация relay по привязке: host = public_host, port = listen, есть vpn-привязка.
+	for _, tc := range []struct {
+		name string
+		body string
+		want int
+	}{
+		{"чужой host", `{"kind":"relay","relay_id":9,"host":"203.0.113.10","port":51821,"slot":"awg1"}`, 400},
+		{"чужой port", `{"kind":"relay","relay_id":9,"host":"203.0.113.9","port":443,"slot":"awg1"}`, 400},
+		{"чужой канал", `{"kind":"relay","relay_id":9,"host":"203.0.113.9","port":51821,"slot":"sen0"}`, 409},
+		{"без public_host", `{"kind":"relay","relay_id":10,"host":"203.0.113.9","port":51821,"slot":"awg1"}`, 400},
+		{"нет привязки к серверу", `{"kind":"relay","relay_id":9,"host":"203.0.113.9","port":51821,"slot":"awg2"}`, 409},
+	} {
+		if code, _, raw := networksWriteCall(t, app, "POST", "/ui/networks/0/entrypoints", tok, tc.body); code != tc.want {
+			t.Errorf("%s: %d, ожидали %d (%s)", tc.name, code, tc.want, raw)
+		}
+	}
+
+	code, ep, raw := networksWriteCall(t, app, "POST", "/ui/networks/0/entrypoints", tok,
+		`{"kind":"relay","relay_id":9,"host":"203.0.113.9","port":51821,"slot":"awg1"}`)
 	if code != 201 || field(ep, "relay_id") != float64(9) || field(ep, "kind") != "relay" {
-		t.Fatalf("relay: %d %v", code, ep)
+		t.Fatalf("relay: %d %v %s", code, ep, raw)
 	}
 	// Несуществующий релей.
 	if code, _, _ := networksWriteCall(t, app, "POST", "/ui/networks/0/entrypoints", tok,
 		`{"kind":"relay","relay_id":77,"host":"h","port":1}`); code != 400 {
 		t.Errorf("несуществующий релей: %d", code)
-	}
-	// direct не носит relay_id: ответ null.
-	code, ep, _ = networksWriteCall(t, app, "POST", "/ui/networks/0/entrypoints", tok,
-		`{"kind":"direct","relay_id":9,"host":"198.51.100.7","port":51820}`)
-	if code != 201 || field(ep, "relay_id") != nil {
-		t.Errorf("relay_id у direct: %d %v", code, ep)
-	}
-
-	// Привязка vpn релея к серверу 0 живёт на awg1: точка входа sen0 — конфликт.
-	mustExec(t, a.db, `INSERT INTO relay_binds (relay_id, idx, kind, server_id, listen, slot)
-        VALUES (9, 0, 'vpn', 0, 51821, 'awg1')`)
-	if code, _, _ := networksWriteCall(t, app, "POST", "/ui/networks/0/entrypoints", tok,
-		`{"kind":"relay","relay_id":9,"host":"203.0.113.9","port":443,"slot":"sen0"}`); code != 409 {
-		t.Errorf("relay на чужом канале: %d, ожидали 409", code)
-	}
-	code, ep, _ = networksWriteCall(t, app, "POST", "/ui/networks/0/entrypoints", tok,
-		`{"kind":"relay","relay_id":9,"host":"203.0.113.9","port":443,"slot":"awg1"}`)
-	if code != 201 {
-		t.Fatalf("relay на своём канале: %d", code)
 	}
 
 	// PUT с kind relay проверяет привязку так же, как создание.
@@ -233,6 +241,10 @@ func TestEntrypointsRelay(t *testing.T) {
 	if code, _, _ := networksWriteCall(t, app, "PUT", "/ui/networks/0/entrypoints/"+id, tok,
 		`{"kind":"relay","relay_id":9,"slot":"sen0"}`); code != 409 {
 		t.Errorf("PUT relay на чужой канал: %d, ожидали 409", code)
+	}
+	if code, _, _ := networksWriteCall(t, app, "PUT", "/ui/networks/0/entrypoints/"+id, tok,
+		`{"kind":"relay","relay_id":9,"host":"203.0.113.10"}`); code != 400 {
+		t.Errorf("PUT relay чужой host: %d, ожидали 400", code)
 	}
 	if code, _, _ := networksWriteCall(t, app, "PUT", "/ui/networks/0/entrypoints/"+id, tok,
 		`{"kind":"dnat"}`); code != 200 {

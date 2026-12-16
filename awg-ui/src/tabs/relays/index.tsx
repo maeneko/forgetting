@@ -1,20 +1,28 @@
 // Copyright (c) 2026 Ivan Vasilev
 // This source code is licensed under the MIT license found in the
 // LICENSE file in the root directory of this source tree.
-import { useCallback, useEffect, useId, useState } from 'react';
-import axios from 'axios';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
     apiFetch, timeAgo, copyText, limitDate,
     type RelayInfo, type RelayBindInput, type RelayJoinResult, type NodeInfo, type PageProps,
 } from '../../lib/shared';
-import { IcoPlus, IcoRefresh, IcoTrash, IcoCopy, IcoClose, IcoSettings, IcoRelay } from '../../components/icons';
-import { Chip, Dialog, Field, type ChipTone } from '../../components/ui';
+import {
+    IcoPlus, IcoRefresh, IcoTrash, IcoCopy, IcoSettings, IcoRelay,
+} from '../../components/icons';
+import { Chip, Field, Segmented, type ChipTone } from '../../components/ui';
+import { RelayModal, RetireConfirm } from './modal';
+import {
+    NBSP, bindsWord, relaysWord, epStateChip, errText, hostOk, portOk, replaceConflict, retireConflict,
+    type EntrypointBrief,
+} from './common';
 import './relays.css';
 
 // Виды привязок — те же, что в бэке (internal/ui/relays.go): vpn идёт UDP к VPN-порту
-// выбранного сервера, остальные — TCP к тем же поверхностям этой панели.
-const KINDS: { kind: NonNullable<RelayBindInput['kind']>; label: string; short: string; title: string }[] = [
-    { kind: 'vpn', label: 'VPN-порт сервера', short: 'VPN',      title: 'UDP-порт endpoint сервера: VPN-клиенты ходят через релей' },
+// выбранного сервера (или к внешнему UDP-адресу), остальные — TCP к тем же поверхностям
+// этой панели.
+type BindKind = NonNullable<RelayBindInput['kind']>;
+const KINDS: { kind: BindKind; label: string; short: string; title: string }[] = [
+    { kind: 'vpn', label: 'VPN-порт сервера', short: 'VPN',      title: 'UDP-порт endpoint сервера или внешний UDP-адрес (например, Amnezia Cascade): VPN-клиенты ходят через релей' },
     { kind: 'hub', label: 'Хаб нод',          short: 'Хаб',      title: 'TCP к NODE_PORT: ноды подключаются к панели через релей' },
     { kind: 'sub', label: 'Подписка sen://',  short: 'Подписка', title: 'TCP к SUB_PORT: выдача и регистрация устройств' },
     { kind: 'ui',  label: 'Панель',           short: 'Панель',   title: 'TCP к панели: администраторы заходят через релей' },
@@ -23,28 +31,70 @@ const kindLabel = (k: string): string => KINDS.find(x => x.kind === k)?.label ??
 const kindShort = (k: string): string => KINDS.find(x => x.kind === k)?.short ?? k;
 const kindTitle = (k: string): string => KINDS.find(x => x.kind === k)?.title ?? '';
 
-// Числа и единицы не разрываются переносом: «3 привязки» остаётся одной фразой.
-const NBSP = '\u00A0';
-const plural = (n: number, one: string, few: string, many: string): string => {
-    const m10 = n % 10, m100 = n % 100;
-    return m10 === 1 && m100 !== 11 ? one
-        : m10 >= 2 && m10 <= 4 && (m100 < 12 || m100 > 14) ? few : many;
-};
-const relaysWord = (n: number): string => `${n}${NBSP}${plural(n, 'релей', 'релея', 'релеев')}`;
-const bindsWord  = (n: number): string => `${n}${NBSP}${plural(n, 'привязка', 'привязки', 'привязок')}`;
-
-// Редактируемая привязка (форма): listen пуст — панель возьмёт порт цели.
+// ── Привязка в редакторе ─────────────────────────────────────────────────────
+// vpn: адрес сервера (server_id + канал slot) или внешний UDP-адрес (target_host:target_port;
+// server_id необязателен — чистый форвард или связь с сервером для клиентского адреса).
+type BindTargetMode = 'server' | 'external';
 interface BindForm {
-    kind:     NonNullable<RelayBindInput['kind']>;
-    serverId: number | null;
-    listen:   string;
+    kind:        BindKind;
+    serverId:    number | null;
+    slot:        string;
+    targetMode:  BindTargetMode;
+    targetHost:  string;
+    targetPort:  string;
+    listen:      string;
 }
-const defaultBind = (): BindForm => ({ kind: 'vpn', serverId: null, listen: '' });
+const defaultBind = (): BindForm => ({
+    kind: 'vpn', serverId: null, slot: 'awg1', targetMode: 'server', targetHost: '', targetPort: '', listen: '',
+});
+const isExternal = (b: RelayBindInput): boolean =>
+    !!b.target_host && b.target_port != null;
+
 // Список привязок релея → форма редактора; пусто — релей пока никуда не пересылает.
 const formOf = (binds: RelayBindInput[] | undefined): BindForm[] =>
     binds?.length ? binds.map(b => ({
-        kind: b.kind, serverId: b.server_id ?? null, listen: b.listen ? String(b.listen) : '',
+        kind: b.kind,
+        serverId: b.server_id ?? null,
+        slot: b.slot || 'awg1',
+        targetMode: isExternal(b) ? 'external' : 'server',
+        targetHost: b.target_host ?? '',
+        targetPort: b.target_port != null ? String(b.target_port) : '',
+        listen: b.listen ? String(b.listen) : '',
     })) : [];
+
+// Форма → тело запроса. listen передаём всегда, если он есть: бэкенд сохранит занятый порт,
+// а точки входа, ссылающиеся на привязку, сверяют именно фактический listen.
+const bindToPayload = (b: BindForm): RelayBindInput => {
+    const v: RelayBindInput = { kind: b.kind };
+    if (b.listen !== '') v.listen = Number(b.listen);
+    if (b.kind === 'vpn') {
+        if (b.serverId !== null) {
+            v.server_id = b.serverId;
+            if (b.slot) v.slot = b.slot;
+        }
+        if (b.targetMode === 'external') {
+            v.target_host = b.targetHost.trim();
+            v.target_port = Number(b.targetPort);
+        }
+    }
+    return v;
+};
+
+const bindError = (b: BindForm): string => {
+    if (b.kind !== 'vpn') {
+        if (b.listen !== '' && !portOk(b.listen)) return 'Порт на релее: целое число от 1 до 65535';
+        return '';
+    }
+    if (b.listen !== '' && !portOk(b.listen)) return 'Порт на релее: целое число от 1 до 65535';
+    if (b.targetMode === 'external') {
+        if (!b.targetHost.trim()) return 'Укажите адрес внешней цели (UDP)';
+        if (!hostOk(b.targetHost)) return 'Адрес внешней цели: домен или IP, без пробелов';
+        if (!portOk(b.targetPort)) return 'UDP-порт внешней цели: целое число от 1 до 65535';
+        return '';
+    }
+    if (b.serverId === null) return 'Выберите сервер для привязки VPN';
+    return '';
+};
 
 // ── Состояние релея ──────────────────────────────────────────────────────────
 // pending — запись есть, машина ещё ни разу не подключалась; offline — подключалась,
@@ -56,24 +106,50 @@ const stateText = (r: RelayInfo): string => r.pending ? 'ждёт подключ
     : r.online ? 'на связи'
     : r.last_seen ? `${timeAgo(r.last_seen)} назад` : 'нет связи';
 
-// Куда ведёт привязка: имя сервера (vpn) или поверхность этой же панели.
-interface BindTarget { name: string; missing?: boolean; offline?: boolean }
+// Куда ведёт привязка: имя сервера (vpn), внешний адрес (vpn с target_host:target_port)
+// или поверхность этой же панели.
+interface BindTarget {
+    name:      string;
+    title:     string;
+    slot?:     string;
+    external?: boolean;
+    missing?:  boolean;
+    offline?:  boolean;
+}
 const bindTarget = (b: RelayBindInput, servers: NodeInfo[]): BindTarget => {
-    if (b.kind !== 'vpn') return { name: 'эта панель' };
-    const s = servers.find(x => x.id === b.server_id);
-    if (!s) return { name: b.server_id == null ? 'сервер не выбран' : `сервер #${b.server_id}`, missing: true };
-    return { name: s.name, offline: !s.online };
+    if (b.kind !== 'vpn') return { name: 'эта панель', title: 'эта панель' };
+    const s = b.server_id != null ? servers.find(x => x.id === b.server_id) : undefined;
+    if (isExternal(b)) {
+        const addr = `${b.target_host}:${b.target_port}`;
+        return {
+            name: addr,
+            title: s ? `${addr} · сервер ${s.name}` : addr,
+            slot: b.server_id != null ? (b.slot || 'awg1') : undefined,
+            external: true,
+            offline: s ? !s.online : false,
+        };
+    }
+    if (!s) {
+        return {
+            name: b.server_id == null ? 'сервер не выбран' : `сервер #${b.server_id}`,
+            title: kindLabel(b.kind),
+            slot: b.slot || 'awg1',
+            missing: true,
+        };
+    }
+    return { name: s.name, title: s.name, slot: b.slot || 'awg1', offline: !s.online };
 };
 
 // ── Карточка релея ───────────────────────────────────────────────────────────
-// Иерархия: имя → состояние и версия → пересылки → действия. Действия всегда внизу
-// слева, удаление — отдельно справа: у него не тот вес, что у рабочих кнопок.
-function RelayCard({ relay, servers, onSettings, onJoin, onRemove }: {
-    relay:      RelayInfo;
-    servers:    NodeInfo[];
-    onSettings: () => void;
-    onJoin:     () => void;
-    onRemove:   () => void;
+// Иерархия: имя → состояние и версия → публичный адрес → ошибка маршрутов → пересылки →
+// действия. Действия всегда внизу слева, удаление — отдельно справа.
+function RelayCard({ relay, servers, onSettings, onJoin, onRemove, onClientAddress }: {
+    relay:           RelayInfo;
+    servers:         NodeInfo[];
+    onSettings:      () => void;
+    onJoin:          () => void;
+    onRemove:        () => void;
+    onClientAddress: (bindIndex: number) => void;
 }) {
     const binds = relay.binds ?? [];
     const state = relayState(relay);
@@ -83,6 +159,10 @@ function RelayCard({ relay, servers, onSettings, onJoin, onRemove }: {
         : relay.last_seen
             ? `id ${relay.id}${NBSP}· последний контакт ${limitDate(relay.last_seen)}`
             : `id ${relay.id}${NBSP}· не подключался`;
+    const pub = (relay.public_host ?? '').trim();
+    const obs = (relay.observed_host ?? '').trim();
+    const obsDiff = !!obs && obs.toLowerCase() !== pub.toLowerCase();
+    const noPublicTip = 'Сначала укажите публичный адрес релея в настройках';
 
     return (
         <article className="relay-card" aria-labelledby={nameId}>
@@ -98,6 +178,40 @@ function RelayCard({ relay, servers, onSettings, onJoin, onRemove }: {
                 <p className="relay-sub">{meta}</p>
             </header>
 
+            {(pub || obs) && (
+                <div className="relay-addr">
+                    {pub ? (
+                        <p className="relay-addr-row">
+                            <span className="relay-addr-label">Публичный адрес</span>
+                            <code className="relay-addr-value">{pub}</code>
+                            {obsDiff && (
+                                <span className="relay-addr-obs">агент подключается с <code>{obs}</code></span>
+                            )}
+                        </p>
+                    ) : (
+                        <p className="relay-addr-row">
+                            <span className="relay-addr-obs">
+                                Агент подключается с <code>{obs}</code> — можно подставить в настройках
+                            </span>
+                        </p>
+                    )}
+                </div>
+            )}
+
+            {!pub && (
+                <p className="relay-warn" role="note">
+                    Публичный адрес не задан — нельзя сделать адрес клиентским и использовать режим
+                    {' '}«через наш релей». Укажите его в настройках релея.
+                </p>
+            )}
+
+            {relay.route_error && (
+                <p className="relay-route-err" role="alert">
+                    <span className="relay-route-err-title">Маршруты не собраны</span>
+                    <span>{relay.route_error}</span>
+                </p>
+            )}
+
             <section className="relay-binds" aria-label={`Пересылки релея «${relay.name}»`}>
                 <div className="relay-binds-head">
                     <span className="relay-binds-title">Пересылки</span>
@@ -111,15 +225,35 @@ function RelayCard({ relay, servers, onSettings, onJoin, onRemove }: {
                     <ul className="relay-bind-list">
                         {binds.map((b, i) => {
                             const target = bindTarget(b, servers);
+                            const canClient = b.kind === 'vpn' && b.server_id != null;
                             return (
                                 <li className="relay-bind" key={i}>
                                     <span className="relay-kind" title={kindTitle(b.kind)}>{kindShort(b.kind)}</span>
                                     <span className="relay-bind-target">
-                                        <span className="relay-bind-name" title={`${kindLabel(b.kind)} · ${target.name}`}>{target.name}</span>
+                                        <span className="relay-bind-name" title={`${kindLabel(b.kind)} · ${target.title}`}>{target.name}</span>
+                                        {target.external && <Chip tone="accent" className="relay-bind-flag">внешний, UDP</Chip>}
+                                        {target.slot && <Chip tone="neutral" className="relay-bind-flag">канал {target.slot}</Chip>}
                                         {target.missing && <Chip tone="error" className="relay-bind-flag">сервер недоступен</Chip>}
                                         {target.offline && <Chip tone="warning" className="relay-bind-flag">не на связи</Chip>}
                                     </span>
                                     <code className="relay-bind-port">{b.listen ? `:${b.listen}` : '—'}</code>
+                                    {canClient && (
+                                        <div className="relay-bind-act-row">
+                                            {pub ? (
+                                                <button className="relay-bind-act" onClick={() => onClientAddress(i)}>
+                                                    Сделать клиентским адресом
+                                                </button>
+                                            ) : (
+                                                <span className="tip-wrap tip-wrap--end relay-bind-tip" data-tip={noPublicTip}>
+                                                    <button className="relay-bind-act" aria-disabled="true"
+                                                        aria-label={`Сделать клиентским адресом — ${noPublicTip}`}
+                                                        onClick={e => { e.preventDefault(); }}>
+                                                        Сделать клиентским адресом
+                                                    </button>
+                                                </span>
+                                            )}
+                                        </div>
+                                    )}
                                 </li>
                             );
                         })}
@@ -196,35 +330,6 @@ function RelayEmpty({ hubOk, onCreate }: { hubOk: boolean; onCreate: () => void 
     );
 }
 
-// ── Общая оболочка модалок ───────────────────────────────────────────────────
-// Одинаковая ширина, заголовок с крестиком, прокручиваемое тело и футер с действиями.
-// На телефоне диалог занимает весь экран, как остальные длинные диалоги панели.
-function RelayModal({ title, onClose, children, footer }: {
-    title:    string;
-    onClose:  () => void;
-    children: React.ReactNode;
-    footer:   React.ReactNode;
-}) {
-    const titleId = useId();
-
-    return (
-        <Dialog
-            onClose={onClose}
-            labelledBy={titleId}
-            className="node-modal relay-modal"
-            scrimClassName="node-scrim relay-scrim"
-            bare
-        >
-            <header className="relay-modal-head">
-                <h3 className="node-modal-title relay-modal-title" id={titleId}>{title}</h3>
-                <button className="btn-icon relay-modal-x" aria-label="Закрыть" onClick={onClose}><IcoClose /></button>
-            </header>
-            <div className="relay-modal-body">{children}</div>
-            <div className="node-modal-actions relay-modal-foot">{footer}</div>
-        </Dialog>
-    );
-}
-
 // Общий хвост модалок: строка для `awg-ctrl join` на машине релея.
 function JoinResult({ result, showMsg }: { result: RelayJoinResult; showMsg: (t: string) => void }) {
     const command = result.join ? `awg-ctrl join '${result.join}'` : '';
@@ -253,90 +358,182 @@ function JoinResult({ result, showMsg }: { result: RelayJoinResult; showMsg: (t:
 }
 
 // ── Редактор привязок ────────────────────────────────────────────────────────
-// Строки-таблицей: что пересылать → куда → порт на релее. Пустой порт — порт цели,
-// это видно подсказкой под полем, а не угадывается по плейсхолдеру.
-function BindsEditor({ binds, serverList, onChange }: {
+// Каждая привязка — компактная карточка: что пересылать и порт на релее в первой строке,
+// для vpn — куда (адрес сервера или внешний UDP-адрес) и канал во второй. Поля с подписями
+// на всех ширинах: в таблицу с шапкой выбор цели и канала не помещается.
+function BindsEditor({ binds, serverList, slotsFor, onChange }: {
     binds:      BindForm[];
     serverList: NodeInfo[];
+    slotsFor:   (serverId: number | null) => string[];
     onChange:   (v: BindForm[]) => void;
 }) {
     const setAt = (i: number, patch: Partial<BindForm>) =>
         onChange(binds.map((b, j) => (j === i ? { ...b, ...patch } : b)));
     const removeAt = (i: number) => onChange(binds.filter((_, j) => j !== i));
-    const invalid = !!binds.find(b => b.kind === 'vpn' && b.serverId === null);
+    const invalid = binds.some(b => !!bindError(b));
+
+    const changeServer = (i: number, b: BindForm, id: number | null) => {
+        const opts = slotsFor(id);
+        const slot = b.slot && opts.includes(b.slot) ? b.slot : (opts.includes('awg1') ? 'awg1' : opts[0] ?? 'awg1');
+        setAt(i, { serverId: id, slot });
+    };
+
     return (
         <div className="relay-editor">
-            <div className="relay-editor-head" aria-hidden="true">
-                <span>Что пересылать</span>
-                <span>Куда</span>
-                <span>Порт на релее</span>
-                <span />
-            </div>
-
             {binds.length === 0 ? (
                 <p className="relay-editor-empty">
                     Пересылок нет: релей подключится, но трафик пересылать не будет.
                 </p>
             ) : (
                 <div className="relay-bind-rows">
-                    {binds.map((b, i) => (
-                        <div className="relay-bind-row" key={i}>
-                            <label className="relay-edit-field">
-                                <span className="relay-edit-label">Что пересылать</span>
-                                <select
-                                    className="field"
-                                    value={b.kind}
-                                    title={kindTitle(b.kind)}
-                                    aria-label={`Пересылка ${i + 1}: что пересылать`}
-                                    onChange={e => setAt(i, { kind: e.target.value as BindForm['kind'] })}
-                                >
-                                    {KINDS.map(k => <option key={k.kind} value={k.kind}>{k.label}</option>)}
-                                </select>
-                            </label>
-                            <label className="relay-edit-field">
-                                <span className="relay-edit-label">Куда</span>
-                                {b.kind === 'vpn' ? (
-                                    <select
-                                        className="field"
-                                        value={b.serverId ?? ''}
-                                        aria-label={`Пересылка ${i + 1}: сервер`}
-                                        onChange={e => setAt(i, { serverId: e.target.value === '' ? null : Number(e.target.value) })}
-                                    >
-                                        <option value="">Сервер…</option>
-                                        {serverList.map(s => (
-                                            <option key={s.id} value={s.id}>
-                                                {s.local ? `${s.name} (этот сервер)` : s.name}
-                                            </option>
-                                        ))}
-                                    </select>
-                                ) : (
-                                    <span className="relay-edit-static">эта панель</span>
+                    {binds.map((b, i) => {
+                        const err = bindError(b);
+                        const slotOpts = slotsFor(b.serverId);
+                        const shownSlots = b.slot && !slotOpts.includes(b.slot) ? [b.slot, ...slotOpts] : slotOpts;
+                        const showSlot = b.kind === 'vpn' && !(b.targetMode === 'external' && b.serverId === null);
+                        const num = i + 1;
+                        return (
+                            <div className="relay-bind-row" key={i}>
+                                <div className="relay-bind-line">
+                                    <label className="relay-edit-field relay-edit-kind">
+                                        <span className="relay-edit-label">Что пересылать</span>
+                                        <select
+                                            className="field"
+                                            value={b.kind}
+                                            title={kindTitle(b.kind)}
+                                            aria-label={`Пересылка ${num}: что пересылать`}
+                                            onChange={e => setAt(i, { kind: e.target.value as BindKind })}
+                                        >
+                                            {KINDS.map(k => <option key={k.kind} value={k.kind}>{k.label}</option>)}
+                                        </select>
+                                    </label>
+                                    {showSlot && (
+                                        <label className="relay-edit-field relay-edit-slot">
+                                            <span className="relay-edit-label">Канал</span>
+                                            <select
+                                                className="field"
+                                                value={b.slot}
+                                                aria-label={`Пересылка ${num}: канал сервера`}
+                                                onChange={e => setAt(i, { slot: e.target.value })}
+                                            >
+                                                {shownSlots.map(n => <option key={n} value={n}>{n}</option>)}
+                                            </select>
+                                        </label>
+                                    )}
+                                    <label className="relay-edit-field relay-edit-listen">
+                                        <span className="relay-edit-label">Порт на релее</span>
+                                        <input
+                                            className="field"
+                                            placeholder="порт цели"
+                                            inputMode="numeric"
+                                            aria-label={`Пересылка ${num}: порт на релее`}
+                                            value={b.listen}
+                                            onChange={e => setAt(i, { listen: e.target.value.replace(/[^0-9]/g, '') })}
+                                        />
+                                    </label>
+                                    <button className="btn-icon btn-icon--neutral relay-bind-del"
+                                        title="Убрать пересылку" aria-label={`Убрать пересылку ${num}`}
+                                        onClick={() => removeAt(i)}><IcoTrash /></button>
+                                </div>
+
+                                {b.kind === 'vpn' && (
+                                    <div className="relay-bind-sub">
+                                        <div className="relay-edit-field relay-edit-mode">
+                                            <span className="relay-edit-label">Куда</span>
+                                            <Segmented<BindTargetMode>
+                                                value={b.targetMode}
+                                                options={[
+                                                    { value: 'server', label: 'Сервер' },
+                                                    { value: 'external', label: 'Внешний адрес' },
+                                                ]}
+                                                onChange={m => setAt(i, { targetMode: m })}
+                                                ariaLabel={`Пересылка ${num}: цель VPN-пересылки`}
+                                            />
+                                        </div>
+                                        {b.targetMode === 'server' ? (
+                                            <label className="relay-edit-field relay-edit-target">
+                                                <span className="relay-edit-label">Сервер</span>
+                                                <select
+                                                    className="field"
+                                                    value={b.serverId ?? ''}
+                                                    aria-label={`Пересылка ${num}: сервер`}
+                                                    onChange={e => changeServer(i, b, e.target.value === '' ? null : Number(e.target.value))}
+                                                >
+                                                    <option value="">Сервер…</option>
+                                                    {serverList.map(s => (
+                                                        <option key={s.id} value={s.id}>
+                                                            {s.local ? `${s.name} (этот сервер)` : s.name}
+                                                        </option>
+                                                    ))}
+                                                </select>
+                                            </label>
+                                        ) : (
+                                            <>
+                                                <label className="relay-edit-field relay-edit-host">
+                                                    <span className="relay-edit-label">Адрес цели (UDP)</span>
+                                                    <input
+                                                        className="field"
+                                                        placeholder="cascade.example.com"
+                                                        autoComplete="off"
+                                                        spellCheck={false}
+                                                        aria-label={`Пересылка ${num}: адрес внешней цели`}
+                                                        value={b.targetHost}
+                                                        onChange={e => setAt(i, { targetHost: e.target.value })}
+                                                    />
+                                                </label>
+                                                <label className="relay-edit-field relay-edit-tport">
+                                                    <span className="relay-edit-label">UDP-порт</span>
+                                                    <input
+                                                        className="field"
+                                                        placeholder="51820"
+                                                        inputMode="numeric"
+                                                        aria-label={`Пересылка ${num}: UDP-порт внешней цели`}
+                                                        value={b.targetPort}
+                                                        onChange={e => setAt(i, { targetPort: e.target.value.replace(/[^0-9]/g, '') })}
+                                                    />
+                                                </label>
+                                            </>
+                                        )}
+                                    </div>
                                 )}
-                            </label>
-                            <label className="relay-edit-field">
-                                <span className="relay-edit-label">Порт на релее</span>
-                                <input
-                                    className="field"
-                                    placeholder="порт цели"
-                                    inputMode="numeric"
-                                    aria-label={`Пересылка ${i + 1}: порт на релее`}
-                                    value={b.listen}
-                                    onChange={e => setAt(i, { listen: e.target.value.replace(/[^0-9]/g, '') })}
-                                />
-                            </label>
-                            <button className="btn-icon btn-icon--neutral relay-bind-del"
-                                title="Убрать пересылку" aria-label={`Убрать пересылку ${i + 1}`}
-                                onClick={() => removeAt(i)}><IcoTrash /></button>
-                        </div>
-                    ))}
+
+                                {b.kind === 'vpn' && b.targetMode === 'external' && (
+                                    <div className="relay-bind-extra">
+                                        <label className="relay-edit-field relay-edit-srvopt">
+                                            <span className="relay-edit-label">Сервер (необязательно)</span>
+                                            <select
+                                                className="field"
+                                                value={b.serverId ?? ''}
+                                                aria-label={`Пересылка ${num}: сервер для клиентского адреса`}
+                                                onChange={e => changeServer(i, b, e.target.value === '' ? null : Number(e.target.value))}
+                                            >
+                                                <option value="">Без сервера — просто форвард</option>
+                                                {serverList.map(s => (
+                                                    <option key={s.id} value={s.id}>
+                                                        {s.local ? `${s.name} (этот сервер)` : s.name}
+                                                    </option>
+                                                ))}
+                                            </select>
+                                        </label>
+                                        <p className="relay-target-warn">
+                                            Внешняя цель — только UDP, панель не проверяет, что там AmneziaWG.
+                                            С сервером этот адрес можно сделать клиентским.
+                                        </p>
+                                    </div>
+                                )}
+                                {err && <p className="relay-bind-err" role="alert">{err}</p>}
+                            </div>
+                        );
+                    })}
                 </div>
             )}
 
             <p className="relay-editor-hint">
                 Пустой порт — порт цели. Если он занят другой пересылкой, панель возьмёт следующий свободный.
+                Канал есть только у серверов с несколькими сетями; у старых серверов это awg1.
             </p>
             <button className="btn btn--text relay-add-bind" disabled={binds.length >= 8}
-                title={invalid ? 'Выберите сервер для привязки «VPN-порт сервера»' : ''}
+                title={invalid ? 'Сначала заполните текущие привязки' : ''}
                 onClick={() => onChange([...binds, defaultBind()])}>
                 <IcoPlus /> Добавить пересылку{binds.length >= 8 ? ' (максимум 8)' : ''}
             </button>
@@ -344,25 +541,33 @@ function BindsEditor({ binds, serverList, onChange }: {
     );
 }
 
-// ── Модалки ──────────────────────────────────────────────────────────────────
-// Создание: релей описывается по имени — строка выдаётся без маршрутов,
-// серверы привяжутся из настроек после подключения (панель пришлёт их агенту).
+// ── Создание релея ───────────────────────────────────────────────────────────
+// Релей описывается по имени и (необязательно) публичному адресу — строка выдаётся без
+// маршрутов, серверы привяжутся из настроек после подключения.
 function RelayCreateModal({ token, onClose, showMsg }: {
     token:   string;
     onClose: () => void;
     showMsg: (t: string) => void;
 }) {
-    const [name, setName]     = useState('');
-    const [busy, setBusy]     = useState(false);
-    const [error, setError]   = useState('');
-    const [result, setResult] = useState<RelayJoinResult | null>(null);
+    const [name, setName]           = useState('');
+    const [publicHost, setPublicHost] = useState('');
+    const [busy, setBusy]           = useState(false);
+    const [error, setError]         = useState('');
+    const [result, setResult]       = useState<RelayJoinResult | null>(null);
+
+    const pubErr = publicHost.trim() && !hostOk(publicHost)
+        ? 'Домен или IP, без пробелов — например relay.example.com'
+        : '';
 
     const submit = async () => {
+        if (!name.trim() || pubErr) return;
         setBusy(true); setError('');
         try {
-            setResult(await apiFetch('POST', '/ui/relays', token, { name: name.trim(), host: window.location.hostname }));
+            const body: Record<string, unknown> = { name: name.trim(), host: window.location.hostname };
+            if (publicHost.trim()) body.public_host = publicHost.trim();
+            setResult(await apiFetch('POST', '/ui/relays', token, body));
         } catch (e) {
-            setError(axios.isAxiosError(e) ? e.response?.data?.error ?? 'Не удалось' : 'Не удалось');
+            setError(errText(e, 'Не удалось создать релей'));
         } finally { setBusy(false); }
     };
 
@@ -370,12 +575,13 @@ function RelayCreateModal({ token, onClose, showMsg }: {
         <RelayModal
             title={result ? `Подключение · ${result.name}` : 'Добавить релей'}
             onClose={onClose}
+            closeDisabled={busy}
             footer={result ? (
                 <button className="btn btn--primary" onClick={onClose}>Готово</button>
             ) : (
                 <>
                     <button className="btn btn--text" onClick={onClose}>Отмена</button>
-                    <button className="btn btn--primary" onClick={submit} disabled={busy || !name.trim()}>
+                    <button className="btn btn--primary" onClick={submit} disabled={busy || !name.trim() || !!pubErr}>
                         {busy ? 'Собираем…' : 'Собрать строку'}
                     </button>
                 </>
@@ -408,6 +614,29 @@ function RelayCreateModal({ token, onClose, showMsg }: {
                     />
                 </Field>
             )}
+            {!result && (
+                <Field
+                    wrapLabel
+                    className="relay-field"
+                    labelClassName="relay-field-label"
+                    hintClassName="relay-field-hint"
+                    label={<>Публичный адрес <span className="relay-opt">необязательно</span></>}
+                    hint="Домен или IP, по которому клиенты видят релей. Без него нельзя сделать адрес клиентским и использовать режим «через наш релей»; можно указать позже в настройках."
+                    error={pubErr || undefined}
+                    errorClassName="relay-field-error"
+                >
+                    <input
+                        className="field"
+                        placeholder="relay.example.com"
+                        value={publicHost}
+                        maxLength={253}
+                        autoComplete="off"
+                        spellCheck={false}
+                        onChange={e => setPublicHost(e.target.value)}
+                        onKeyDown={e => { if (e.key === 'Enter' && name.trim() && !busy) void submit(); }}
+                    />
+                </Field>
+            )}
             {result && <JoinResult result={result} showMsg={showMsg} />}
             {error && <p className="relay-form-error" role="alert">{error}</p>}
         </RelayModal>
@@ -431,7 +660,7 @@ function RelayJoinModal({ token, relay, onClose, showMsg }: {
         try {
             setResult(await apiFetch('POST', `/ui/relays/${relay.id}/join`, token, { host: window.location.hostname }));
         } catch (e) {
-            setError(axios.isAxiosError(e) ? e.response?.data?.error ?? 'Не удалось' : 'Не удалось');
+            setError(errText(e, 'Не удалось выдать строку'));
         } finally { setBusy(false); }
     }, [relay.id, token]);
 
@@ -466,83 +695,448 @@ function RelayJoinModal({ token, relay, onClose, showMsg }: {
     );
 }
 
-// Настройки: редактор привязок. У ещё не подключившегося релея сохранение
-// выдаёт строку заново (старый секрет одноразовый), у подключённого — пуш маршрутов
-// агенту через панель.
-function RelaySettingsModal({ token, relay, serverList, onClose, showMsg }: {
+// ── Настройки релея ──────────────────────────────────────────────────────────
+// Имя, публичный адрес (с подсказкой observed_host) и привязки. У ещё не подключившегося
+// релея сохранение привязок выдаёт строку заново (старый секрет одноразовый), у
+// подключённого — пуш маршрутов агенту. Смена публичного адреса и изменение привязок,
+// на которые ссылаются активные точки входа, спрашивают подтверждение (409 confirm_required).
+interface SavePlan {
+    nameChanged:   boolean;
+    publicChanged: boolean;
+    bindsChanged:  boolean;
+    nextName:      string;
+    nextPublic:    string;
+    out:           RelayBindInput[];
+}
+
+function RelaySettingsModal({ token, relay, serverList, slotsFor, onClose, showMsg, onPatched }: {
     token:      string;
     relay:      RelayInfo;
     serverList: NodeInfo[];
+    slotsFor:   (serverId: number | null) => string[];
     onClose:    () => void;
     showMsg:    (t: string) => void;
+    onPatched:  (id: number, patch: Partial<RelayInfo>) => void;
 }) {
-    const [binds, setBinds]   = useState<BindForm[]>(() => formOf(relay.binds));
-    const [busy, setBusy]     = useState(false);
-    const [error, setError]   = useState('');
-    const [result, setResult] = useState<RelayJoinResult | null>(null);
+    const initialBinds = useRef(formOf(relay.binds)).current;
+    const [name, setName]             = useState(relay.name);
+    const [publicHost, setPublicHost] = useState(relay.public_host ?? '');
+    const [binds, setBinds]           = useState<BindForm[]>(initialBinds);
+    const [busy, setBusy]             = useState(false);
+    const [error, setError]           = useState('');
+    const [result, setResult]         = useState<RelayJoinResult | null>(null);
+    const [conflict, setConflict]     = useState<{ kind: 'public' | 'bind'; entrypoints: EntrypointBrief[] } | null>(null);
+    const pendingPlan = useRef<SavePlan | null>(null);
+    const appliedRef  = useRef(false);   // имя/адрес уже сохранены, остался шаг привязок
 
-    const submit = async () => {
-        const out: RelayBindInput[] = binds.map(b => {
-            const v: RelayBindInput = { kind: b.kind };
-            if (b.kind === 'vpn' && b.serverId !== null) v.server_id = b.serverId;
-            if (b.listen !== '') v.listen = Number(b.listen);
-            return v;
-        });
+    const obs = (relay.observed_host ?? '').trim();
+    const pubTrim = publicHost.trim();
+    const publicErr = pubTrim && !hostOk(publicHost) ? 'Домен или IP, без пробелов и схемы' : '';
+    const nameErr = !name.trim() ? 'Укажите название релея' : '';
+    const invalidBind = binds.find(b => bindError(b));
+
+    const makePlan = (): SavePlan | null => {
+        if (nameErr) { setError(nameErr); return null; }
+        if (publicErr) { setError(publicErr); return null; }
+        if (invalidBind) { setError(bindError(invalidBind)); return null; }
+        const nextName = name.trim();
+        const nextPublic = pubTrim;
+        const out = binds.map(bindToPayload);
+        const initialOut = initialBinds.map(bindToPayload);
+        return {
+            nameChanged: nextName !== relay.name,
+            publicChanged: nextPublic.toLowerCase() !== (relay.public_host ?? '').trim().toLowerCase(),
+            bindsChanged: JSON.stringify(out) !== JSON.stringify(initialOut),
+            nextName, nextPublic, out,
+        };
+    };
+
+    const runSave = async (p: SavePlan, confirmPublic: boolean, confirmBind: boolean) => {
         setBusy(true); setError('');
         try {
-            const r: RelayJoinResult = await apiFetch('POST', `/ui/relays/${relay.id}/bind`, token, { binds: out, host: window.location.hostname });
-            if (r.join) {           // релей ещё не подключался: строка перевыпущена
-                setResult(r);
-            } else {                // подключённому привязки ушли агенту по пушу
-                showMsg(r.note ? r.note : r.pushed ? 'Привязки применены' : 'Привязки сохранены');
+            if (p.nameChanged || p.publicChanged) {
+                const body: Record<string, unknown> = {};
+                if (p.nameChanged) body.name = p.nextName;
+                if (p.publicChanged) body.public_host = p.nextPublic;   // пустая строка — сбросить
+                if (confirmPublic) body.confirm_retire = true;
+                try {
+                    await apiFetch('PUT', `/ui/relays/${relay.id}`, token, body);
+                } catch (e) {
+                    const eps = retireConflict(e);
+                    if (!confirmPublic && eps) {
+                        pendingPlan.current = p;
+                        setConflict({ kind: 'public', entrypoints: eps });
+                        return;
+                    }
+                    throw e;
+                }
+                appliedRef.current = true;
+                onPatched(relay.id, {
+                    ...(p.nameChanged ? { name: p.nextName } : {}),
+                    ...(p.publicChanged ? { public_host: p.nextPublic || null } : {}),
+                });
+            }
+            if (!p.bindsChanged) {
+                showMsg(p.nameChanged || p.publicChanged ? 'Настройки релея сохранены' : 'Без изменений');
                 onClose();
+                return;
+            }
+            try {
+                const r: RelayJoinResult = await apiFetch('POST', `/ui/relays/${relay.id}/bind`, token, {
+                    binds: p.out, host: window.location.hostname,
+                    ...(confirmBind ? { confirm_retire: true } : {}),
+                });
+                if (r.binds) {
+                    // Фактические порты listen могли сдвинуться — показываем их в форме.
+                    setBinds(formOf(r.binds));
+                    onPatched(relay.id, { binds: r.binds });
+                }
+                if (r.join) {
+                    setResult(r);
+                    setConflict(null);
+                } else {
+                    showMsg(r.note ? r.note : r.pushed ? 'Привязки применены' : 'Привязки сохранены');
+                    onClose();
+                }
+            } catch (e) {
+                const eps = retireConflict(e);
+                if (!confirmBind && eps) {
+                    pendingPlan.current = p;
+                    setConflict({ kind: 'bind', entrypoints: eps });
+                    return;
+                }
+                throw e;
             }
         } catch (e) {
-            setError(axios.isAxiosError(e) ? e.response?.data?.error ?? 'Не удалось' : 'Не удалось');
+            setError(errText(e, 'Не удалось сохранить'));
+            setConflict(null);
         } finally { setBusy(false); }
     };
 
-    const invalid = !!binds.find(b => b.kind === 'vpn' && b.serverId === null);
+    const submit = () => {
+        const p = makePlan();
+        if (!p) return;
+        if (!p.nameChanged && !p.publicChanged && !p.bindsChanged) { onClose(); return; }
+        appliedRef.current = false;
+        pendingPlan.current = p;
+        setConflict(null);
+        void runSave(p, false, false);
+    };
+
+    const confirmConflict = () => {
+        const p = pendingPlan.current;
+        if (!p || !conflict) return;
+        const kind = conflict.kind;
+        setConflict(null);
+        if (kind === 'public') void runSave(p, true, false);
+        else void runSave(p, false, true);
+    };
+
+    const cancelConflict = () => {
+        setConflict(null);
+        pendingPlan.current = null;
+        if (appliedRef.current) onClose();   // имя/адрес уже применены — закрываем и перечитываем
+    };
 
     return (
         <RelayModal
-            title={result ? `Подключение · ${result.name}` : `Настройки · ${relay.name}`}
+            title={result ? `Подключение · ${result.name}` : conflict ? 'Нужно подтверждение' : `Настройки · ${relay.name}`}
             onClose={onClose}
+            closeDisabled={busy}
             footer={result ? (
                 <button className="btn btn--primary" onClick={onClose}>Готово</button>
+            ) : conflict ? (
+                <>
+                    <button className="btn btn--text" disabled={busy} onClick={cancelConflict}>Назад</button>
+                    <button className="btn btn--danger" disabled={busy} onClick={confirmConflict}>
+                        {busy ? 'Сохраняем…' : 'Всё равно сохранить'}
+                    </button>
+                </>
             ) : (
                 <>
-                    <button className="btn btn--text" onClick={onClose}>Отмена</button>
-                    <button className="btn btn--primary" onClick={submit} disabled={busy || invalid}>
-                        Сохранить
+                    <button className="btn btn--text" disabled={busy} onClick={onClose}>Отмена</button>
+                    <button className="btn btn--primary" disabled={busy || !!invalidBind || !!publicErr || !!nameErr} onClick={submit}>
+                        {busy ? 'Сохраняем…' : 'Сохранить'}
                     </button>
                 </>
             )}
         >
-            {!result && (
+            {!result && !conflict && (
                 <p className="node-modal-hint">
                     {relay.pending
                         ? 'Релей ещё не подключался: выберите пересылки и сохраните — строка выдаётся заново.'
                         : 'Панель сама доставит маршруты агенту релея: тот перепишет cli.env и перезапустит awg-relay.'}
                 </p>
             )}
-            {!result && <BindsEditor binds={binds} serverList={serverList} onChange={setBinds} />}
+
+            {!result && !conflict && (
+                <div className="relay-form-grid">
+                    <Field
+                        wrapLabel
+                        className="relay-field"
+                        labelClassName="relay-field-label"
+                        hintClassName="relay-field-hint"
+                        label="Название релея"
+                        error={nameErr || undefined}
+                        errorClassName="relay-field-error"
+                    >
+                        <input
+                            className="field"
+                            placeholder="Например, Франкфурт"
+                            value={name}
+                            maxLength={40}
+                            onChange={e => setName(e.target.value)}
+                        />
+                    </Field>
+                    <Field
+                        wrapLabel
+                        className="relay-field"
+                        labelClassName="relay-field-label"
+                        hintClassName="relay-field-hint"
+                        label={<>Публичный адрес <span className="relay-opt">необязательно</span></>}
+                        hint={(
+                            <>
+                                Домен или IP, по которому клиенты видят релей.
+                                {obs && obs.toLowerCase() !== pubTrim.toLowerCase() && (
+                                    <>
+                                        {' '}Агент подключается с <code className="relay-inline-code">{obs}</code>.
+                                        {' '}<button type="button" className="relay-link-btn"
+                                            onClick={() => setPublicHost(obs)}>Подставить</button>
+                                    </>
+                                )}
+                            </>
+                        )}
+                        error={publicErr || undefined}
+                        errorClassName="relay-field-error"
+                    >
+                        <input
+                            className="field"
+                            placeholder="relay.example.com"
+                            value={publicHost}
+                            maxLength={253}
+                            autoComplete="off"
+                            spellCheck={false}
+                            onChange={e => setPublicHost(e.target.value)}
+                        />
+                    </Field>
+                </div>
+            )}
+            {!result && !conflict && pubTrim === '' && (
+                <p className="relay-warn" role="note">
+                    Без публичного адреса нельзя сделать адрес клиентским и использовать режим
+                    {' '}«через наш релей».
+                </p>
+            )}
+
+            {!result && !conflict && (
+                <BindsEditor binds={binds} serverList={serverList} slotsFor={slotsFor} onChange={setBinds} />
+            )}
+
+            {conflict && (
+                <>
+                    {conflict.kind === 'public' ? (
+                        <RetireConfirm
+                            text="На публичный адрес релея ссылаются активные точки входа. Сменить публичный адрес и перевести их в архив?"
+                            entrypoints={conflict.entrypoints}
+                        />
+                    ) : (
+                        <RetireConfirm
+                            text="На изменяемые или удаляемые привязки ссылаются активные точки входа. Сохранить привязки и перевести их в архив?"
+                            entrypoints={conflict.entrypoints}
+                        />
+                    )}
+                </>
+            )}
+
             {result && <JoinResult result={result} showMsg={showMsg} />}
             {error && <p className="relay-form-error" role="alert">{error}</p>}
         </RelayModal>
     );
 }
 
+// ── «Сделать клиентским адресом» ─────────────────────────────────────────────
+// Публикует entrypoint kind='relay' с host = public_host релея и port = фактический listen
+// vpn-привязки. Если на канале уже есть published-адрес — 409 old_entrypoint, спрашиваем
+// замену (старый уходит в draining). assign_devices переводит активные устройства.
+interface ClientAddressResult {
+    entrypoint:        { id: number; host: string; port: number; state: string; slot?: string; label?: string; provider?: string };
+    assigned:          number;
+    old_entrypoint_id: number | null;
+    old_state:         string | null;
+    bind_listen:       number;
+    relay_public_host: string;
+}
+
+function ClientAddressModal({ token, relay, bindIndex, serverList, onClose, onChanged, showMsg }: {
+    token:      string;
+    relay:      RelayInfo;
+    bindIndex:  number;
+    serverList: NodeInfo[];
+    onClose:    () => void;
+    onChanged:  () => void;
+    showMsg:    (t: string) => void;
+}) {
+    const bind = relay.binds?.[bindIndex];
+    const serverId = bind?.server_id ?? null;
+    const slot = bind?.slot || 'awg1';
+    const serverName = (() => {
+        const s = serverList.find(x => x.id === serverId);
+        return s ? s.name : serverId === 0 ? 'локальный сервер' : `сервер #${serverId}`;
+    })();
+    const publicHost = (relay.public_host ?? '').trim();
+    const listen = bind?.listen;
+
+    const [assign, setAssign]   = useState(true);
+    const [busy, setBusy]       = useState(false);
+    const [error, setError]     = useState('');
+    const [old, setOld]         = useState<EntrypointBrief | null>(null);
+    const [result, setResult]   = useState<ClientAddressResult | null>(null);
+
+    if (!bind || bind.kind !== 'vpn' || serverId == null || !publicHost || listen == null) return null;
+
+    const call = async (confirmReplace: boolean) => {
+        setBusy(true); setError('');
+        try {
+            const r: ClientAddressResult = await apiFetch('POST', `/ui/relays/${relay.id}/client-address`, token, {
+                server_id: serverId, slot, bind_index: bindIndex, assign_devices: assign,
+                ...(confirmReplace ? { confirm_replace: true } : {}),
+            });
+            setOld(null);
+            setResult(r);
+            onChanged();   // список релеев перечитываем сразу; модалка остаётся с результатом
+        } catch (e) {
+            const conflict = replaceConflict(e);
+            if (!confirmReplace && conflict) { setOld(conflict); return; }
+            setError(errText(e, 'Не удалось сделать адрес клиентским'));
+            setOld(null);
+        } finally { setBusy(false); }
+    };
+
+    const address = result ? `${result.relay_public_host}:${result.bind_listen}` : '';
+    const st = result ? epStateChip(result.entrypoint.state) : null;
+
+    return (
+        <RelayModal
+            title={result ? 'Клиентский адрес опубликован' : old ? 'Нужно подтверждение' : 'Сделать клиентским адресом'}
+            onClose={onClose}
+            closeDisabled={busy}
+            footer={result ? (
+                <button className="btn btn--primary" onClick={onClose}>Готово</button>
+            ) : old ? (
+                <>
+                    <button className="btn btn--text" disabled={busy} onClick={() => setOld(null)}>Назад</button>
+                    <button className="btn btn--danger" disabled={busy} onClick={() => void call(true)}>
+                        {busy ? 'Публикуем…' : 'Заменить адрес'}
+                    </button>
+                </>
+            ) : (
+                <>
+                    <button className="btn btn--text" disabled={busy} onClick={onClose}>Отмена</button>
+                    <button className="btn btn--primary" disabled={busy} onClick={() => void call(false)}>
+                        {busy ? 'Публикуем…' : 'Сделать клиентским адресом'}
+                    </button>
+                </>
+            )}
+        >
+            {result && st ? (
+                <>
+                    <div className="relay-result">
+                        <p className="relay-result-label">Клиентский адрес</p>
+                        <div className="relay-cmd-row">
+                            <code className="relay-cmd">{address}</code>
+                            <button className="btn btn--tonal relay-cmd-copy"
+                                onClick={() => copyText(address).then(() => showMsg('Адрес скопирован'))}>
+                                <IcoCopy /> Скопировать
+                            </button>
+                        </div>
+                        <p className="relay-result-line">
+                            <Chip tone={st.tone} dot>{st.text}</Chip>
+                            <span>канал {result.entrypoint.slot || slot}{NBSP}· {serverName}</span>
+                        </p>
+                    </div>
+                    {result.old_state && (
+                        <p className="node-modal-hint">
+                            Прежний адрес{result.old_entrypoint_id != null ? ` #${result.old_entrypoint_id}` : ''} переведён
+                            в режим вывода{result.old_state === 'draining' ? ' (draining)' : ''}: новые клиенты его больше не получат.
+                        </p>
+                    )}
+                    {result.assigned > 0 ? (
+                        <p className="node-modal-hint">
+                            Устройств переведено на новый адрес: {result.assigned}.
+                        </p>
+                    ) : (
+                        <p className="node-modal-hint">
+                            Существующие устройства не переводились: новые подхватят адрес автоматически,
+                            а существующие можно перевести повторным действием с галочкой «Перевести существующие устройства»
+                            или через ротацию.
+                        </p>
+                    )}
+                    <p className="node-modal-hint">
+                        Адрес выдан на канале {slot}. Клиенты SenAWG получат его в конфигурации (sen://),
+                        а ключи vpn:// не меняются — их нужно перевыпустить или поправить вручную.
+                    </p>
+                </>
+            ) : old ? (
+                <RetireConfirm
+                    text={`На канале ${slot} сервера «${serverName}» уже опубликован другой адрес. Заменить его на ${publicHost}:${listen}?`}
+                    entrypoints={[old]}
+                    note="Прежний адрес уйдёт в режим вывода (draining): новые клиенты перестанут его получать. Существующие устройства переведутся, только если отмечено «Перевести существующие устройства»."
+                />
+            ) : (
+                <>
+                    <p className="node-modal-hint">
+                        Панель опубликует адрес <code className="relay-inline-code">{publicHost}:{listen}</code> как
+                        клиентский для сервера «{serverName}», канал {slot}: он станет точкой входа через релей
+                        и будет выдаваться клиентам канала.
+                    </p>
+                    <label className="relay-check">
+                        <input type="checkbox" checked={assign} onChange={e => setAssign(e.target.checked)} />
+                        <span className="relay-check-text">
+                            <b>Перевести существующие устройства</b>
+                            <span className="relay-check-hint">
+                                Активные устройства сервера на этом канале переключатся на новый адрес.
+                                Без галочки новые устройства подхватят адрес сами, а существующие останутся на прежнем.
+                            </span>
+                        </span>
+                    </label>
+                </>
+            )}
+            {error && <p className="relay-form-error" role="alert">{error}</p>}
+        </RelayModal>
+    );
+}
+
 // ── Вкладка ──────────────────────────────────────────────────────────────────
-// Двухэтапный флоу: подключить строкой, привязать серверы из панели.
+// Раздел «Amnezia Cascade» пока скрыт из интерфейса (переключатель вкладки убран);
+// компонент CascadePanel и его API остались на месте.
 export default function RelaysPage({ token, showMsg }: PageProps) {
     const [relays, setRelays]         = useState<RelayInfo[] | null>(null);
     const [hubOk, setHubOk]           = useState(true);    // приём нод включён (NODE_PORT)
     const [serverList, setServerList] = useState<NodeInfo[]>([]);
+    const [netSlots, setNetSlots]     = useState<Record<number, string[]>>({});
     const [failed, setFailed]         = useState(false);
     const [creating, setCreating]     = useState(false);
     const [settings, setSettings]     = useState<RelayInfo | null>(null);
     const [joining, setJoining]       = useState<RelayInfo | null>(null);
+    const [clientAddr, setClientAddr] = useState<{ relayId: number; bindIndex: number } | null>(null);
+    const [deleteConfirm, setDeleteConfirm] = useState<{ relay: RelayInfo; entrypoints: EntrypointBrief[] } | null>(null);
+    const [deleteBusy, setDeleteBusy] = useState(false);
+
+    // Слоты серверов для редактора привязок и Cascade: из GET /ui/networks. Нет связи
+    // или старый бэкенд — не беда: предложим типовые awg1/sen0/sen1.
+    const loadSlots = useCallback(async (tok: string) => {
+        try {
+            const d = await apiFetch('GET', '/ui/networks', tok);
+            const m: Record<number, string[]> = {};
+            for (const s of d?.servers ?? []) {
+                const names = (Array.isArray(s?.slots) ? s.slots : [])
+                    .map((x: any) => x?.name)
+                    .filter((x: any): x is string => typeof x === 'string' && x !== '');
+                if (names.length) m[s.server_id] = names;
+            }
+            setNetSlots(m);
+        } catch { /* без данных о слотах */ }
+    }, []);
 
     const load = useCallback(async (tok: string) => {
         try {
@@ -554,8 +1148,9 @@ export default function RelaysPage({ token, showMsg }: PageProps) {
             setHubOk(!!relayData.hub);
             setServerList(nodeData.nodes ?? []);
             setFailed(false);
+            void loadSlots(tok);
         } catch { setFailed(true); showMsg('Ошибка загрузки'); }
-    }, [showMsg]);
+    }, [loadSlots, showMsg]);
 
     useEffect(() => {
         if (!token) return;
@@ -566,6 +1161,16 @@ export default function RelaysPage({ token, showMsg }: PageProps) {
 
     const retry = () => { setFailed(false); void load(token); };
 
+    const slotsFor = useCallback((id: number | null): string[] => {
+        if (id == null) return ['awg1'];
+        const list = netSlots[id];
+        return list && list.length ? list : ['awg1', 'sen0', 'sen1'];
+    }, [netSlots]);
+
+    const patchRelay = useCallback((id: number, patch: Partial<RelayInfo>) => {
+        setRelays(prev => (prev ? prev.map(r => (r.id === id ? { ...r, ...patch } : r)) : prev));
+    }, []);
+
     const closeAndReload = useCallback(() => {
         setCreating(false);
         setSettings(null);
@@ -573,16 +1178,30 @@ export default function RelaysPage({ token, showMsg }: PageProps) {
         void load(token);
     }, [token, load]);
 
-    const removeRelay = useCallback(async (r: RelayInfo) => {
-        if (!confirm(`Удалить «${r.name}»? Запись и привязки уйдут вместе; awg-relay на машине отключится.`)) return;
+    const doDelete = useCallback(async (r: RelayInfo, confirm: boolean) => {
         try {
-            await apiFetch('DELETE', `/ui/relays/${r.id}`, token);
+            await apiFetch('DELETE', `/ui/relays/${r.id}${confirm ? '?confirm=1' : ''}`, token);
             showMsg('Релей удалён');
+            setDeleteConfirm(null);
             await load(token);
         } catch (e) {
-            showMsg(axios.isAxiosError(e) ? e.response?.data?.error ?? 'Не удалось удалить' : 'Не удалось удалить');
+            const eps = retireConflict(e);
+            if (!confirm && eps) { setDeleteConfirm({ relay: r, entrypoints: eps }); return; }
+            showMsg(errText(e, 'Не удалось удалить'));
+            setDeleteConfirm(null);
         }
     }, [token, load, showMsg]);
+
+    const removeRelay = useCallback((r: RelayInfo) => {
+        if (!window.confirm(`Удалить «${r.name}»? Запись и привязки уйдут вместе; awg-relay на машине отключится.`)) return;
+        void doDelete(r, false);
+    }, [doDelete]);
+
+    const confirmDelete = async () => {
+        if (!deleteConfirm) return;
+        setDeleteBusy(true);
+        try { await doDelete(deleteConfirm.relay, true); } finally { setDeleteBusy(false); }
+    };
 
     const list = relays ?? [];
     const online = list.filter(r => r.online).length;
@@ -590,54 +1209,100 @@ export default function RelaysPage({ token, showMsg }: PageProps) {
     const summary = list.length
         ? `${relaysWord(list.length)}${NBSP}· ${online}${NBSP}на связи${pending ? `${NBSP}· ${pending}${NBSP}ждёт подключения` : ''}`
         : '';
+    const clientRelay = clientAddr && relays ? relays.find(r => r.id === clientAddr.relayId) ?? null : null;
 
     return (
         <>
             {!hubOk && (
-                <p className="relay-note relay-note--warn">
-                    Приём нод не настроен (NODE_PORT в .env) — агенты релеев не подключатся к панели.
-                </p>
-            )}
+                        <p className="relay-note relay-note--warn">
+                            Приём нод не настроен (NODE_PORT в .env) — агенты релеев не подключатся к панели.
+                        </p>
+                    )}
 
-            <div className="toolbar relay-toolbar">
-                {relays !== null && summary && <p className="relay-summary">{summary}</p>}
-                <div className="toolbar-btns">
-                    <button
-                        className="btn btn--primary"
-                        onClick={() => setCreating(true)}
-                        disabled={!hubOk}
-                        title={!hubOk ? 'Приём нод не настроен: релей подключается агентом, как сервер' : ''}
-                    >
-                        <IcoPlus /> Добавить релей
-                    </button>
-                    <button className="btn btn--tonal" onClick={() => void load(token)}>
-                        <IcoRefresh /> Обновить
-                    </button>
-                </div>
-            </div>
+                    <div className="toolbar relay-toolbar">
+                        {relays !== null && summary && <p className="relay-summary">{summary}</p>}
+                        <div className="toolbar-btns">
+                            <button
+                                className="btn btn--primary"
+                                onClick={() => setCreating(true)}
+                                disabled={!hubOk}
+                                title={!hubOk ? 'Приём нод не настроен: релей подключается агентом, как сервер' : ''}
+                            >
+                                <IcoPlus /> Добавить релей
+                            </button>
+                            <button className="btn btn--tonal" onClick={() => void load(token)}>
+                                <IcoRefresh /> Обновить
+                            </button>
+                        </div>
+                    </div>
 
-            {relays === null ? (
-                failed ? <RelayError onRetry={retry} /> : <RelaySkeleton />
-            ) : list.length === 0 ? (
-                failed ? <RelayError onRetry={retry} /> : <RelayEmpty hubOk={hubOk} onCreate={() => setCreating(true)} />
-            ) : (
-                <div className="relay-list">
-                    {list.map(r => (
-                        <RelayCard
-                            key={r.id}
-                            relay={r}
-                            servers={serverList}
-                            onSettings={() => setSettings(r)}
-                            onJoin={() => setJoining(r)}
-                            onRemove={() => void removeRelay(r)}
+                    {relays === null ? (
+                        failed ? <RelayError onRetry={retry} /> : <RelaySkeleton />
+                    ) : list.length === 0 ? (
+                        failed ? <RelayError onRetry={retry} /> : <RelayEmpty hubOk={hubOk} onCreate={() => setCreating(true)} />
+                    ) : (
+                        <div className="relay-list">
+                            {list.map(r => (
+                                <RelayCard
+                                    key={r.id}
+                                    relay={r}
+                                    servers={serverList}
+                                    onSettings={() => setSettings(r)}
+                                    onJoin={() => setJoining(r)}
+                                    onRemove={() => removeRelay(r)}
+                                    onClientAddress={i => setClientAddr({ relayId: r.id, bindIndex: i })}
+                                />
+                            ))}
+                        </div>
+                    )}
+
+                    {creating && <RelayCreateModal token={token} onClose={closeAndReload} showMsg={showMsg} />}
+                    {settings && (
+                        <RelaySettingsModal
+                            token={token}
+                            relay={settings}
+                            serverList={serverList}
+                            slotsFor={slotsFor}
+                            onClose={closeAndReload}
+                            showMsg={showMsg}
+                            onPatched={patchRelay}
                         />
-                    ))}
-                </div>
-            )}
-
-            {creating && <RelayCreateModal token={token} onClose={closeAndReload} showMsg={showMsg} />}
-            {settings && <RelaySettingsModal token={token} relay={settings} serverList={serverList} onClose={closeAndReload} showMsg={showMsg} />}
-            {joining && <RelayJoinModal token={token} relay={joining} onClose={closeAndReload} showMsg={showMsg} />}
+                    )}
+                    {joining && <RelayJoinModal token={token} relay={joining} onClose={closeAndReload} showMsg={showMsg} />}
+                    {clientAddr && clientRelay && (
+                        <ClientAddressModal
+                            token={token}
+                            relay={clientRelay}
+                            bindIndex={clientAddr.bindIndex}
+                            serverList={serverList}
+                            onClose={() => { setClientAddr(null); void load(token); }}
+                            onChanged={() => void load(token)}
+                            showMsg={showMsg}
+                        />
+                    )}
+                    {deleteConfirm && (
+                        <RelayModal
+                            title={`Удалить релей «${deleteConfirm.relay.name}»?`}
+                            onClose={() => { if (!deleteBusy) setDeleteConfirm(null); }}
+                            closeDisabled={deleteBusy}
+                            footer={(
+                                <>
+                                    <button className="btn btn--text" disabled={deleteBusy}
+                                        onClick={() => setDeleteConfirm(null)}>Отмена</button>
+                                    <button className="btn btn--danger" disabled={deleteBusy}
+                                        onClick={() => void confirmDelete()}>
+                                        {deleteBusy ? 'Удаляем…' : 'Удалить и перевести в архив'}
+                                    </button>
+                                </>
+                            )}
+                        >
+                            <RetireConfirm
+                                text="На релей ссылаются активные точки входа. Удалить релей и перевести их в архив?"
+                                entrypoints={deleteConfirm.entrypoints}
+                                note="Точки входа перейдут в архив (retired) и перестанут выдаваться клиентам. Запись релея и его привязки удалятся; awg-relay на машине отключится."
+                            />
+                        </RelayModal>
+                    )}
         </>
     );
 }

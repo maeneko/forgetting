@@ -18,9 +18,10 @@ yarn-error.log*
 .vscode/*
 .idea/
 
-# Все markdown, кроме README.md
+# Все markdown, кроме README.md и docs/
 *.md
 !README.md
+!docs/*.md
 # Go: бинарники и прогоны дифференциального стенда
 tools/diffbench/bin/
 tools/diffbench/out/

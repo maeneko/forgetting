@@ -60,22 +60,24 @@ func authMsg(nonce string, nodeID int64) []byte {
 }
 
 type nodeRow struct {
-	ID          int64
-	Name        string
-	Pub         sql.NullString
-	JoinHash    []byte
-	JoinExpires sql.NullInt64
-	CreatedAt   int64
-	LastSeen    sql.NullInt64
-	Version     sql.NullString
-	Role        sql.NullString
+	ID           int64
+	Name         string
+	Pub          sql.NullString
+	JoinHash     []byte
+	JoinExpires  sql.NullInt64
+	CreatedAt    int64
+	LastSeen     sql.NullInt64
+	Version      sql.NullString
+	Role         sql.NullString
+	PublicHost   sql.NullString // подтверждённый оператором публичный адрес (релея)
+	ObservedHost sql.NullString // последний IP, с которого подключался агент
 }
 
-const nodeCols = "id, name, pub, join_hash, join_expires, created_at, last_seen, version, role"
+const nodeCols = "id, name, pub, join_hash, join_expires, created_at, last_seen, version, role, public_host, observed_host"
 
 func scanNode(row interface{ Scan(...any) error }) (*nodeRow, error) {
 	n := &nodeRow{}
-	if err := row.Scan(&n.ID, &n.Name, &n.Pub, &n.JoinHash, &n.JoinExpires, &n.CreatedAt, &n.LastSeen, &n.Version, &n.Role); err != nil {
+	if err := row.Scan(&n.ID, &n.Name, &n.Pub, &n.JoinHash, &n.JoinExpires, &n.CreatedAt, &n.LastSeen, &n.Version, &n.Role, &n.PublicHost, &n.ObservedHost); err != nil {
 		return nil, err
 	}
 	return n, nil
@@ -190,6 +192,8 @@ type nodeState struct {
 	// потерю health-кэша: иначе отклонённая нода выглядела бы «поколение неизвестно» и
 	// панель снова пропускала бы к ней мутации. "" — агент поколение не присылал.
 	gen string
+	// routeError — почему последний пуш маршрутов релея не прошёл проверку петель/целей.
+	routeError string
 }
 
 type deleteVeto struct {
@@ -290,6 +294,14 @@ func newNodes(a *App) (*Nodes, error) {
 	if !hasColumn(a.db, "nodes", "role") {
 		if _, err := a.db.Exec("ALTER TABLE nodes ADD COLUMN role TEXT NOT NULL DEFAULT 'vpn'"); err != nil {
 			return nil, err
+		}
+	}
+	// v9: публичный адрес релея (подтверждён оператором) и наблюдаемый IP агента.
+	for _, col := range []string{"public_host", "observed_host"} {
+		if !hasColumn(a.db, "nodes", col) {
+			if _, err := a.db.Exec("ALTER TABLE nodes ADD COLUMN " + col + " TEXT"); err != nil {
+				return nil, err
+			}
 		}
 	}
 	// Нода №0 и локальный сервер — один и тот же id: вместе их не бывает.
@@ -1117,7 +1129,7 @@ func (n *Nodes) serveWS(w http.ResponseWriter, r *http.Request) {
 		if v, ok := m.Get2("version").(string); ok && reVersion.MatchString(v) {
 			version = v
 		}
-		n.a.db.Exec("UPDATE nodes SET last_seen = ?, version = ? WHERE id = ?", now(), version, row.ID)
+		n.a.db.Exec("UPDATE nodes SET last_seen = ?, version = ?, observed_host = COALESCE(NULLIF(?, ''), observed_host) WHERE id = ?", now(), version, ip, row.ID)
 		// Нода старше MinNodeVersion (или без версии — агент старше 0.3.4) с этой панелью не работает:
 		// соединение не принимаем, для панели она «нет связи», пока её не обновят (агент переподключится сам).
 		if v, _ := version.(string); v == "" || cmpVersion(v, MinNodeVersion) < 0 {
@@ -1557,16 +1569,28 @@ func (n *Nodes) relayRows() []*nodeRow {
 func (n *Nodes) RelayList() []jsjson.Object {
 	n.mu.Lock()
 	online := map[int64]bool{}
+	routeErrs := map[int64]string{}
 	for id := range n.conns {
 		online[id] = true
+	}
+	for id, st := range n.state {
+		if st != nil && st.routeError != "" {
+			routeErrs[id] = st.routeError
+		}
 	}
 	n.mu.Unlock()
 	var out []jsjson.Object
 	for _, r := range n.relayRows() {
+		var routeErr any
+		if msg := routeErrs[r.ID]; msg != "" {
+			routeErr = msg
+		}
 		out = append(out, jsjson.Object{
 			{Key: "id", Val: r.ID}, {Key: "name", Val: r.Name}, {Key: "online", Val: online[r.ID]},
 			{Key: "pending", Val: !r.Pub.Valid}, {Key: "last_seen", Val: nullInt(r.LastSeen)},
 			{Key: "version", Val: nullStr(r.Version)},
+			{Key: "public_host", Val: nullStr(r.PublicHost)}, {Key: "observed_host", Val: nullStr(r.ObservedHost)},
+			{Key: "route_error", Val: routeErr},
 		})
 	}
 	return out

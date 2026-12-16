@@ -124,7 +124,7 @@ func netSlotDetail(s *netSlot, published bool) jsjson.Object {
 // netEntrypointJSON — точка входа: адрес и её состояние. Секретов в таблице нет.
 func netEntrypointJSON(e *entrypointRow) jsjson.Object {
 	return jsjson.Object{
-		{Key: "id", Val: e.ID}, {Key: "slot", Val: e.Slot}, {Key: "kind", Val: e.Kind},
+		{Key: "id", Val: e.ID}, {Key: "server_id", Val: e.ServerID}, {Key: "slot", Val: e.Slot}, {Key: "kind", Val: e.Kind},
 		{Key: "host", Val: e.Host}, {Key: "port", Val: e.Port}, {Key: "relay_id", Val: nullInt(e.RelayID)},
 		{Key: "label", Val: e.Label}, {Key: "provider", Val: e.Provider},
 		{Key: "state", Val: e.State}, {Key: "published_at", Val: nullInt(e.PublishedAt)},

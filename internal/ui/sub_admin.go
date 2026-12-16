@@ -566,8 +566,9 @@ func (s *Sub) moveServersTx(tx *sql.Tx, masterID int64, added, removed []int) er
 			return err
 		}
 		active := s.activeSlotQ(tx, int64(sid))
+		ep := s.defaultEntrypointID(tx, int64(sid), active)
 		for _, d := range devices {
-			if _, err := tx.Exec("INSERT OR IGNORE INTO device_peers (device_id, server_id, slot) VALUES (?, ?, ?)", d.ID, sid, active); err != nil {
+			if _, err := tx.Exec("INSERT OR IGNORE INTO device_peers (device_id, server_id, slot, entrypoint_id) VALUES (?, ?, ?, ?)", d.ID, sid, active, ep); err != nil {
 				return err
 			}
 		}
@@ -1606,9 +1607,10 @@ func (s *Sub) healDeadServers() {
 					return err
 				}
 				active := s.activeSlotQ(tx, int64(sid))
+				ep := s.defaultEntrypointID(tx, int64(sid), active)
 				for _, d := range devices {
-					if _, err := tx.Exec("INSERT OR IGNORE INTO device_peers (device_id, server_id, slot) VALUES (?, ?, ?)",
-						d.ID, sid, active); err != nil {
+					if _, err := tx.Exec("INSERT OR IGNORE INTO device_peers (device_id, server_id, slot, entrypoint_id) VALUES (?, ?, ?, ?)",
+						d.ID, sid, active, ep); err != nil {
 						return err
 					}
 				}

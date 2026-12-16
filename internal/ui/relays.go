@@ -10,6 +10,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"database/sql"
+	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -20,12 +21,19 @@ import (
 	"github.com/maeneko/forgetting/internal/jsjson"
 )
 
+// errEntrypointConflict — published-точка входа уже есть, нужно confirm_replace/retire.
+var errEntrypointConflict = errors.New("entrypoint conflict")
+
 // relayBind — одна пересылка релея: вид (vpn/hub/sub/ui), порт слушателя и цель.
+// Для vpn цель может быть явной (TargetHost/TargetPort) — внешний UDP-форвардер
+// (например Amnezia Cascade); без неё цель берётся из профиля сервера.
 type relayBind struct {
-	Kind     string
-	ServerID sql.NullInt64 // для vpn — сервер, чей VPN-порт; прочим kind не нужен
-	Listen   int
-	Slot     string // канал сервера (vpn); пусто — awg1
+	Kind       string
+	ServerID   sql.NullInt64 // для vpn — сервер, чей VPN-порт; может быть NULL у внешней цели
+	Listen     int
+	Slot       string // канал сервера (vpn); пусто — awg1
+	TargetHost sql.NullString
+	TargetPort sql.NullInt64
 }
 
 // Таблица привязок: маршруты релея отдельно от rows — их много меняют каскадом,
@@ -33,19 +41,39 @@ type relayBind struct {
 // несколько, старые строки живут на awg1.
 const relayBindsSchema = `
 CREATE TABLE IF NOT EXISTS relay_binds (
-    relay_id  INTEGER NOT NULL,
-    idx       INTEGER NOT NULL,
-    kind      TEXT    NOT NULL,
-    server_id INTEGER,
-    listen    INTEGER NOT NULL,
-    slot      TEXT    NOT NULL DEFAULT 'awg1',
+    relay_id    INTEGER NOT NULL,
+    idx         INTEGER NOT NULL,
+    kind        TEXT    NOT NULL,
+    server_id   INTEGER,
+    listen      INTEGER NOT NULL,
+    slot        TEXT    NOT NULL DEFAULT 'awg1',
+    target_host TEXT,
+    target_port INTEGER,
     PRIMARY KEY (relay_id, idx)
 );
 `
 
+// normHost — хост без квадратных скобок IPv6; IP приводится к канонической записи.
+func normHost(s string) string {
+	s = strings.TrimSpace(s)
+	if len(s) >= 2 && s[0] == '[' && s[len(s)-1] == ']' {
+		s = s[1 : len(s)-1]
+	}
+	if ip := net.ParseIP(s); ip != nil {
+		return ip.String()
+	}
+	return s
+}
+
+// sameHost — сравнение хостов после нормализации, без учёта регистра.
+func sameHost(a, b string) bool {
+	a, b = normHost(a), normHost(b)
+	return a != "" && b != "" && strings.EqualFold(a, b)
+}
+
 // bindsOf — сохранённые пересылки релея, в порядке добавления.
 func (n *Nodes) bindsOf(relayID int64) []relayBind {
-	rows, err := n.a.db.Query(`SELECT kind, server_id, listen, slot FROM relay_binds WHERE relay_id = ? ORDER BY idx`, relayID)
+	rows, err := n.a.db.Query(`SELECT kind, server_id, listen, slot, target_host, target_port FROM relay_binds WHERE relay_id = ? ORDER BY idx`, relayID)
 	if err != nil {
 		return nil
 	}
@@ -53,7 +81,7 @@ func (n *Nodes) bindsOf(relayID int64) []relayBind {
 	var out []relayBind
 	for rows.Next() {
 		b := relayBind{}
-		if err := rows.Scan(&b.Kind, &b.ServerID, &b.Listen, &b.Slot); err == nil {
+		if err := rows.Scan(&b.Kind, &b.ServerID, &b.Listen, &b.Slot, &b.TargetHost, &b.TargetPort); err == nil {
 			out = append(out, b)
 		}
 	}
@@ -62,7 +90,11 @@ func (n *Nodes) bindsOf(relayID int64) []relayBind {
 
 // setBinds — заменить все пересылки релея одним списком.
 func (n *Nodes) setBinds(relayID int64, binds []relayBind) error {
-	if _, err := n.a.db.Exec("DELETE FROM relay_binds WHERE relay_id = ?", relayID); err != nil {
+	return n.setBindsQ(n.a.db, relayID, binds)
+}
+
+func (n *Nodes) setBindsQ(q queryer, relayID int64, binds []relayBind) error {
+	if _, err := q.Exec("DELETE FROM relay_binds WHERE relay_id = ?", relayID); err != nil {
 		return err
 	}
 	for i, b := range binds {
@@ -70,17 +102,32 @@ func (n *Nodes) setBinds(relayID int64, binds []relayBind) error {
 		if slot == "" {
 			slot = slotDefault
 		}
-		if _, err := n.a.db.Exec(`INSERT INTO relay_binds (relay_id, idx, kind, server_id, listen, slot) VALUES (?, ?, ?, ?, ?, ?)`,
-			relayID, i, b.Kind, b.ServerID, b.Listen, slot); err != nil {
+		if _, err := q.Exec(`INSERT INTO relay_binds (relay_id, idx, kind, server_id, listen, slot, target_host, target_port) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+			relayID, i, b.Kind, b.ServerID, b.Listen, slot, b.TargetHost, b.TargetPort); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-// targetOf — цель пересылки: для vpn — endpoint сервера из профиля подписки (ui.db); для
-// kind самой панели — SUB_HOST и соответствующий порт ядра. Возвращает хост и порт.
+// targetOf — цель пересылки: для vpn с явной целью — target_host/target_port; иначе для
+// vpn — endpoint сервера из профиля подписки (ui.db); для kind самой панели — SUB_HOST и
+// соответствующий порт ядра. Возвращает хост и порт.
 func (n *Nodes) targetOf(b relayBind) (string, int, error) {
+	if b.TargetHost.Valid || b.TargetPort.Valid {
+		if b.Kind != "vpn" {
+			return "", 0, fmt.Errorf("внешняя цель допустима только для привязки vpn")
+		}
+		if !b.TargetHost.Valid || !b.TargetPort.Valid {
+			return "", 0, fmt.Errorf("target_host и target_port задаются парой")
+		}
+		host := normHost(b.TargetHost.String)
+		port := int(b.TargetPort.Int64)
+		if host == "" || port < 1 || port > 65535 {
+			return "", 0, fmt.Errorf("неверная внешняя цель привязки")
+		}
+		return host, port, nil
+	}
 	if b.Kind != "vpn" {
 		host := strings.TrimSpace(os.Getenv("SUB_HOST"))
 		if host == "" {
@@ -105,6 +152,9 @@ func (n *Nodes) targetOf(b relayBind) (string, int, error) {
 			return "", 0, fmt.Errorf("неизвестный вид привязки")
 		}
 		return host, port, nil
+	}
+	if !b.ServerID.Valid {
+		return "", 0, fmt.Errorf("у привязки vpn не заданы ни сервер, ни внешняя цель")
 	}
 	prof := n.a.sub.storedProfile(int(b.ServerID.Int64))
 	if prof == nil {
@@ -202,9 +252,13 @@ func (n *Nodes) relayJoinString(host string, id int64, secret []byte) string {
 	return "awgrelay://" + b64url.EncodeToString(b)
 }
 
-// bindsView — привязки релея для UI-редактора: {kind, server_id?, listen, slot?}.
+// bindsView — привязки релея для UI-редактора: {kind, server_id?, listen, slot?,
+// target_host, target_port}. listen — фактический порт слушателя.
 func (n *Nodes) bindsView(relayID int64) []any {
-	binds := n.bindsOf(relayID)
+	return bindsViewOf(n.bindsOf(relayID))
+}
+
+func bindsViewOf(binds []relayBind) []any {
 	out := make([]any, 0, len(binds))
 	for _, b := range binds {
 		o := jsjson.Object{{Key: "kind", Val: b.Kind}, {Key: "listen", Val: b.Listen}}
@@ -212,19 +266,288 @@ func (n *Nodes) bindsView(relayID int64) []any {
 			o = append(o, jsjson.KV{Key: "server_id", Val: b.ServerID.Int64})
 		}
 		if b.Kind == "vpn" {
-			o = append(o, jsjson.KV{Key: "slot", Val: b.Slot})
+			o = append(o, jsjson.KV{Key: "slot", Val: b.Slot},
+				jsjson.KV{Key: "target_host", Val: nullStr(b.TargetHost)},
+				jsjson.KV{Key: "target_port", Val: nullInt(b.TargetPort)})
 		}
 		out = append(out, o)
 	}
 	return out
 }
 
+// ── Проверки петель релеев ──────────────────────────────────────────────────
+
+func (n *Nodes) setRelayRouteError(id int64, msg string) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if msg == "" {
+		if st := n.state[id]; st != nil {
+			st.routeError = ""
+		}
+		return
+	}
+	st := n.state[id]
+	if st == nil {
+		st = &nodeState{}
+		n.state[id] = st
+	}
+	st.routeError = msg
+}
+
+// relayNodeInfo — релей в графе проверки петель.
+type relayNodeInfo struct {
+	id           int64
+	name         string
+	publicHost   string
+	observedHost string
+	listens      map[int]bool
+	binds        []relayBind
+}
+
+func (r *relayNodeInfo) owns(host string, port int) bool {
+	if !r.listens[port] {
+		return false
+	}
+	return sameHost(host, r.publicHost) || sameHost(host, r.observedHost)
+}
+
+// checkRelayRoutes — проверка петель для релея relayID с предлагаемыми binds и (необязательно)
+// публичным адресом publicHost. Цель не должна указывать на собственный порт релея, а граф
+// переходов между релеями не должен содержать цикл, проходящий через relayID.
+func (n *Nodes) checkRelayRoutes(relayID int64, binds []relayBind, publicHost *string) error {
+	infos := map[int64]*relayNodeInfo{}
+	var order []int64
+	for _, r := range n.relayRows() {
+		rb := n.bindsOf(r.ID)
+		ph := r.PublicHost.String
+		if r.ID == relayID {
+			rb = binds
+			if publicHost != nil {
+				ph = *publicHost
+			}
+		}
+		info := &relayNodeInfo{id: r.ID, name: r.Name, publicHost: normHost(ph),
+			observedHost: normHost(r.ObservedHost.String), listens: map[int]bool{}, binds: rb}
+		for _, b := range rb {
+			info.listens[b.Listen] = true
+		}
+		infos[r.ID] = info
+		order = append(order, r.ID)
+	}
+	self := infos[relayID]
+	if self == nil {
+		return nil
+	}
+	type target struct {
+		host string
+		port int
+	}
+	targets := map[int64][]target{}
+	for _, id := range order {
+		info := infos[id]
+		for _, b := range info.binds {
+			host, port, err := n.targetOf(b)
+			if err != nil {
+				if id == relayID {
+					return err
+				}
+				continue
+			}
+			targets[id] = append(targets[id], target{normHost(host), port})
+		}
+	}
+	// Петля на себя: цель совпадает с публичным/наблюдаемым адресом релея и его listen-портом.
+	for _, t := range targets[relayID] {
+		if self.owns(t.host, t.port) {
+			return fmt.Errorf("петля: цель %s:%d релея «%s» (#%d) указывает на его собственный порт",
+				t.host, t.port, self.name, self.id)
+		}
+	}
+	// Рёбра A → B: цель A совпадает с адресом и listen-портом B.
+	adj := map[int64][]int64{}
+	for _, a := range order {
+		for _, t := range targets[a] {
+			for _, b := range order {
+				if a == b {
+					continue
+				}
+				ib := infos[b]
+				if !ib.owns(t.host, t.port) {
+					continue
+				}
+				dup := false
+				for _, x := range adj[a] {
+					if x == b {
+						dup = true
+						break
+					}
+				}
+				if !dup {
+					adj[a] = append(adj[a], b)
+				}
+			}
+		}
+	}
+	// Поиск цикла, достижимого из relayID.
+	var path []int64
+	onPath := map[int64]int{}
+	done := map[int64]bool{}
+	var findCycle func(int64) []int64
+	findCycle = func(id int64) []int64 {
+		if done[id] {
+			return nil
+		}
+		onPath[id] = len(path)
+		path = append(path, id)
+		for _, nb := range adj[id] {
+			if idx, ok := onPath[nb]; ok {
+				cyc := append(append([]int64{}, path[idx:]...), nb)
+				return cyc
+			}
+			if cyc := findCycle(nb); cyc != nil {
+				return cyc
+			}
+		}
+		path = path[:len(path)-1]
+		delete(onPath, id)
+		done[id] = true
+		return nil
+	}
+	if cyc := findCycle(relayID); cyc != nil {
+		parts := make([]string, 0, len(cyc))
+		for _, id := range cyc {
+			if info := infos[id]; info != nil {
+				parts = append(parts, fmt.Sprintf("«%s» (#%d)", info.name, id))
+			} else {
+				parts = append(parts, fmt.Sprintf("#%d", id))
+			}
+		}
+		return fmt.Errorf("петля релеев: %s", strings.Join(parts, " → "))
+	}
+	return nil
+}
+
+// relayEntrypoints — активные (published|draining) точки входа, ссылающиеся на релей.
+func (n *Nodes) relayEntrypoints(relayID int64) []*entrypointRow {
+	rows, err := n.a.db.Query("SELECT "+entrypointCols+` FROM entrypoints
+        WHERE kind = 'relay' AND relay_id = ? AND state IN (?, ?) ORDER BY id`,
+		relayID, entrypointPublished, entrypointDraining)
+	if err != nil {
+		return nil
+	}
+	defer rows.Close()
+	var out []*entrypointRow
+	for rows.Next() {
+		if e := scanEntrypoint(rows); e != nil {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
+func bindMatchesEntrypoint(b relayBind, e *entrypointRow) bool {
+	if b.Kind != "vpn" || !b.ServerID.Valid || b.ServerID.Int64 != e.ServerID {
+		return false
+	}
+	slot := b.Slot
+	if slot == "" {
+		slot = slotDefault
+	}
+	return slot == e.Slot && b.Listen == int(e.Port)
+}
+
+func sameBind(a, b relayBind) bool {
+	sa, sb := a.Slot, b.Slot
+	if sa == "" {
+		sa = slotDefault
+	}
+	if sb == "" {
+		sb = slotDefault
+	}
+	if a.Kind != b.Kind || a.Listen != b.Listen || sa != sb {
+		return false
+	}
+	if a.ServerID.Valid != b.ServerID.Valid || a.ServerID.Valid && a.ServerID.Int64 != b.ServerID.Int64 {
+		return false
+	}
+	if a.TargetHost.Valid != b.TargetHost.Valid || a.TargetPort.Valid != b.TargetPort.Valid {
+		return false
+	}
+	if a.TargetHost.Valid && !sameHost(a.TargetHost.String, b.TargetHost.String) {
+		return false
+	}
+	return !a.TargetPort.Valid || a.TargetPort.Int64 == b.TargetPort.Int64
+}
+
+// affectedByBindChange — активные точки входа релея, привязанные к удалённой/изменённой
+// vpn-привязке и более не имеющие эквивалентной привязки.
+func (n *Nodes) affectedByBindChange(relayID int64, oldBinds, newBinds []relayBind) []*entrypointRow {
+	var out []*entrypointRow
+	for _, e := range n.relayEntrypoints(relayID) {
+		var old *relayBind
+		for i := range oldBinds {
+			if bindMatchesEntrypoint(oldBinds[i], e) {
+				old = &oldBinds[i]
+				break
+			}
+		}
+		if old == nil {
+			continue
+		}
+		kept := false
+		for _, nb := range newBinds {
+			if sameBind(*old, nb) {
+				kept = true
+				break
+			}
+		}
+		if !kept {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
+func relayEntrypointDetail(e *entrypointRow) jsjson.Object {
+	o := netEntrypointJSON(e)
+	return append(o, jsjson.KV{Key: "server_id", Val: e.ServerID})
+}
+
+// relayRetireConflict — 409 с деталями активных точек входа, требующих подтверждения.
+func relayRetireConflict(c *Ctx, msg string, eps []*entrypointRow) bool {
+	list := make([]any, 0, len(eps))
+	for _, e := range eps {
+		list = append(list, relayEntrypointDetail(e))
+	}
+	return c.JSON(409, jsjson.Object{
+		{Key: "error", Val: msg}, {Key: "confirm_required", Val: true}, {Key: "entrypoints", Val: list},
+	})
+}
+
+func retireEntrypointsQ(q queryer, eps []*entrypointRow) error {
+	for _, e := range eps {
+		if _, err := q.Exec("UPDATE entrypoints SET state = ? WHERE id = ?", entrypointRetired, e.ID); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // pushRelay — пуш маршрутов живому релею: {t:"relay", udp, tcp} (fire-and-forget, как
-// metrics_res у ноды). false — релей не подключён: привязки применятся при его
-// переподключении (push при ready-хэншейке).
+// metrics_res у ноды). Перед пушем проверяются цели и петли (включая legacy-цели из профиля):
+// при ошибке маршруты не отправляются, ошибка пишется в журнал и в route_error релея.
+// false — релей не подключён или маршруты не прошли проверку.
 func (n *Nodes) pushRelay(id int64) bool {
+	binds := n.bindsOf(id)
+	if err := n.checkRelayRoutes(id, binds, nil); err != nil {
+		n.setRelayRouteError(id, err.Error())
+		warnf("relays: маршруты релея #%d не собраны: %v", id, err)
+		return false
+	}
+	n.setRelayRouteError(id, "")
 	udp, tcp, _, err := n.relayRoutes(id)
 	if err != nil {
+		n.setRelayRouteError(id, err.Error())
 		warnf("relays: маршруты релея #%d не собраны: %v", id, err)
 		return false
 	}
@@ -239,7 +562,27 @@ func (n *Nodes) pushRelay(id int64) bool {
 	return true
 }
 
-// relayRouter — роуты /ui/relays (за JWT): список, создание, смена привязок, удаление.
+// parsePublicHost — необязательный public_host из тела запроса; пустая строка — сбросить.
+func parsePublicHost(v any) (sql.NullString, error) {
+	if v == nil {
+		return sql.NullString{}, nil
+	}
+	s, ok := v.(string)
+	if !ok {
+		return sql.NullString{}, fmt.Errorf("публичный адрес: строка")
+	}
+	h := normHost(s)
+	if h == "" {
+		return sql.NullString{}, nil
+	}
+	if !reHost.MatchString(h) {
+		return sql.NullString{}, fmt.Errorf("публичный адрес: недопустимый хост")
+	}
+	return sql.NullString{String: h, Valid: true}, nil
+}
+
+// relayRouter — роуты /ui/relays (за JWT): список, создание, смена привязок, изменение
+// публичного адреса/имени, клиентский адрес и удаление.
 func (n *Nodes) relayRouter() *Router {
 	if _, err := n.a.db.Exec(relayBindsSchema); err != nil {
 		warnf("relays: таблица привязок не открыта: %v", err)
@@ -262,6 +605,14 @@ func (n *Nodes) relayRouter() *Router {
 		if !ok || !reNodeName.MatchString(name) || !lenOK(name, 1, 40) {
 			return c.Error(400, "Имя: до 40 символов, без переводов строк и <>")
 		}
+		ph := sql.NullString{}
+		if raw, exists := c.Obj().Get("public_host"); exists {
+			v, err := parsePublicHost(raw)
+			if err != nil {
+				return c.Error(400, err.Error())
+			}
+			ph = v
+		}
 		binds, err := n.parseBinds(c.Obj().Get2("binds"))
 		if err != nil {
 			return c.Error(400, err.Error())
@@ -273,16 +624,28 @@ func (n *Nodes) relayRouter() *Router {
 		secret := make([]byte, 16)
 		rand.Read(secret)
 		h := sha256.Sum256(secret)
-		res, err := n.a.db.Exec("INSERT INTO nodes (name, join_hash, join_expires, created_at, role) VALUES (?, ?, ?, ?, 'relay')", name, h[:], now()+joinTTL, now())
+		res, err := n.a.db.Exec("INSERT INTO nodes (name, join_hash, join_expires, created_at, role, public_host) VALUES (?, ?, ?, ?, 'relay', ?)",
+			name, h[:], now()+joinTTL, now(), ph)
 		if err != nil {
 			return c.Error(500, "Internal server error")
 		}
 		id, _ := res.LastInsertId()
-		if err := n.setBinds(id, binds); err != nil {
+		cleanup := func() {
+			n.a.db.Exec("DELETE FROM relay_binds WHERE relay_id = ?", id)
 			n.a.db.Exec("DELETE FROM nodes WHERE id = ?", id)
+		}
+		if err := n.setBinds(id, binds); err != nil {
+			cleanup()
 			return c.Error(500, "Не удалось сохранить привязки")
 		}
+		phStr := ph.String
+		if err := n.checkRelayRoutes(id, binds, &phStr); err != nil {
+			cleanup()
+			return c.Error(400, err.Error())
+		}
+		n.setRelayRouteError(id, "")
 		return c.JSON(201, jsjson.Object{{Key: "id", Val: id}, {Key: "name", Val: name},
+			{Key: "public_host", Val: nullStr(ph)},
 			{Key: "join", Val: n.relayJoinString(host, id, secret)}, {Key: "expires_in", Val: joinTTL}})
 	})
 	// Смена привязок: у ещё не подключившегося релея — вместе с переписью join-строки
@@ -301,16 +664,33 @@ func (n *Nodes) relayRouter() *Router {
 		if err != nil {
 			return c.Error(400, err.Error())
 		}
-		if err := n.setBinds(id, binds); err != nil {
+		ph := row.PublicHost.String
+		if err := n.checkRelayRoutes(id, binds, &ph); err != nil {
+			return c.Error(400, err.Error())
+		}
+		oldBinds := n.bindsOf(id)
+		affected := n.affectedByBindChange(id, oldBinds, binds)
+		confirm := c.Obj().Get2("confirm_retire") == true
+		if len(affected) > 0 && !confirm {
+			return relayRetireConflict(c, "на изменяемую/удаляемую привязку ссылаются активные точки входа — подтвердите перевод их в retired", affected)
+		}
+		if err := n.a.tx(func(tx *sql.Tx) error {
+			if err := retireEntrypointsQ(tx, affected); err != nil {
+				return err
+			}
+			return n.setBindsQ(tx, id, binds)
+		}); err != nil {
 			return c.Error(500, "Не удалось сохранить привязки")
 		}
+		n.setRelayRouteError(id, "")
 		if row.Pub.Valid {
 			pushed := n.pushRelay(id)
 			note := ""
 			if !pushed {
 				note = "Релей не на связи — привязки сохранены и применятся, когда он подключится"
 			}
-			return c.JSON(200, jsjson.Object{{Key: "id", Val: id}, {Key: "name", Val: row.Name}, {Key: "pushed", Val: pushed}, {Key: "note", Val: note}})
+			return c.JSON(200, jsjson.Object{{Key: "id", Val: id}, {Key: "name", Val: row.Name},
+				{Key: "binds", Val: bindsViewOf(binds)}, {Key: "pushed", Val: pushed}, {Key: "note", Val: note}})
 		}
 		host := n.hostOf(c)
 		if !reHost.MatchString(host) {
@@ -321,6 +701,7 @@ func (n *Nodes) relayRouter() *Router {
 		h := sha256.Sum256(secret)
 		n.a.db.Exec("UPDATE nodes SET join_hash = ?, join_expires = ? WHERE id = ? AND pub IS NULL", h[:], now()+joinTTL, id)
 		return c.JSON(200, jsjson.Object{{Key: "id", Val: id}, {Key: "name", Val: row.Name},
+			{Key: "binds", Val: bindsViewOf(binds)},
 			{Key: "join", Val: n.relayJoinString(host, id, secret)}, {Key: "expires_in", Val: joinTTL}})
 	})
 	// Перевыписать строку подключения: релей ещё не привязал ключ (секрет одноразовый).
@@ -350,6 +731,285 @@ func (n *Nodes) relayRouter() *Router {
 		return c.JSON(200, jsjson.Object{{Key: "id", Val: id}, {Key: "name", Val: row.Name},
 			{Key: "join", Val: n.relayJoinString(host, id, secret)}, {Key: "expires_in", Val: joinTTL}})
 	})
+	// PUT /:id — смена имени и/или публичного адреса релея.
+	rt.Put("/:id", func(c *Ctx) bool {
+		id, ok := n.idOf(c)
+		var row *nodeRow
+		if ok {
+			row = n.row(id)
+		}
+		if row == nil || !row.isRelay() {
+			return c.Error(404, "Не найден")
+		}
+		o := c.Obj()
+		name := row.Name
+		if v, exists := o.Get("name"); exists {
+			s, ok := v.(string)
+			if !ok || !reNodeName.MatchString(s) || !lenOK(s, 1, 40) {
+				return c.Error(400, "Имя: до 40 символов, без переводов строк и <>")
+			}
+			name = s
+		}
+		ph := row.PublicHost
+		phChanged := false
+		if v, exists := o.Get("public_host"); exists {
+			np, err := parsePublicHost(v)
+			if err != nil {
+				return c.Error(400, err.Error())
+			}
+			phChanged = !strings.EqualFold(normHost(ph.String), normHost(np.String))
+			ph = np
+		}
+		var affected []*entrypointRow
+		if phChanged {
+			phs := ph.String
+			if err := n.checkRelayRoutes(id, n.bindsOf(id), &phs); err != nil {
+				return c.Error(400, err.Error())
+			}
+			affected = n.relayEntrypoints(id)
+			if len(affected) > 0 && o.Get2("confirm_retire") != true {
+				return relayRetireConflict(c, "на публичный адрес релея ссылаются активные точки входа — подтвердите перевод их в retired", affected)
+			}
+		}
+		if err := n.a.tx(func(tx *sql.Tx) error {
+			if err := retireEntrypointsQ(tx, affected); err != nil {
+				return err
+			}
+			_, err := tx.Exec("UPDATE nodes SET name = ?, public_host = ? WHERE id = ?", name, ph, id)
+			return err
+		}); err != nil {
+			return c.Error(500, "Не удалось сохранить релей")
+		}
+		if phChanged {
+			n.setRelayRouteError(id, "")
+		}
+		return c.JSON(200, jsjson.Object{{Key: "id", Val: id}, {Key: "name", Val: name},
+			{Key: "public_host", Val: nullStr(ph)}, {Key: "observed_host", Val: nullStr(row.ObservedHost)}})
+	})
+	// POST /:id/client-address — сделать адрес привязки клиентским (published entrypoint).
+	rt.Post("/:id/client-address", func(c *Ctx) bool {
+		id, ok := n.idOf(c)
+		var row *nodeRow
+		if ok {
+			row = n.row(id)
+		}
+		if row == nil || !row.isRelay() {
+			return c.Error(404, "Не найден")
+		}
+		if n.a.sub == nil {
+			return c.Error(503, "Подписка не настроена")
+		}
+		o := c.Obj()
+		sv, hasSrv := o.Get("server_id")
+		if !hasSrv || !isInt(sv) || int64(sv.(float64)) < 0 {
+			return c.Error(400, "server_id: целое число сервера")
+		}
+		serverID := int64(sv.(float64))
+		if !n.Exists(int(serverID)) {
+			return c.Error(400, fmt.Sprintf("сервер #%d не найден", serverID))
+		}
+		if sr := n.row(serverID); sr != nil && sr.isRelay() {
+			return c.Error(400, fmt.Sprintf("сервер #%d не найден", serverID))
+		}
+		bindIndex := -1
+		hasBI := false
+		if v, exists := o.Get("bind_index"); exists && v != nil {
+			if !isInt(v) || v.(float64) < 0 {
+				return c.Error(400, "bind_index: целое число привязки")
+			}
+			bindIndex = int(v.(float64))
+			hasBI = true
+		}
+		assignDevices := o.Get2("assign_devices") == true
+		confirmReplace := o.Get2("confirm_replace") == true
+		label, labelSet := "", false
+		if v, exists := o.Get("label"); exists && v != nil {
+			s, ok := v.(string)
+			if !ok {
+				return c.Error(400, "label: строка")
+			}
+			if !lenOK(s, 0, 80) {
+				return c.Error(400, "подпись: до 80 символов")
+			}
+			label, labelSet = s, true
+		}
+		provider, provSet := "", false
+		if v, exists := o.Get("provider"); exists && v != nil {
+			s, ok := v.(string)
+			if !ok {
+				return c.Error(400, "provider: строка")
+			}
+			if !lenOK(s, 0, 64) {
+				return c.Error(400, "провайдер: до 64 символов")
+			}
+			provider, provSet = s, true
+		}
+		slotRaw, _ := o.Get2("slot").(string)
+		slot := ""
+		if slotRaw != "" {
+			s, err := normSlot(slotRaw)
+			if err != nil {
+				return c.Error(400, err.Error())
+			}
+			slot = s
+		}
+		binds := n.bindsOf(id)
+		var bind relayBind
+		if hasBI {
+			if bindIndex >= len(binds) {
+				return c.Error(400, fmt.Sprintf("привязка #%d не найдена", bindIndex))
+			}
+			bind = binds[bindIndex]
+			if slot == "" {
+				slot = bind.Slot
+				if slot == "" {
+					slot = slotDefault
+				}
+			}
+		} else {
+			if slot == "" {
+				slot = slotDefault
+			}
+			matches := []int{}
+			for i, b := range binds {
+				if b.Kind != "vpn" || !b.ServerID.Valid || b.ServerID.Int64 != serverID {
+					continue
+				}
+				bs := b.Slot
+				if bs == "" {
+					bs = slotDefault
+				}
+				if bs == slot {
+					matches = append(matches, i)
+				}
+			}
+			if len(matches) == 0 {
+				return c.Error(400, fmt.Sprintf("у релея нет vpn-привязки к серверу #%d (канал %s) — укажите bind_index", serverID, slot))
+			}
+			if len(matches) > 1 {
+				return c.Error(400, fmt.Sprintf("у релея несколько vpn-привязок к серверу #%d (канал %s) — укажите bind_index", serverID, slot))
+			}
+			bind = binds[matches[0]]
+		}
+		if bind.Kind != "vpn" {
+			return c.Error(400, "привязка должна быть kind=vpn")
+		}
+		if !bind.ServerID.Valid || bind.ServerID.Int64 != serverID {
+			return c.Error(400, fmt.Sprintf("привязка не относится к серверу #%d", serverID))
+		}
+		bs := bind.Slot
+		if bs == "" {
+			bs = slotDefault
+		}
+		if bs != slot {
+			return c.Error(400, fmt.Sprintf("привязка относится к каналу %s, а не %s", bs, slot))
+		}
+		if bind.Listen < 1 || bind.Listen > 65535 {
+			return c.Error(400, fmt.Sprintf("у привязки нет корректного порта прослушивания: %d", bind.Listen))
+		}
+		publicHost := normHost(row.PublicHost.String)
+		if publicHost == "" {
+			return c.Error(400, "у релея не задан публичный адрес (public_host) — сначала укажите его в настройках релея")
+		}
+		var ep *entrypointRow
+		var conflict *entrypointRow
+		assigned := 0
+		var oldID sql.NullInt64
+		oldState := ""
+		err := n.a.tx(func(tx *sql.Tx) error {
+			cur := scanEntrypoint(tx.QueryRow("SELECT "+entrypointCols+` FROM entrypoints
+                WHERE server_id = ? AND slot = ? AND kind = 'relay' AND relay_id = ? ORDER BY id LIMIT 1`,
+				serverID, slot, id))
+			rows, err := tx.Query("SELECT "+entrypointCols+` FROM entrypoints
+                WHERE server_id = ? AND slot = ? AND state = ? ORDER BY id`, serverID, slot, entrypointPublished)
+			if err != nil {
+				return err
+			}
+			var others []*entrypointRow
+			for rows.Next() {
+				if e := scanEntrypoint(rows); e != nil && (cur == nil || e.ID != cur.ID) {
+					others = append(others, e)
+				}
+			}
+			rows.Close()
+			if len(others) > 0 {
+				if !confirmReplace {
+					conflict = others[0]
+					return errEntrypointConflict
+				}
+				oldID = sql.NullInt64{Int64: others[0].ID, Valid: true}
+				oldState = others[0].State
+				for _, e := range others {
+					if _, err := tx.Exec("UPDATE entrypoints SET state = ? WHERE id = ?", entrypointDraining, e.ID); err != nil {
+						return err
+					}
+				}
+			}
+			wasPublished := cur != nil && cur.State == entrypointPublished
+			if cur != nil {
+				ep = cur
+			} else {
+				ep = &entrypointRow{ServerID: serverID, Slot: slot, Kind: "relay",
+					RelayID: sql.NullInt64{Int64: id, Valid: true}}
+			}
+			ep.ServerID = serverID
+			ep.Slot = slot
+			ep.Kind = "relay"
+			ep.RelayID = sql.NullInt64{Int64: id, Valid: true}
+			ep.Host = publicHost
+			ep.Port = int64(bind.Listen)
+			ep.State = entrypointPublished
+			if !wasPublished || !ep.PublishedAt.Valid {
+				ep.PublishedAt = sql.NullInt64{Int64: now(), Valid: true}
+			}
+			ep.DrainUntil = sql.NullInt64{}
+			if labelSet {
+				ep.Label = label
+			} else if cur == nil {
+				ep.Label = ""
+			}
+			if provSet {
+				ep.Provider = provider
+			} else if cur == nil {
+				ep.Provider = ""
+			}
+			if err := n.a.sub.saveEntrypointQ(tx, ep); err != nil {
+				return err
+			}
+			if assignDevices {
+				res, err := tx.Exec("UPDATE device_peers SET entrypoint_id = ? WHERE server_id = ? AND slot = ? AND state = ?",
+					ep.ID, serverID, slot, peerActive)
+				if err != nil {
+					return err
+				}
+				cnt, _ := res.RowsAffected()
+				assigned = int(cnt)
+			}
+			return nil
+		})
+		if err == errEntrypointConflict {
+			return c.JSON(409, jsjson.Object{
+				{Key: "error", Val: "на канале уже есть опубликованная точка входа — подтвердите замену"},
+				{Key: "old_entrypoint", Val: netEntrypointJSON(conflict)},
+				{Key: "confirm_required", Val: true},
+			})
+		}
+		if err != nil {
+			return c.Error(500, "Не удалось сохранить клиентский адрес")
+		}
+		var oldStateVal any
+		if oldState != "" {
+			oldStateVal = oldState
+		}
+		return c.JSON(200, jsjson.Object{
+			{Key: "entrypoint", Val: netEntrypointJSON(ep)},
+			{Key: "assigned", Val: assigned},
+			{Key: "old_entrypoint_id", Val: nullInt(oldID)},
+			{Key: "old_state", Val: oldStateVal},
+			{Key: "bind_listen", Val: bind.Listen},
+			{Key: "relay_public_host", Val: publicHost},
+		})
+	})
 	rt.Delete("/:id", func(c *Ctx) bool {
 		id, ok := n.idOf(c)
 		var row *nodeRow
@@ -359,6 +1019,24 @@ func (n *Nodes) relayRouter() *Router {
 		if row == nil || !row.isRelay() {
 			return c.Error(404, "Не найден")
 		}
+		q := c.R.URL.Query()
+		confirm := q.Get("confirm") == "1" || q.Get("confirm_retire") == "1" || c.Obj().Get2("confirm_retire") == true
+		affected := n.relayEntrypoints(id)
+		if len(affected) > 0 && !confirm {
+			return relayRetireConflict(c, "на релей ссылаются активные точки входа — подтвердите перевод их в retired и удаление", affected)
+		}
+		if err := n.a.tx(func(tx *sql.Tx) error {
+			if err := retireEntrypointsQ(tx, affected); err != nil {
+				return err
+			}
+			if _, err := tx.Exec("DELETE FROM relay_binds WHERE relay_id = ?", id); err != nil {
+				return err
+			}
+			_, err := tx.Exec("DELETE FROM nodes WHERE id = ?", id)
+			return err
+		}); err != nil {
+			return c.Error(500, "Не удалось удалить релей")
+		}
 		n.mu.Lock()
 		conn := n.conns[id]
 		n.mu.Unlock()
@@ -366,17 +1044,17 @@ func (n *Nodes) relayRouter() *Router {
 			n.dropConn(id, conn)
 			closeWS(conn.ws, 4004, "removed")
 		}
-		n.a.db.Exec("DELETE FROM nodes WHERE id = ?", id)
-		n.a.db.Exec("DELETE FROM relay_binds WHERE relay_id = ?", id)
 		return c.JSON(200, jsjson.Object{{Key: "success", Val: true}, {Key: "id", Val: id}})
 	})
 	return rt
 }
 
-// parseBinds — binds из запроса: [{kind, server_id?, listen?}]. Порт слушателя берётся из
-// запроса, по умолчанию — порт цели; занятая другим bind'ом — следующий свободный. Все цели
-// проверяются сразу: профиль сервера или наружный адрес ядра (SUB_HOST). Пустой список
-// легален — релей подключается без маршрутов, привязываются серверы после (пуш агенту).
+// parseBinds — binds из запроса: [{kind, server_id?, listen?, slot?, target_host?, target_port?}].
+// Порт слушателя берётся из запроса, по умолчанию — порт цели; занятая другим bind'ом —
+// следующий свободный. Внешняя цель (target_host/target_port) допустима только для vpn и
+// задаётся парой; vpn может быть чистым форвардом без server_id, но тогда цель обязательна.
+// Все цели проверяются сразу: профиль сервера, внешняя цель или наружный адрес ядра (SUB_HOST).
+// Пустой список легален — релей подключается без маршрутов, привязываются серверы после.
 func (n *Nodes) parseBinds(v any) ([]relayBind, error) {
 	in, _ := v.([]any)
 	if len(in) > 8 {
@@ -399,34 +1077,75 @@ func (n *Nodes) parseBinds(v any) ([]relayBind, error) {
 		if isInt(m.Get2("listen")) {
 			want = int(m.Get2("listen").(float64))
 		}
+		slotGiven := false
 		if raw, ok := m.Get2("slot").(string); ok && raw != "" {
 			slot, err := normSlot(raw)
 			if err != nil {
 				return nil, fmt.Errorf("binds: %v", err)
 			}
 			b.Slot = slot
+			slotGiven = true
 		}
 		if isInt(m.Get2("server_id")) {
 			b.ServerID = sql.NullInt64{Int64: int64(m.Get2("server_id").(float64)), Valid: true}
 		}
-		if kind == "vpn" {
-			if !b.ServerID.Valid {
-				return nil, fmt.Errorf("binds: для vpn нужен server_id")
+		// Внешняя цель: непустой target_host и target_port — только парой и только для vpn.
+		th := ""
+		if tv, exists := m.Get("target_host"); exists && tv != nil {
+			s, ok := tv.(string)
+			if !ok {
+				return nil, fmt.Errorf("binds: target_host должен быть строкой")
 			}
-			// 0 — свой сервер панели: строки в nodes он не имеет (id 0 синтезируется в UI-списке),
-			// его endpoint проверит targetOf через server_profiles.
-			if b.ServerID.Int64 != 0 {
-				row := n.row(b.ServerID.Int64)
-				if row == nil || row.isRelay() {
-					return nil, fmt.Errorf("binds: сервер #%d не найден", b.ServerID.Int64)
+			th = normHost(s)
+		}
+		hasTP := false
+		tp := 0
+		if tv, exists := m.Get("target_port"); exists && tv != nil {
+			if !isInt(tv) {
+				return nil, fmt.Errorf("binds: target_port: целое число 1–65535")
+			}
+			tp = int(tv.(float64))
+			if tp < 1 || tp > 65535 {
+				return nil, fmt.Errorf("binds: target_port: 1–65535")
+			}
+			hasTP = true
+		}
+		if th != "" || hasTP {
+			if kind != "vpn" {
+				return nil, fmt.Errorf("binds: внешняя цель (target_host/target_port) допустима только для kind vpn")
+			}
+			if th == "" || !hasTP {
+				return nil, fmt.Errorf("binds: target_host и target_port задаются парой")
+			}
+			if !reHost.MatchString(th) {
+				return nil, fmt.Errorf("binds: недопустимый target_host")
+			}
+			b.TargetHost = sql.NullString{String: th, Valid: true}
+			b.TargetPort = sql.NullInt64{Int64: int64(tp), Valid: true}
+		}
+		if kind == "vpn" {
+			hasTarget := b.TargetHost.Valid && b.TargetPort.Valid
+			if !b.ServerID.Valid && !hasTarget {
+				return nil, fmt.Errorf("binds: для vpn нужен server_id или внешняя цель target_host/target_port")
+			}
+			if b.ServerID.Valid {
+				// 0 — свой сервер панели: строки в nodes он не имеет (id 0 синтезируется в UI-списке),
+				// его endpoint проверит targetOf через server_profiles.
+				if b.ServerID.Int64 != 0 {
+					row := n.row(b.ServerID.Int64)
+					if row == nil || row.isRelay() {
+						return nil, fmt.Errorf("binds: сервер #%d не найден", b.ServerID.Int64)
+					}
+				} else if !n.local {
+					return nil, fmt.Errorf("binds: сервер #0 не найден")
 				}
-			} else if !n.local {
-				return nil, fmt.Errorf("binds: сервер #0 не найден")
+			} else if slotGiven && b.Slot != slotDefault {
+				return nil, fmt.Errorf("binds: slot задаётся только вместе с server_id")
 			}
 		} else if b.ServerID.Valid {
 			return nil, fmt.Errorf("binds: server_id задаётся только для kind vpn")
 		}
-		_, port, terr := n.targetOf(relayBind{Kind: kind, ServerID: b.ServerID, Slot: b.Slot})
+		_, port, terr := n.targetOf(b)
 		if terr != nil {
 			return nil, terr
 		}

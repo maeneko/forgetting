@@ -15,7 +15,7 @@ const now = () => Math.floor(Date.now() / 1000);
 const rnd = (n: number) => Math.floor(Math.random() * n);
 const b64 = (n: number) => crypto.randomBytes(n).toString("base64");
 const GEN = "3.1";
-const MOCK_VERSION = "0.6.1.1";
+const MOCK_VERSION = "0.6.2";
 const GB = 1024 ** 3, TB = 1024 ** 4;
 
 // ── лимиты времени и трафика: одно состояние на пользователя и на мастер-ключ ──
@@ -109,13 +109,69 @@ let nodeId = 3;
 const joinStr = (id: number) => "awgjoin://" + Buffer.from(JSON.stringify({ v: 1, h: "localhost", p: 8443, pin: crypto.randomBytes(32).toString("base64url"), n: id, s: crypto.randomBytes(16).toString("base64url") })).toString("base64url");
 
 // ── релеи (awgrelay://) ──
-interface MRelayBind { kind: string; server_id?: number; listen?: number }
-interface MRelay { id: number; name: string; online: boolean; pending: boolean; last_seen: number | null; version: string | null; binds: MRelayBind[] }
+// Как в internal/ui/relays.go: vpn-привязка идёт либо к серверу (server_id + slot), либо к
+// внешней UDP-цели (target_host:target_port, server_id необязателен); listen — фактический
+// порт прослушивания. public_host — адрес, по которому клиенты видят релей (клиентский
+// адрес и режим «через наш релей»), observed_host — последний IP агента, route_error —
+// почему последний пуш маршрутов не прошёл проверку.
+interface MRelayBind {
+    kind: string;
+    listen: number;
+    server_id?: number;
+    slot?: string;
+    target_host?: string | null;
+    target_port?: number | null;
+}
+interface MRelay {
+    id: number; name: string; online: boolean; pending: boolean; last_seen: number | null; version: string | null;
+    public_host: string | null; observed_host: string | null; route_error: string | null;
+    binds: MRelayBind[];
+}
+const SLOT_DEFAULT = "awg1";
+const CASCADE_PROVIDER = "Amnezia Cascade";
+const reMockHost = /^[A-Za-z0-9.:_-]{1,253}$/;
+const reMockSlot = /^[a-z][a-z0-9_-]{0,15}$/;
+const normHost = (s: string) => {
+    let v = s.trim();
+    if (v.length >= 2 && v[0] === "[" && v[v.length - 1] === "]") v = v.slice(1, -1);
+    return v;
+};
+const hostsEqual = (a: string | null | undefined, b: string | null | undefined) =>
+    normHost(a ?? "").toLowerCase() === normHost(b ?? "").toLowerCase();
+const sameHost = (a: string | null | undefined, b: string | null | undefined) =>
+    normHost(a ?? "") !== "" && hostsEqual(a, b);
+// public_host из тела: undefined/null — не передан (для PUT — «не менять»), пустая строка —
+// сбросить, иначе проверка формата как reHost у бэкенда.
+const parsePublicHost = (v: unknown): { ok: true; value: string | null } | { ok: false; error: string } => {
+    if (v === undefined || v === null) return { ok: true, value: null };
+    if (typeof v !== "string") return { ok: false, error: "публичный адрес: строка" };
+    const h = normHost(v);
+    if (h === "") return { ok: true, value: null };
+    if (!reMockHost.test(h)) return { ok: false, error: "публичный адрес: недопустимый хост" };
+    return { ok: true, value: h };
+};
+// Порт цели по умолчанию для привязки: у vpn — порт внешней цели или порт канала сервера,
+// у поверхностей панели — их обычные порты.
+const slotPort = (slot: string) => NET_SLOTS.find(s => s.name === slot)?.listen_port ?? 27944;
+const bindDefaultPort = (kind: string, slot: string, targetPort: number | null) => {
+    if (kind === "vpn") return targetPort ?? slotPort(slot);
+    return kind === "hub" ? 8443 : kind === "sub" ? 443 : 8080;
+};
+const bindSlot = (b: MRelayBind) => b.slot || SLOT_DEFAULT;
+
 const mrelays: MRelay[] = [
-    { id: 1, name: "RU relay", online: true, pending: false, last_seen: null, version: MOCK_VERSION,
-      binds: [{ kind: "vpn", server_id: 0, listen: 51820 }, { kind: "sub", listen: 443 }] },
+    { id: 1, name: "RU relay", online: true, pending: false, last_seen: now() - 15, version: MOCK_VERSION,
+      public_host: "198.51.100.10", observed_host: "203.0.113.10", route_error: null,
+      binds: [
+          // сервер core (0), канал awg1 — на него ссылается published-точка входа «Москва»
+          { kind: "vpn", listen: 51820, server_id: 0, slot: "awg1", target_host: null, target_port: null },
+          // внешний UDP-форвардер: сервер Frankfurt (1), канал awg1 → Amnezia Cascade (entrypoint #6)
+          { kind: "vpn", listen: 51824, server_id: 1, slot: "awg1", target_host: "185.10.20.40", target_port: 51820 },
+          { kind: "sub", listen: 443 },
+      ] },
     { id: 2, name: "SPb edge", online: false, pending: true, last_seen: null, version: null,
-      binds: [{ kind: "vpn", server_id: 0, listen: 51821 }] },
+      public_host: null, observed_host: "203.0.113.44", route_error: null,
+      binds: [{ kind: "vpn", listen: 51821, server_id: 0, slot: "awg1", target_host: null, target_port: null }] },
 ];
 let relayId = 2;
 // Строка подключения БЕЗ маршрутов: релей подключается, затем панель пришлёт привязки
@@ -123,26 +179,101 @@ let relayId = 2;
 const relayStr = (id: number) => "awgrelay://" + Buffer.from(JSON.stringify({
     v: 1, h: "localhost", p: 8443, pin: crypto.randomBytes(32).toString("base64url"), n: id, s: crypto.randomBytes(16).toString("base64url"),
 })).toString("base64url");
-const relayBindsOk = (binds: unknown): MRelayBind[] | null => {
+
+// Разбор binds из запроса (как parseBinds в internal/ui/relays.go): vpn — server_id+slot или
+// внешняя пара target_host/target_port (только vpn; server_id у внешней цели необязателен),
+// listen пустой — порт цели, занятый — следующий свободный. Возвращает готовые привязки с
+// фактическим listen или текст ошибки.
+const relayBindsOk = (binds: unknown): MRelayBind[] | string => {
     if (binds === undefined || binds === null) return [];
-    if (!Array.isArray(binds) || binds.length > 8) return null;
+    if (!Array.isArray(binds)) return "binds: нужен массив";
+    if (binds.length > 8) return "binds: до 8 пересылок";
     const out: MRelayBind[] = [];
-    for (const b of binds) {
-        const kind = String((b as { kind?: unknown }).kind ?? "");
-        if (!(["vpn", "hub", "sub", "ui"] as const).includes(kind as "vpn")) return null;
-        const o: MRelayBind = { kind };
+    const used = new Set<number>();
+    for (const raw of binds) {
+        if (!raw || typeof raw !== "object") return "binds: неверный элемент";
+        const b = raw as Record<string, unknown>;
+        const kind = String(b.kind ?? "");
+        if (!(["vpn", "hub", "sub", "ui"] as const).includes(kind as "vpn")) return "binds: kind должен быть vpn, hub, sub или ui";
+        const hasTargetRaw = (b.target_host !== undefined && b.target_host !== null) || (b.target_port !== undefined && b.target_port !== null);
+        let serverId: number | null = null;
+        let slot = SLOT_DEFAULT;
+        let targetHost: string | null = null;
+        let targetPort: number | null = null;
         if (kind === "vpn") {
-            const sid = Number((b as { server_id?: unknown }).server_id);
-            if (!mnodes.some(n => n.id === sid) && sid !== 0) return null;
-            o.server_id = sid;
+            if (b.server_id !== undefined && b.server_id !== null) {
+                const sid = Number(b.server_id);
+                if (!Number.isInteger(sid) || sid < 0 || (sid !== 0 && !mnodes.some(n => n.id === sid))) return `binds: сервер #${String(b.server_id)} не найден`;
+                serverId = sid;
+            }
+            if (typeof b.slot === "string" && b.slot !== "") {
+                if (!reMockSlot.test(b.slot)) return "binds: канал — 1–16 символов [a-z0-9_-], начиная с буквы";
+                slot = b.slot;
+            }
+            const th = typeof b.target_host === "string" ? normHost(b.target_host) : "";
+            const hasTP = b.target_port !== undefined && b.target_port !== null;
+            if (th !== "" || hasTP) {
+                if (th === "" || !hasTP) return "binds: target_host и target_port задаются парой";
+                if (!reMockHost.test(th)) return "binds: недопустимый target_host";
+                const tp = Number(b.target_port);
+                if (!Number.isInteger(tp) || tp < 1 || tp > 65535) return "binds: target_port: 1–65535";
+                targetHost = th; targetPort = tp;
+            }
+            if (serverId === null && targetHost === null) return "binds: для vpn нужен server_id или внешняя цель target_host/target_port";
+            if (serverId === null && slot !== SLOT_DEFAULT) return "binds: slot задаётся только вместе с server_id";
+        } else {
+            if (b.server_id !== undefined && b.server_id !== null) return "binds: server_id задаётся только для kind vpn";
+            if (hasTargetRaw) return "binds: внешняя цель (target_host/target_port) допустима только для kind vpn";
         }
-        const listen = (b as { listen?: unknown }).listen;
-        if (listen !== undefined && listen !== null) {
-            const p = Number(listen);
-            if (!Number.isInteger(p) || p <= 0 || p > 65535) return null;
-            o.listen = p;
+        // listen: явный свободный порт — берём его; иначе порт цели или следующий свободный.
+        let want = 0;
+        if ((typeof b.listen === "number" || typeof b.listen === "string") && b.listen !== "") {
+            const p = Number(b.listen);
+            if (Number.isInteger(p) && p > 0 && p <= 65535) want = p;
+        }
+        let listen = want > 0 && !used.has(want) ? want : 0;
+        if (!listen) {
+            let p = bindDefaultPort(kind, slot, targetPort);
+            while (used.has(p)) p++;
+            if (p > 65535) return "binds: нет свободных портов";
+            listen = p;
+        }
+        used.add(listen);
+        const o: MRelayBind = { kind, listen };
+        if (kind === "vpn") {
+            if (serverId !== null) o.server_id = serverId;
+            o.slot = slot;
+            o.target_host = targetHost;
+            o.target_port = targetPort;
         }
         out.push(o);
+    }
+    return out;
+};
+
+// Одна и та же привязка (как sameBind в internal/ui/relays.go): вид, listen, канал, сервер и
+// внешняя цель. По ней видно, сохранилась ли привязка, на которую ссылается точка входа.
+const sameBind = (a: MRelayBind, b: MRelayBind) => {
+    if (a.kind !== b.kind || a.listen !== b.listen || bindSlot(a) !== bindSlot(b)) return false;
+    if ((a.server_id ?? null) !== (b.server_id ?? null)) return false;
+    const ah = a.target_host ?? null, bh = b.target_host ?? null;
+    const ap = a.target_port ?? null, bp = b.target_port ?? null;
+    if ((ah === null) !== (bh === null) || (ap === null) !== (bp === null)) return false;
+    if (ah !== null && !sameHost(ah, bh)) return false;
+    return ap === null || ap === bp;
+};
+// Активные (published|draining) точки входа, ссылающиеся на релей, и те из них, что
+// потеряли свою vpn-привязку после изменения списка binds.
+const activeRelayEntrypoints = (relayId: number) =>
+    NET_ENDPOINTS.filter(e => e.kind === "relay" && e.relay_id === relayId && (e.state === "published" || e.state === "draining"));
+const epBindMatches = (b: MRelayBind, ep: MEntrypoint) =>
+    b.kind === "vpn" && b.server_id != null && b.server_id === ep.server_id && bindSlot(b) === ep.slot && b.listen === ep.port;
+const affectedByBindChange = (relayId: number, oldBinds: MRelayBind[], newBinds: MRelayBind[]) => {
+    const out: MEntrypoint[] = [];
+    for (const ep of activeRelayEntrypoints(relayId)) {
+        const old = oldBinds.find(b => epBindMatches(b, ep));
+        if (!old) continue;
+        if (!newBinds.some(nb => sameBind(old, nb))) out.push(ep);
     }
     return out;
 };
@@ -187,38 +318,64 @@ const NET_SLOTS = [
     { name: "sen0", kind: "sen", state: "up",   listen_port: 51821, subnet: "10.10", endpoint: "sen.example.com:51821", server_pub: b64(32), gen: GEN, dns: "1.1.1.1", keepalive: 25, mtu: 1320, published: true },
     { name: "sen1", kind: "sen", state: "down", listen_port: 51822, subnet: "10.11", endpoint: "sen.example.com:51822", server_pub: b64(32), gen: GEN, dns: "1.1.1.1", keepalive: 25, mtu: 1320, published: false },
 ];
-const NET_PEERS: Record<string, { device_id: number; ip: string; peer_pub: string; state: string; drain_until: number | null }[]> = {
+const NET_PEERS: Record<string, { device_id: number; ip: string; peer_pub: string; state: string; drain_until: number | null; entrypoint_id?: number | null }[]> = {
     awg1: [
-        { device_id: 1, ip: "10.9.0.2", peer_pub: b64(32), state: "active", drain_until: null },
-        { device_id: 2, ip: "10.9.0.3", peer_pub: b64(32), state: "active", drain_until: null },
+        { device_id: 1, ip: "10.9.0.2", peer_pub: b64(32), state: "active", drain_until: null, entrypoint_id: 1 },
+        { device_id: 2, ip: "10.9.0.3", peer_pub: b64(32), state: "active", drain_until: null, entrypoint_id: 1 },
     ],
     sen0: [
-        { device_id: 3, ip: "10.10.0.2", peer_pub: b64(32), state: "active", drain_until: null },
-        { device_id: 4, ip: "10.10.0.3", peer_pub: b64(32), state: "draining", drain_until: now() + 3600 },
+        { device_id: 3, ip: "10.10.0.2", peer_pub: b64(32), state: "active", drain_until: null, entrypoint_id: 2 },
+        { device_id: 4, ip: "10.10.0.3", peer_pub: b64(32), state: "draining", drain_until: now() + 3600, entrypoint_id: 2 },
     ],
     sen1: [],
 };
-const NET_ENDPOINTS = [
-    { id: 1, slot: "awg1", kind: "relay", host: "relay.example.com", port: 51820, relay_id: 1, label: "Москва", provider: "reg.ru", state: "published", published_at: now() - 86400, drain_until: null, last_ok_at: now() - 60, last_handshake_at: now() - 30, note: "резервный вход" },
-    { id: 2, slot: "sen0", kind: "direct", host: "vpn.example.com", port: 51821, relay_id: null, label: "Франкфурт", provider: "hetzner", state: "published", published_at: now() - 3600, drain_until: null, last_ok_at: now() - 120, last_handshake_at: now() - 45, note: null },
-    { id: 3, slot: "sen0", kind: "direct", host: "old.example.com", port: 51821, relay_id: null, label: "старый вход", provider: "hetzner", state: "draining", published_at: now() - 172800, drain_until: now() + 3600, last_ok_at: now() - 900, last_handshake_at: now() - 800, note: "выводим" },
-    { id: 4, slot: "sen1", kind: "direct", host: "vpn.example.com", port: 51822, relay_id: null, label: "резерв", provider: "hetzner", state: "retired", published_at: now() - 259200, drain_until: null, last_ok_at: now() - 86400, last_handshake_at: null, note: null },
+// Точки входа (как entrypoints в internal/ui/networks.go): одна таблица на все серверы,
+// у каждой строки server_id; один published на server_id+slot. Поля — как в netEntrypointJSON.
+type MEntrypoint = {
+    id: number; server_id: number; slot: string; kind: string; host: string; port: number;
+    relay_id: number | null; label: string; provider: string; state: string;
+    published_at: number | null; drain_until: number | null; last_ok_at: number | null;
+    last_handshake_at: number | null; note: string | null;
+};
+const NET_ENDPOINTS: MEntrypoint[] = [
+    // core (server 0)
+    { id: 1, server_id: 0, slot: "awg1", kind: "relay", host: "198.51.100.10", port: 51820, relay_id: 1, label: "Москва", provider: "reg.ru", state: "published", published_at: now() - 86400, drain_until: null, last_ok_at: now() - 60, last_handshake_at: now() - 30, note: "резервный вход" },
+    { id: 2, server_id: 0, slot: "sen0", kind: "direct", host: "vpn.example.com", port: 51821, relay_id: null, label: "Франкфурт", provider: "hetzner", state: "published", published_at: now() - 3600, drain_until: null, last_ok_at: now() - 120, last_handshake_at: now() - 45, note: null },
+    { id: 3, server_id: 0, slot: "sen0", kind: "direct", host: "old.example.com", port: 51821, relay_id: null, label: "старый вход", provider: "hetzner", state: "draining", published_at: now() - 172800, drain_until: now() + 3600, last_ok_at: now() - 900, last_handshake_at: now() - 800, note: "выводим" },
+    { id: 4, server_id: 0, slot: "sen1", kind: "direct", host: "vpn.example.com", port: 51822, relay_id: null, label: "резерв", provider: "hetzner", state: "retired", published_at: now() - 259200, drain_until: null, last_ok_at: now() - 86400, last_handshake_at: null, note: null },
+    // Amnezia Cascade, напрямую (DNAT): sen1, адрес и порт Cascade из my.amnezia.host
+    { id: 5, server_id: 0, slot: "sen1", kind: "dnat", host: "185.10.20.30", port: 51820, relay_id: null, label: "Cascade · core", provider: CASCADE_PROVIDER, state: "published", published_at: now() - 600, drain_until: null, last_ok_at: null, last_handshake_at: null, note: "SSH: 185.10.20.30:22" },
+    // Amnezia Cascade через релей: Frankfurt (server 1), awg1 → vpn-привязка RU relay (listen 51824)
+    { id: 6, server_id: 1, slot: "awg1", kind: "relay", host: "198.51.100.10", port: 51824, relay_id: 1, label: "Cascade через релей", provider: CASCADE_PROVIDER, state: "published", published_at: now() - 300, drain_until: null, last_ok_at: null, last_handshake_at: null, note: "SSH: 185.10.20.40:2222" },
 ];
+let netEpId = NET_ENDPOINTS.reduce((m, e) => Math.max(m, e.id), 0);
 const NET_MOVES = [
     { id: 1, device_id: 2, from_slot: "awg1", to_slot: "sen0", state: "pending", updated_at: now() - 120 },
 ];
 const NET_SERVER_IDS = [0, 1];
 const netServerName = (id: number) => id === 0 ? "core" : "Frankfurt";
 const netSlotsFor = (_id: number) => NET_SLOTS;
-const netEndpointsFor = (_id: number) => NET_ENDPOINTS;
+const netEndpointsFor = (id: number) => NET_ENDPOINTS.filter(e => e.server_id === id);
+const epView = (e: MEntrypoint) => ({ ...e });
+// Опубликован ли канал сервера (published-точка входа) — как netPublished в networks_api.go.
+const netPublished = (id: number, slot: string) =>
+    NET_ENDPOINTS.some(e => e.server_id === id && e.slot === slot && e.state === "published");
+// Перевод активных устройств канала на новый адрес (assign_devices у client-address).
+const netAssignPeers = (slot: string, epId: number) => {
+    let n = 0;
+    for (const p of NET_PEERS[slot] ?? []) {
+        if (p.state === "active") { p.entrypoint_id = epId; n++; }
+    }
+    return n;
+};
 const netDetail = (id: number) => ({
     server_id: id,
     name: netServerName(id),
     online: id === 0 || !!mnodes.find(n => n.id === id)?.online,
     active_slot: "sen0",
     last_seen: id === 0 ? null : now() - 45,
-    slots: netSlotsFor(id).map(s => ({ ...s, peers: { active: NET_PEERS[s.name]?.filter(p => p.state === "active").length ?? 0, draining: NET_PEERS[s.name]?.filter(p => p.state === "draining").length ?? 0 } })),
-    entrypoints: netEndpointsFor(id),
+    slots: netSlotsFor(id).map(s => ({ ...s, published: netPublished(id, s.name), peers: { active: NET_PEERS[s.name]?.filter(p => p.state === "active").length ?? 0, draining: NET_PEERS[s.name]?.filter(p => p.state === "draining").length ?? 0 } })),
+    entrypoints: netEndpointsFor(id).map(epView),
     moves: NET_MOVES,
     capabilities: { multi_network: true },
 });
@@ -230,6 +387,92 @@ const netSummary = (id: number) => {
         entrypoints_count: d.entrypoints.length, pending_moves: d.moves.filter(m => m.state === "pending" || m.state === "running").length,
         last_seen: d.last_seen,
     };
+};
+
+// ── запись точек входа: POST/PUT/DELETE /ui/networks/:server/entrypoints* ────
+// Как internal/ui/networks_write.go: непереданные поля остаются как были, одна published
+// на server_id+slot (без confirm_replace — 409 old_entrypoint, с ним — прежняя в draining).
+// Для kind relay нужна vpn-привязка релея с тем же каналом и портом listen, а host должен
+// совпадать с public_host релея. state принимается из тела (по умолчанию published).
+const EP_KINDS = ["direct", "relay", "dnat"];
+const EP_STATES = ["published", "draining", "retired"];
+type EntrypointBody = Record<string, unknown>;
+const netCheckServer = (raw: string | undefined): { id: number } | { status: number; error: string } => {
+    const id = Number(raw);
+    if (raw === undefined || raw === "" || !Number.isInteger(id) || id < 0) return { status: 400, error: "Неверный id сервера" };
+    if (!NET_SERVER_IDS.includes(id)) return { status: 404, error: "Сервер не найден" };
+    return { id };
+};
+const netEntrypointApply = (body: EntrypointBody, base: MEntrypoint): { ep: MEntrypoint } | { status: number; error: string } => {
+    const e: MEntrypoint = { ...base };
+    if (typeof body.slot === "string") {
+        const slot = body.slot.trim();
+        if (slot !== "" && !reMockSlot.test(slot)) return { status: 400, error: `канал ${JSON.stringify(slot)}: допустимо 1–16 символов [a-z0-9_-], начиная с буквы` };
+        e.slot = slot || SLOT_DEFAULT;
+    }
+    if (e.slot === "") e.slot = SLOT_DEFAULT;
+    if (typeof body.kind === "string") e.kind = body.kind.trim();
+    if (!EP_KINDS.includes(e.kind)) return { status: 400, error: "вид точки входа: direct, relay или dnat" };
+    if (typeof body.state === "string" && EP_STATES.includes(body.state)) e.state = body.state;
+    if (typeof body.host === "string") e.host = normHost(body.host);
+    if (e.host === "") return { status: 400, error: "адрес точки входа не задан" };
+    if (e.host.length > 255) return { status: 400, error: "адрес точки входа: до 255 символов" };
+    if ("port" in body) {
+        const p = Number(body.port);
+        if (!Number.isInteger(p) || p < 1 || p > 65535) return { status: 400, error: "порт точки входа: 1–65535" };
+        e.port = p;
+    }
+    if (e.port < 1 || e.port > 65535) return { status: 400, error: "порт точки входа: 1–65535" };
+    if ("relay_id" in body) {
+        if (body.relay_id === null) e.relay_id = null;
+        else {
+            const rid = Number(body.relay_id);
+            if (!Number.isInteger(rid) || rid <= 0) return { status: 400, error: "relay_id: целое число релея" };
+            e.relay_id = rid;
+        }
+    }
+    if (typeof body.label === "string") e.label = body.label;
+    if (e.label.length > 80) return { status: 400, error: "подпись: до 80 символов" };
+    if (typeof body.provider === "string") e.provider = body.provider;
+    if (e.provider.length > 64) return { status: 400, error: "провайдер: до 64 символов" };
+    if ("note" in body) {
+        if (typeof body.note === "string") e.note = body.note === "" ? null : body.note;
+        else if (body.note === null) e.note = null;
+    }
+    // relay_id имеет смысл только у relay: у direct/dnat он очищается.
+    if (e.kind !== "relay") { e.relay_id = null; return { ep: e }; }
+    if (e.relay_id === null) return { status: 400, error: "для relay нужен relay_id" };
+    const relay = mrelays.find(x => x.id === e.relay_id);
+    if (!relay) return { status: 400, error: "релей не найден" };
+    const publicHost = normHost(relay.public_host ?? "");
+    if (publicHost === "") return { status: 400, error: `у релея «${relay.name}» не задан публичный адрес (public_host)` };
+    if (!sameHost(e.host, publicHost)) return { status: 400, error: `адрес точки входа должен совпадать с публичным адресом релея ${publicHost}` };
+    // vpn-привязка этого релея к серверу и каналу должна существовать, а порт — совпадать с listen.
+    const match: MRelayBind[] = [];
+    let otherSlot = "";
+    for (const b of relay.binds) {
+        if (b.kind !== "vpn" || b.server_id == null || b.server_id !== e.server_id) continue;
+        if (bindSlot(b) !== e.slot) { otherSlot = bindSlot(b); continue; }
+        match.push(b);
+    }
+    if (match.length === 0) {
+        if (otherSlot !== "") return { status: 409, error: `релей привязан к каналу ${otherSlot} сервера #${e.server_id}` };
+        return { status: 400, error: `у релея нет vpn-привязки к серверу #${e.server_id} (канал ${e.slot})` };
+    }
+    if (!match.some(b => b.listen === e.port)) {
+        return { status: 400, error: `порт точки входа должен совпадать с портом прослушивания привязки (${match[0].listen})` };
+    }
+    return { ep: e };
+};
+// Инвариант «один published на server_id+slot». Без confirm возвращает конфликтную строку
+// (ничего не меняя), с confirm переводит остальные published в draining.
+const netEpConflict = (serverId: number, ep: MEntrypoint, confirm: boolean): { conflict: MEntrypoint } | { old: MEntrypoint } | null => {
+    if (ep.state !== "published") return null;
+    const others = NET_ENDPOINTS.filter(x => x.server_id === serverId && x.slot === ep.slot && x.state === "published" && x.id !== ep.id);
+    if (others.length === 0) return null;
+    if (!confirm) return { conflict: others[0] };
+    for (const o of others) { o.state = "draining"; o.drain_until = o.drain_until ?? now() + 3600; }
+    return { old: others[0] };
 };
 
 // ── ротация ──────────────────────────────────────────────────────────────────
@@ -314,8 +557,86 @@ app.get("/ui/networks/:server/slots/:slot", (q, r) => {
     if (!Number.isInteger(id) || !NET_SERVER_IDS.includes(id)) { r.status(404).json({ error: "Сервер не найден" }); return; }
     const slot = netSlotsFor(id).find(s => s.name === q.params.slot);
     if (!slot) { r.status(404).json({ error: "Канал не найден" }); return; }
-    r.json({ server_id: id, slot, peers: NET_PEERS[slot.name] ?? [], entrypoints: netEndpointsFor(id).filter(e => e.slot === slot.name) });
+    r.json({ server_id: id, slot, peers: NET_PEERS[slot.name] ?? [], entrypoints: netEndpointsFor(id).filter(e => e.slot === slot.name).map(epView) });
 });
+
+// Запись точек входа (как internal/ui/networks_write.go). Ответ — всегда epView (без секретов).
+app.post("/ui/networks/:server/entrypoints", (q, r) => {
+    const srv = netCheckServer(q.params.server);
+    if ("error" in srv) return r.status(srv.status).json({ error: srv.error });
+    const body = (q.body ?? {}) as EntrypointBody;
+    const base: MEntrypoint = {
+        id: 0, server_id: srv.id, slot: SLOT_DEFAULT, kind: "", host: "", port: 0, relay_id: null, label: "",
+        provider: "", state: "published", published_at: now(), drain_until: null, last_ok_at: null, last_handshake_at: null, note: null,
+    };
+    const applied = netEntrypointApply(body, base);
+    if ("error" in applied) return r.status(applied.status).json({ error: applied.error });
+    const ep = applied.ep;
+    const res = netEpConflict(srv.id, ep, body.confirm_replace === true);
+    if (res && "conflict" in res) {
+        return r.status(409).json({ error: "на канале уже есть опубликованная точка входа — подтвердите замену", old_entrypoint: epView(res.conflict), confirm_required: true });
+    }
+    ep.id = ++netEpId;
+    NET_ENDPOINTS.push(ep);
+    r.status(201).json(epView(ep));
+});
+app.put("/ui/networks/:server/entrypoints/:id", (q, r) => {
+    const srv = netCheckServer(q.params.server);
+    if ("error" in srv) return r.status(srv.status).json({ error: srv.error });
+    const id = Number(q.params.id);
+    if (!Number.isInteger(id) || id <= 0) return r.status(400).json({ error: "Неверный id точки входа" });
+    const ep = NET_ENDPOINTS.find(e => e.id === id && e.server_id === srv.id);
+    if (!ep) return r.status(404).json({ error: "Точка входа не найдена" });
+    const body = (q.body ?? {}) as EntrypointBody;
+    const applied = netEntrypointApply(body, ep);
+    if ("error" in applied) return r.status(applied.status).json({ error: applied.error });
+    const next = applied.ep;
+    const res = netEpConflict(srv.id, next, body.confirm_replace === true);
+    if (res && "conflict" in res) {
+        return r.status(409).json({ error: "на канале уже есть опубликованная точка входа — подтвердите замену", old_entrypoint: epView(res.conflict), confirm_required: true });
+    }
+    Object.assign(ep, next);
+    r.json(epView(ep));
+});
+// Удаление идемпотентно: отсутствие строки — не ошибка; чужой сервер — 404.
+app.delete("/ui/networks/:server/entrypoints/:id", (q, r) => {
+    const srv = netCheckServer(q.params.server);
+    if ("error" in srv) return r.status(srv.status).json({ error: srv.error });
+    const id = Number(q.params.id);
+    if (!Number.isInteger(id) || id <= 0) return r.status(400).json({ error: "Неверный id точки входа" });
+    const i = NET_ENDPOINTS.findIndex(e => e.id === id);
+    if (i >= 0 && NET_ENDPOINTS[i].server_id !== srv.id) return r.status(404).json({ error: "Точка входа не найдена" });
+    if (i >= 0) NET_ENDPOINTS.splice(i, 1);
+    r.json({ success: true, id });
+});
+// Смена состояния кнопками вкладки «Сети» (как networksEntrypointAction): publish проверяет
+// «один published на канал» и без confirm_replace отвечает 409 old_entrypoint.
+for (const act of ["publish", "drain", "retire"] as const) {
+    app.post(`/ui/networks/:server/entrypoints/:id/${act}`, (q, r) => {
+        const srv = netCheckServer(q.params.server);
+        if ("error" in srv) return r.status(srv.status).json({ error: srv.error });
+        const id = Number(q.params.id);
+        if (!Number.isInteger(id) || id <= 0) return r.status(400).json({ error: "Неверный id точки входа" });
+        const ep = NET_ENDPOINTS.find(e => e.id === id && e.server_id === srv.id);
+        if (!ep) return r.status(404).json({ error: "Точка входа не найдена" });
+        if (act === "publish") {
+            const res = netEpConflict(srv.id, { ...ep, state: "published" }, q.body?.confirm_replace === true);
+            if (res && "conflict" in res) {
+                return r.status(409).json({ error: "на канале уже есть опубликованная точка входа — подтвердите замену", old_entrypoint: epView(res.conflict), confirm_required: true });
+            }
+            ep.state = "published";
+            ep.published_at = ep.published_at ?? now();
+            ep.drain_until = null;
+        } else if (act === "drain") {
+            ep.state = "draining";
+            ep.drain_until = ep.drain_until ?? now() + 3600;
+        } else {
+            ep.state = "retired";
+            ep.drain_until = null;
+        }
+        r.json(epView(ep));
+    });
+}
 
 app.get("/ui/rotation", (q, r) => {
     rotAdvance();
@@ -429,25 +750,167 @@ app.put("/ui/tabs", (q, r) => {
     r.json({ enabled: enabledTabs });
 });
 
-app.get("/ui/relays", (_q, r) => r.json({ hub: true, relays: mrelays.map(({ id, name, online, pending, last_seen, version, binds }) => ({ id, name, online, pending, last_seen, version, binds })) }));
-app.post("/ui/relays", (q, r) => {
-    const name = String(q.body.name ?? "");
-    if (!name || name.length > 40) return r.status(400).json({ error: "Имя: до 40 символов, без переводов строк и <>" });
-    const binds = relayBindsOk(q.body.binds);
-    if (binds === null) return r.status(400).json({ error: "binds: до 8 пересылок с корректными видами и портами" });
-    const id = ++relayId;
-    mrelays.push({ id, name, online: false, pending: true, last_seen: null, version: null, binds });
-    setTimeout(() => { const n = mrelays.find(x => x.id === id); if (n) { n.pending = false; n.online = true; n.version = MOCK_VERSION; } }, 60_000);
-    r.status(201).json({ id, name, join: relayStr(id), expires_in: 3600 });
+// ── релеи: роуты /ui/relays (как internal/ui/relays.go) ──────────────────────
+const relayView = (n: MRelay) => ({
+    id: n.id, name: n.name, online: n.online, pending: n.pending, last_seen: n.last_seen, version: n.version,
+    public_host: n.public_host, observed_host: n.observed_host, route_error: n.route_error,
+    binds: n.binds,
 });
+const relayNameOk = (name: string) => !!name && name.length <= 40 && !/[\r\n<>]/.test(name);
+const relayRetire = (r: any, msg: string, eps: MEntrypoint[]) =>
+    r.status(409).json({ error: msg, confirm_required: true, entrypoints: eps.map(epView) });
+
+app.get("/ui/relays", (_q, r) => r.json({ hub: true, relays: mrelays.map(relayView) }));
+app.post("/ui/relays", (q, r) => {
+    const name = String(q.body?.name ?? "");
+    if (!relayNameOk(name)) return r.status(400).json({ error: "Имя: до 40 символов, без переводов строк и <>" });
+    const ph = parsePublicHost(q.body?.public_host);
+    if (!ph.ok) return r.status(400).json({ error: ph.error });
+    const binds = relayBindsOk(q.body?.binds);
+    if (typeof binds === "string") return r.status(400).json({ error: binds });
+    const id = ++relayId;
+    mrelays.push({ id, name, online: false, pending: true, last_seen: null, version: null,
+        public_host: ph.value, observed_host: null, route_error: null, binds });
+    setTimeout(() => { const n = mrelays.find(x => x.id === id); if (n) { n.pending = false; n.online = true; n.version = MOCK_VERSION; } }, 60_000);
+    r.status(201).json({ id, name, public_host: ph.value, join: relayStr(id), expires_in: 3600 });
+});
+// PUT /:id — имя и/или публичный адрес. Смена public_host, когда на релей ссылаются активные
+// (published|draining) точки входа, без confirm_retire отвечает 409; с ним — переводит их в retired.
+app.put("/ui/relays/:id", (q, r) => {
+    const n = mrelays.find(x => x.id === Number(q.params.id));
+    if (!n) return r.status(404).json({ error: "Не найден" });
+    const body = q.body ?? {};
+    let name = n.name;
+    if ("name" in body) {
+        const s = body.name;
+        if (typeof s !== "string" || !relayNameOk(s)) return r.status(400).json({ error: "Имя: до 40 символов, без переводов строк и <>" });
+        name = s;
+    }
+    let ph = n.public_host;
+    let phChanged = false;
+    if ("public_host" in body) {
+        const parsed = parsePublicHost(body.public_host);
+        if (!parsed.ok) return r.status(400).json({ error: parsed.error });
+        phChanged = !hostsEqual(n.public_host, parsed.value);
+        ph = parsed.value;
+    }
+    if (phChanged) {
+        const active = activeRelayEntrypoints(n.id);
+        if (active.length && body.confirm_retire !== true) {
+            return relayRetire(r, "на публичный адрес релея ссылаются активные точки входа — подтвердите перевод их в retired", active);
+        }
+        for (const ep of active) ep.state = "retired";
+        n.route_error = null;
+    }
+    n.name = name; n.public_host = ph;
+    r.json({ id: n.id, name: n.name, public_host: n.public_host, observed_host: n.observed_host });
+});
+// POST /:id/bind — заменить привязки целиком. Привязка, на которую ссылается активная точка
+// входа, не должна исчезнуть/измениться без confirm_retire (иначе 409 с entrypoints). В ответе
+// binds — фактические привязки с listen.
 app.post("/ui/relays/:id/bind", (q, r) => {
     const n = mrelays.find(x => x.id === Number(q.params.id));
     if (!n) return r.status(404).json({ error: "Не найден" });
-    const binds = relayBindsOk(q.body.binds);
-    if (binds === null) return r.status(400).json({ error: "binds: до 8 пересылок с корректными видами и портами" });
+    const body = q.body ?? {};
+    const binds = relayBindsOk(body.binds);
+    if (typeof binds === "string") return r.status(400).json({ error: binds });
+    const affected = affectedByBindChange(n.id, n.binds, binds);
+    if (affected.length && body.confirm_retire !== true) {
+        return relayRetire(r, "на изменяемую/удаляемую привязку ссылаются активные точки входа — подтвердите перевод их в retired", affected);
+    }
+    for (const ep of affected) ep.state = "retired";
     n.binds = binds;
-    if (!n.pending) return r.json({ id: n.id, name: n.name, pushed: true, note: "" });
-    r.json({ id: n.id, name: n.name, join: relayStr(n.id), expires_in: 3600 });
+    n.route_error = null;
+    if (!n.pending) return r.json({ id: n.id, name: n.name, binds: n.binds, pushed: true, note: "" });
+    r.json({ id: n.id, name: n.name, binds: n.binds, join: relayStr(n.id), expires_in: 3600 });
+});
+// POST /:id/client-address — сделать адрес vpn-привязки клиентским: entrypoint kind='relay'
+// с host = public_host релея и port = фактический listen привязки, state='published'.
+// Другой published на server_id+slot без confirm_replace — 409 old_entrypoint (с ним — в draining).
+app.post("/ui/relays/:id/client-address", (q, r) => {
+    const n = mrelays.find(x => x.id === Number(q.params.id));
+    if (!n) return r.status(404).json({ error: "Не найден" });
+    const body = q.body ?? {};
+    const sid = Number(body.server_id);
+    if (body.server_id === undefined || body.server_id === null || !Number.isInteger(sid) || sid < 0 || (sid !== 0 && !mnodes.some(x => x.id === sid))) {
+        return r.status(400).json({ error: "server_id: целое число сервера" });
+    }
+    let bindIndex = -1;
+    const hasBI = body.bind_index !== undefined && body.bind_index !== null;
+    if (hasBI) {
+        const bi = Number(body.bind_index);
+        if (!Number.isInteger(bi) || bi < 0) return r.status(400).json({ error: "bind_index: целое число привязки" });
+        if (bi >= n.binds.length) return r.status(400).json({ error: `привязка #${bi} не найдена` });
+        bindIndex = bi;
+    }
+    let slot = "";
+    if (typeof body.slot === "string" && body.slot !== "") {
+        if (!reMockSlot.test(body.slot)) return r.status(400).json({ error: `канал ${JSON.stringify(body.slot)}: допустимо 1–16 символов [a-z0-9_-], начиная с буквы` });
+        slot = body.slot;
+    }
+    let bind: MRelayBind | undefined;
+    if (hasBI) {
+        bind = n.binds[bindIndex];
+        if (slot === "") slot = bindSlot(bind);
+    } else {
+        if (slot === "") slot = SLOT_DEFAULT;
+        const matches = n.binds.map((b, i) => ({ b, i }))
+            .filter(({ b }) => b.kind === "vpn" && b.server_id != null && b.server_id === sid && bindSlot(b) === slot);
+        if (matches.length === 0) return r.status(400).json({ error: `у релея нет vpn-привязки к серверу #${sid} (канал ${slot}) — укажите bind_index` });
+        if (matches.length > 1) return r.status(400).json({ error: `у релея несколько vpn-привязок к серверу #${sid} (канал ${slot}) — укажите bind_index` });
+        bind = matches[0].b; bindIndex = matches[0].i;
+    }
+    if (!bind || bind.kind !== "vpn") return r.status(400).json({ error: "привязка должна быть kind=vpn" });
+    if (bind.server_id == null || bind.server_id !== sid) return r.status(400).json({ error: `привязка не относится к серверу #${sid}` });
+    if (bindSlot(bind) !== slot) return r.status(400).json({ error: `привязка относится к каналу ${bindSlot(bind)}, а не ${slot}` });
+    if (bind.listen < 1 || bind.listen > 65535) return r.status(400).json({ error: `у привязки нет корректного порта прослушивания: ${bind.listen}` });
+    const publicHost = normHost(n.public_host ?? "");
+    if (publicHost === "") return r.status(400).json({ error: "у релея не задан публичный адрес (public_host) — сначала укажите его в настройках релея" });
+    let label = "", labelSet = false;
+    if (body.label !== undefined && body.label !== null) {
+        if (typeof body.label !== "string") return r.status(400).json({ error: "label: строка" });
+        if (body.label.length > 80) return r.status(400).json({ error: "подпись: до 80 символов" });
+        label = body.label; labelSet = true;
+    }
+    let provider = "", provSet = false;
+    if (body.provider !== undefined && body.provider !== null) {
+        if (typeof body.provider !== "string") return r.status(400).json({ error: "provider: строка" });
+        if (body.provider.length > 64) return r.status(400).json({ error: "провайдер: до 64 символов" });
+        provider = body.provider; provSet = true;
+    }
+    const assignDevices = body.assign_devices === true;
+    const confirmReplace = body.confirm_replace === true;
+    const inSlot = NET_ENDPOINTS.filter(e => e.server_id === sid && e.slot === slot);
+    const cur = inSlot.find(e => e.kind === "relay" && e.relay_id === n.id);
+    const others = inSlot.filter(e => e.state === "published" && (!cur || e.id !== cur.id));
+    if (others.length && !confirmReplace) {
+        return r.status(409).json({
+            error: "на канале уже есть опубликованная точка входа — подтвердите замену",
+            old_entrypoint: epView(others[0]), confirm_required: true,
+        });
+    }
+    let oldId: number | null = null, oldState: string | null = null;
+    if (others.length) {
+        oldId = others[0].id; oldState = others[0].state;
+        for (const o of others) { o.state = "draining"; o.drain_until = o.drain_until ?? now() + 3600; }
+    }
+    const wasPublished = !!cur && cur.state === "published";
+    let ep: MEntrypoint;
+    if (cur) ep = cur;
+    else {
+        ep = { id: ++netEpId, server_id: sid, slot, kind: "relay", host: publicHost, port: bind.listen, relay_id: n.id,
+            label: "", provider: "", state: "published", published_at: now(), drain_until: null, last_ok_at: null,
+            last_handshake_at: null, note: null };
+        NET_ENDPOINTS.push(ep);
+    }
+    ep.server_id = sid; ep.slot = slot; ep.kind = "relay"; ep.relay_id = n.id;
+    ep.host = publicHost; ep.port = bind.listen; ep.state = "published";
+    if (!wasPublished || ep.published_at == null) ep.published_at = now();
+    ep.drain_until = null;
+    if (labelSet) ep.label = label; else if (!cur) ep.label = "";
+    if (provSet) ep.provider = provider; else if (!cur) ep.provider = "";
+    const assigned = assignDevices ? netAssignPeers(slot, ep.id) : 0;
+    r.json({ entrypoint: epView(ep), assigned, old_entrypoint_id: oldId, old_state: oldState, bind_listen: bind.listen, relay_public_host: publicHost });
 });
 app.post("/ui/relays/:id/join", (q, r) => {
     const n = mrelays.find(x => x.id === Number(q.params.id));
@@ -455,10 +918,20 @@ app.post("/ui/relays/:id/join", (q, r) => {
     if (!n.pending) return r.status(409).json({ error: "Релей уже подключён — строка не нужна" });
     r.json({ id: n.id, name: n.name, join: relayStr(n.id), expires_in: 3600 });
 });
+// DELETE /:id — без confirm (query confirm/confirm_retire или тело) при активных точках входа 409,
+// с подтверждением они уходят в retired и релей удаляется.
 app.delete("/ui/relays/:id", (q, r) => {
     const i = mrelays.findIndex(x => x.id === Number(q.params.id));
     if (i < 0) return r.status(404).json({ error: "Не найден" });
-    mrelays.splice(i, 1); r.json({ success: true });
+    const n = mrelays[i];
+    const confirm = q.query.confirm === "1" || q.query.confirm_retire === "1" || q.body?.confirm_retire === true;
+    const active = activeRelayEntrypoints(n.id);
+    if (active.length && !confirm) {
+        return relayRetire(r, "на релей ссылаются активные точки входа — подтвердите перевод их в retired и удаление", active);
+    }
+    for (const ep of active) ep.state = "retired";
+    mrelays.splice(i, 1);
+    r.json({ success: true, id: n.id });
 });
 app.post("/ui/nodes", (q, r) => {
     const name = String(q.body.name ?? "");

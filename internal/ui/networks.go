@@ -37,7 +37,12 @@ import (
 // берётся из профиля), а запуск ротации — канал, на который он рассчитан
 // (rotation_runs.target_slot, пусто — прежнее поведение). Обе колонки добавляются
 // ADD COLUMN: перестройки таблиц нет, старые строки получают NULL и ”.
-const schemaCurrent = 8
+//
+// v9: у привязки релея может быть явная внешняя цель (relay_binds.target_host/target_port,
+// NULL — прежнее вычисление из профиля/SUB_HOST), а нода помнит подтверждённый публичный
+// адрес (nodes.public_host) и последний IP подключения агента (nodes.observed_host).
+// Колонки nullable, добавляются ADD COLUMN.
+const schemaCurrent = 9
 
 const schemaVersionKey = "schema_version"
 
@@ -315,6 +320,9 @@ func (s *Sub) migrateSchema() error {
 		if err := migrateV8(tx); err != nil {
 			return err
 		}
+		if err := migrateV9(tx); err != nil {
+			return err
+		}
 		if _, err := tx.Exec(`INSERT INTO sub_meta (key, value) VALUES (?, ?)
             ON CONFLICT(key) DO UPDATE SET value = excluded.value`, schemaVersionKey, strconv.Itoa(schemaCurrent)); err != nil {
 			return err
@@ -500,6 +508,36 @@ func migrateV8(tx *sql.Tx) error {
 	if !hasColumn(tx, "rotation_runs", "target_slot") {
 		if _, err := tx.Exec("ALTER TABLE rotation_runs ADD COLUMN target_slot TEXT NOT NULL DEFAULT ''"); err != nil {
 			return err
+		}
+	}
+	return nil
+}
+
+// migrateV9 — колонки v9: внешняя цель у привязки релея и публичный/наблюдаемый адрес
+// ноды. Старые строки получают NULL; повторный запуск безопасен. Таблицы nodes может ещё
+// не быть (Sub в тестах/до newNodes) — тогда её колонки добавит newNodes при создании.
+func migrateV9(tx *sql.Tx) error {
+	if !hasColumn(tx, "relay_binds", "target_host") {
+		if _, err := tx.Exec("ALTER TABLE relay_binds ADD COLUMN target_host TEXT"); err != nil {
+			return err
+		}
+	}
+	if !hasColumn(tx, "relay_binds", "target_port") {
+		if _, err := tx.Exec("ALTER TABLE relay_binds ADD COLUMN target_port INTEGER"); err != nil {
+			return err
+		}
+	}
+	var n int
+	if tx.QueryRow("SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'nodes'").Scan(&n) == nil && n > 0 {
+		if !hasColumn(tx, "nodes", "public_host") {
+			if _, err := tx.Exec("ALTER TABLE nodes ADD COLUMN public_host TEXT"); err != nil {
+				return err
+			}
+		}
+		if !hasColumn(tx, "nodes", "observed_host") {
+			if _, err := tx.Exec("ALTER TABLE nodes ADD COLUMN observed_host TEXT"); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
@@ -884,12 +922,20 @@ func (s *Sub) upsertDevicePeer(p *devicePeerRow) error {
 		p.DrainUntil = sql.NullInt64{}
 	}
 	p.Slot = slot
-	_, err = s.a.db.Exec(`INSERT INTO device_peers (device_id, server_id, slot, state, drain_until, peer_pub, ip, psk, psk_pending)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+	// Новый пир наследует единственную published-точку входа канала; существующую строку
+	// upsert не трогает (entrypoint_id меняет только setPeerEntrypoint).
+	var ep sql.NullInt64
+	var exists int
+	if s.a.db.QueryRow("SELECT 1 FROM device_peers WHERE device_id = ? AND server_id = ? AND slot = ?",
+		p.DeviceID, p.ServerID, p.Slot).Scan(&exists) != nil {
+		ep = s.defaultEntrypointID(s.a.db, p.ServerID, p.Slot)
+	}
+	_, err = s.a.db.Exec(`INSERT INTO device_peers (device_id, server_id, slot, state, drain_until, peer_pub, ip, psk, psk_pending, entrypoint_id)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(device_id, server_id, slot) DO UPDATE SET
             state = excluded.state, drain_until = excluded.drain_until, peer_pub = excluded.peer_pub,
             ip = excluded.ip, psk = excluded.psk, psk_pending = excluded.psk_pending`,
-		p.DeviceID, p.ServerID, p.Slot, p.State, p.DrainUntil, p.PeerPub, p.IP, p.PSK, p.PSKPending)
+		p.DeviceID, p.ServerID, p.Slot, p.State, p.DrainUntil, p.PeerPub, p.IP, p.PSK, p.PSKPending, ep)
 	return err
 }
 
@@ -1018,6 +1064,11 @@ func (s *Sub) entrypoint(id int64) *entrypointRow {
 
 // saveEntrypoint — создать (ID == 0) или обновить точку входа. Возвращает id в e.ID.
 func (s *Sub) saveEntrypoint(e *entrypointRow) error {
+	return s.saveEntrypointQ(s.a.db, e)
+}
+
+// saveEntrypointQ — то же на заданном соединении/транзакции.
+func (s *Sub) saveEntrypointQ(q queryer, e *entrypointRow) error {
 	slot, err := normSlot(e.Slot)
 	if err != nil {
 		return err
@@ -1043,7 +1094,7 @@ func (s *Sub) saveEntrypoint(e *entrypointRow) error {
 		e.PublishedAt = sql.NullInt64{Int64: now(), Valid: true}
 	}
 	if e.ID == 0 {
-		res, err := s.a.db.Exec(`INSERT INTO entrypoints (server_id, slot, kind, host, port, relay_id, label, provider, state,
+		res, err := q.Exec(`INSERT INTO entrypoints (server_id, slot, kind, host, port, relay_id, label, provider, state,
             published_at, drain_until, last_ok_at, last_handshake_at, note)
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			e.ServerID, e.Slot, e.Kind, e.Host, e.Port, e.RelayID, e.Label, e.Provider, e.State,
@@ -1054,7 +1105,7 @@ func (s *Sub) saveEntrypoint(e *entrypointRow) error {
 		e.ID, _ = res.LastInsertId()
 		return nil
 	}
-	res, err := s.a.db.Exec(`UPDATE entrypoints SET server_id = ?, slot = ?, kind = ?, host = ?, port = ?, relay_id = ?,
+	res, err := q.Exec(`UPDATE entrypoints SET server_id = ?, slot = ?, kind = ?, host = ?, port = ?, relay_id = ?,
         label = ?, provider = ?, state = ?, published_at = ?, drain_until = ?, last_ok_at = ?, last_handshake_at = ?, note = ?
         WHERE id = ?`,
 		e.ServerID, e.Slot, e.Kind, e.Host, e.Port, e.RelayID, e.Label, e.Provider, e.State,
@@ -1077,10 +1128,14 @@ func (s *Sub) deleteEntrypoint(id int64) error {
 
 // setEntrypointState — сменить состояние; published у ранее не опубликованной ставит время.
 func (s *Sub) setEntrypointState(id int64, state string) error {
+	return s.setEntrypointStateQ(s.a.db, id, state)
+}
+
+func (s *Sub) setEntrypointStateQ(q queryer, id int64, state string) error {
 	if !validEntrypointState(state) {
 		return fmt.Errorf("entrypoints: состояние %q (нужно published|draining|retired)", state)
 	}
-	res, err := s.a.db.Exec(`UPDATE entrypoints SET state = ?,
+	res, err := q.Exec(`UPDATE entrypoints SET state = ?,
         published_at = CASE WHEN ? = 'published' THEN COALESCE(published_at, ?) ELSE published_at END
         WHERE id = ?`, state, state, now(), id)
 	if err != nil {
@@ -1091,6 +1146,59 @@ func (s *Sub) setEntrypointState(id int64, state string) error {
 		return fmt.Errorf("entrypoints: нет точки входа #%d", id)
 	}
 	return nil
+}
+
+// publishedEntrypointsQ — опубликованные точки входа сервера и канала (кроме excludeID).
+func (s *Sub) publishedEntrypointsQ(q queryer, serverID int64, slot string, excludeID int64) []*entrypointRow {
+	slot, err := normSlot(slot)
+	if err != nil {
+		return nil
+	}
+	rows, err := q.Query("SELECT "+entrypointCols+` FROM entrypoints
+        WHERE server_id = ? AND slot = ? AND state = ? AND id <> ? ORDER BY id`,
+		serverID, slot, entrypointPublished, excludeID)
+	if err != nil {
+		return nil
+	}
+	defer rows.Close()
+	var out []*entrypointRow
+	for rows.Next() {
+		if e := scanEntrypoint(rows); e != nil {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
+// defaultEntrypointID — точка входа, которую наследует новый пир канала: published ровно
+// одна. При нескольких legacy-строках привязку не ставим и предупреждаем в журнал.
+func (s *Sub) defaultEntrypointID(q queryer, serverID int64, slot string) sql.NullInt64 {
+	slot, err := normSlot(slot)
+	if err != nil {
+		return sql.NullInt64{}
+	}
+	rows, err := q.Query("SELECT id FROM entrypoints WHERE server_id = ? AND slot = ? AND state = ? ORDER BY id",
+		serverID, slot, entrypointPublished)
+	if err != nil {
+		return sql.NullInt64{}
+	}
+	defer rows.Close()
+	var ids []int64
+	for rows.Next() {
+		var id int64
+		if rows.Scan(&id) == nil {
+			ids = append(ids, id)
+		}
+	}
+	switch len(ids) {
+	case 0:
+		return sql.NullInt64{}
+	case 1:
+		return sql.NullInt64{Int64: ids[0], Valid: true}
+	default:
+		warnf("networks: у s%d/%s несколько published точек входа %v — новый пир остаётся без привязки", serverID, slot, ids)
+		return sql.NullInt64{}
+	}
 }
 
 // ── device_moves ────────────────────────────────────────────────────────────

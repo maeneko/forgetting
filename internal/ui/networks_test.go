@@ -5,6 +5,7 @@ package ui
 import (
 	"database/sql"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -440,8 +441,8 @@ func TestSchemaV8AddsColumns(t *testing.T) {
 			t.Fatalf("initSchema #%d: %v", i, err)
 		}
 	}
-	if v, err := s.schemaVersion(); err != nil || v != 8 {
-		t.Fatalf("schema_version = %d (%v), ожидали 8", v, err)
+	if v, err := s.schemaVersion(); err != nil || v != schemaCurrent {
+		t.Fatalf("schema_version = %d (%v), ожидали %d", v, err, schemaCurrent)
 	}
 	for _, col := range []string{"entrypoint_id"} {
 		if !hasColumn(db, "device_peers", col) {
@@ -466,10 +467,63 @@ func TestSchemaV8AddsColumns(t *testing.T) {
 		t.Errorf("target_slot = %q, ожидали пусто", target)
 	}
 
-	// Копия до изменения: ui.db.bak-v8-<ns> рядом с базой.
-	matches, err := filepath.Glob(filepath.Join(dir, "ui.db.bak-v8-*"))
+	// Копия до изменения: ui.db.bak-v<current>-<ns> рядом с базой.
+	matches, err := filepath.Glob(filepath.Join(dir, "ui.db.bak-v"+strconv.Itoa(schemaCurrent)+"-*"))
 	if err != nil || len(matches) == 0 {
-		t.Errorf("нет резервной копии ui.db.bak-v8-*: %v %v", matches, err)
+		t.Errorf("нет резервной копии ui.db.bak-v%d-*: %v %v", schemaCurrent, matches, err)
+	}
+}
+
+// v8→v9: внешняя цель привязки релея и публичный/наблюдаемый адрес ноды. Старые строки
+// получают NULL, повторный initSchema идемпотентен.
+func TestSchemaV9AddsColumns(t *testing.T) {
+	s, db := newNetworksSub(t)
+	// Имитируем v8: relay_binds без target-колонок, nodes без public_host/observed_host.
+	mustExec(t, db, "DROP TABLE relay_binds")
+	mustExec(t, db, `CREATE TABLE relay_binds (
+        relay_id INTEGER NOT NULL, idx INTEGER NOT NULL, kind TEXT NOT NULL,
+        server_id INTEGER, listen INTEGER NOT NULL, slot TEXT NOT NULL DEFAULT 'awg1',
+        PRIMARY KEY (relay_id, idx))`)
+	mustExec(t, db, "INSERT INTO relay_binds (relay_id, idx, kind, server_id, listen, slot) VALUES (7, 0, 'vpn', 0, 51820, 'awg1')")
+	mustExec(t, db, `CREATE TABLE nodes (
+        id INTEGER PRIMARY KEY, name TEXT NOT NULL, pub TEXT, join_hash BLOB,
+        join_expires INTEGER, created_at INTEGER NOT NULL, last_seen INTEGER,
+        version TEXT, role TEXT NOT NULL DEFAULT 'vpn')`)
+	mustExec(t, db, "INSERT INTO nodes (id, name, role, created_at) VALUES (9, 'Relay', 'relay', 1)")
+	mustExec(t, db, "DELETE FROM sub_meta WHERE key = 'schema_version'")
+	mustExec(t, db, "INSERT INTO sub_meta (key, value) VALUES ('schema_version', '8')")
+
+	for i := 0; i < 2; i++ {
+		if err := s.initSchema(); err != nil {
+			t.Fatalf("initSchema #%d: %v", i, err)
+		}
+	}
+	if v, err := s.schemaVersion(); err != nil || v != schemaCurrent {
+		t.Fatalf("schema_version = %d (%v), ожидали %d", v, err, schemaCurrent)
+	}
+	for _, col := range []string{"target_host", "target_port"} {
+		if !hasColumn(db, "relay_binds", col) {
+			t.Errorf("в relay_binds нет колонки %s", col)
+		}
+	}
+	for _, col := range []string{"public_host", "observed_host"} {
+		if !hasColumn(db, "nodes", col) {
+			t.Errorf("в nodes нет колонки %s", col)
+		}
+	}
+	var th, to sql.NullString
+	var tp sql.NullInt64
+	if err := db.QueryRow("SELECT target_host, target_port FROM relay_binds WHERE relay_id = 7 AND idx = 0").Scan(&th, &tp); err != nil {
+		t.Fatal(err)
+	}
+	if th.Valid || tp.Valid {
+		t.Errorf("старая привязка получила цель: %v %v", th, tp)
+	}
+	if err := db.QueryRow("SELECT public_host, observed_host FROM nodes WHERE id = 9").Scan(&th, &to); err != nil {
+		t.Fatal(err)
+	}
+	if th.Valid || to.Valid {
+		t.Errorf("старая нода получила адреса: %v %v", th, to)
 	}
 }
 
