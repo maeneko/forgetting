@@ -153,7 +153,11 @@ func usageCall(t *testing.T, app *Router, method, target, token, key string, hdr
 // dropPeersCache — peersOf держит ответ peersTTL секунд, тесту нужны свежие показания.
 func dropPeersCache(s *Sub, id int) {
 	s.peersMu.Lock()
-	delete(s.peerCalls, id)
+	for k := range s.peerCalls {
+		if k.id == id {
+			delete(s.peerCalls, k)
+		}
+	}
 	s.peersMu.Unlock()
 }
 

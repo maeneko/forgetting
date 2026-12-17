@@ -143,6 +143,9 @@ export interface NodeInfo {
     last_seen: number | null;
     version:   string | null;  // версия Forgetting на сервере; null — нода ещё не подключалась или агент старше 0.3.4
     outdated?: boolean;        // старше MIN_NODE_VERSION: панель её не подключает, пока не обновят
+    // Ноду можно обновить по WSS: онлайн-агент прислал capability "update".
+    // У локального сервера, offline/pending-нод и старых агентов отсутствует или false.
+    can_update?: boolean;
     // Поколение AmneziaWG сервера известно и ниже MIN_AWG_GEN: панель работает только с 3.1,
     // поэтому вкладки подменяются экраном совместимости. unknown (gen: null) сюда не попадает.
     gen_outdated?: boolean;

@@ -3,6 +3,7 @@
 // LICENSE file in the root directory of this source tree.
 import { type NodeInfo, genLabel, cmpVersion, MIN_NODE_VERSION, MIN_AWG_GEN } from '../lib/shared';
 import { IcoRefresh, IcoPlus, IcoTrash, IcoCopy, IcoSettings } from './icons';
+
 import ServerIp from './ServerIp';
 
 // Сервер-бар: карточки серверов (core-локальный и ноды) + «Добавить сервер» и
@@ -36,6 +37,7 @@ function versionChip(n: NodeInfo, panel: string | null) {
 export default function ServerBar({
     nodes, serverId, hubEnabled, panelVersion, onSelect, onAdd, onJoin, onDelete, onSettings,
     onRestartAwg, onCopyIp, restarting, showRestart = true,
+    onUpdateNode, updatingNodeIds = [],
 }: {
     nodes: NodeInfo[];
     panelVersion: string | null;
@@ -50,12 +52,22 @@ export default function ServerBar({
     onCopyIp: (ip: string) => void;
     restarting: boolean;
     showRestart?: boolean;
+    /** запустить обновление удалённой ноды (спрашивает подтверждение) */
+    onUpdateNode?: (n: NodeInfo) => void;
+    /** id нод, на которых уже запущено обновление: кнопка заблокирована до переподключения */
+    updatingNodeIds?: number[];
 }) {
     return (
         <div className="server-bar">
             {nodes.map(n => {
                 const h = n.health;
                 const active = n.id === serverId;
+                const updating = updatingNodeIds.includes(n.id);
+                // Версия отстала от панели или нода старше MIN_NODE_VERSION — кнопка обновления
+                // становится заметнее (жёлтая заливка), чтобы это было первое, что видно.
+                const versionBehind = !n.local && !n.pending && !!n.version && !!panelVersion
+                    && cmpVersion(n.version, panelVersion) < 0;
+                const updateHighlight = !!n.outdated || versionBehind;
                 return (
                     <div
                         key={n.id}
@@ -101,6 +113,21 @@ export default function ServerBar({
                                     ))}
                                     {versionChip(n, panelVersion)}
                                 </span>
+                            )}
+                            {/* Обновление по WSS — только у удалённой online-ноды, чей агент прислал
+                                capability "update"; у локального сервера и старых агентов кнопки нет. */}
+                            {!n.local && n.can_update && onUpdateNode && (
+                                <button
+                                    type="button"
+                                    className={`btn server-update-btn${updateHighlight ? ' server-update-btn--warn' : ''}${updating ? ' is-busy' : ''}`}
+                                    disabled={updating}
+                                    aria-label={updating ? `Обновление ноды ${n.name} запущено` : `Обновить ноду ${n.name}`}
+                                    onClick={e => { e.stopPropagation(); if (!updating) onUpdateNode(n); }}
+                                    onKeyDown={e => e.stopPropagation()}
+                                >
+                                    <IcoRefresh />
+                                    {updating ? 'Обновление запущено…' : 'Обновить ноду'}
+                                </button>
                             )}
                         </div>
                         {h && n.online && <span className="server-card-peers">{h.peers} peers</span>}

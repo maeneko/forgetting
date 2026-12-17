@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"sync"
 	"testing"
@@ -18,19 +19,23 @@ import (
 
 type fakeSubCtrl struct {
 	mu    sync.Mutex
-	peers map[int][]any    // сервер → пиры из GET /api/peers
-	down  map[int]bool     // сервер не отвечает
-	kept  map[int][]any    // последний keep из PUT /api/peers/sync
-	added map[int][]string // ключи, которые панель просила добавить (POST /api/peers)
+	peers map[peerKey][]any // сервер+канал → пиры из GET /api/peers
+	down  map[int]bool      // сервер не отвечает
+	kept  map[int][]any     // последний keep из PUT /api/peers/sync
+	added map[int][]string  // ключи, которые панель просила добавить (POST /api/peers)
 }
 
 func newFakeSubCtrl() *fakeSubCtrl {
-	return &fakeSubCtrl{peers: map[int][]any{}, down: map[int]bool{}, kept: map[int][]any{}, added: map[int][]string{}}
+	return &fakeSubCtrl{peers: map[peerKey][]any{}, down: map[int]bool{}, kept: map[int][]any{}, added: map[int][]string{}}
 }
 
 func (f *fakeSubCtrl) setPeers(id int, peers ...any) {
+	f.setPeersSlot(id, slotDefault, peers...)
+}
+
+func (f *fakeSubCtrl) setPeersSlot(id int, slot string, peers ...any) {
 	f.mu.Lock()
-	f.peers[id] = peers
+	f.peers[peerKey{id: id, slot: slot}] = peers
 	f.mu.Unlock()
 }
 
@@ -59,14 +64,19 @@ func (f *fakeSubCtrl) ctrlFor(id int) Ctrl {
 		if f.down[id] {
 			return nil, errors.New("сервер не отвечает")
 		}
+		u, _ := url.Parse(path)
+		slot := u.Query().Get("slot")
+		if slot == "" {
+			slot = slotDefault
+		}
 		switch {
-		case method == "GET" && path == "/api/peers":
-			peers := f.peers[id]
+		case method == "GET" && u.Path == "/api/peers":
+			peers := f.peers[peerKey{id: id, slot: slot}]
 			if peers == nil {
 				peers = []any{}
 			}
 			return &CtrlResp{Status: 200, Data: jsjson.Object{{Key: "peers", Val: peers}}}, nil
-		case method == "GET" && path == "/api/profile":
+		case method == "GET" && u.Path == "/api/profile":
 			return &CtrlResp{Status: 200, Data: jsjson.Object{
 				{Key: "name", Val: fmt.Sprintf("s%d", id)}, {Key: "endpoint", Val: fmt.Sprintf("198.51.100.%d:47619", id+1)},
 				{Key: "server_pub", Val: fmt.Sprintf("S%d", id)}, {Key: "gen", Val: "3.1"}}}, nil
@@ -92,7 +102,7 @@ func newLimitsTest(t *testing.T, servers int) (*App, *Sub, *fakeSubCtrl) {
 	t.Helper()
 	a := testApp(t, t.TempDir(), "on")
 	s := &Sub{a: a, host: "203.0.113.7", port: 40123,
-		locks: map[int]*sync.Mutex{}, peerCalls: map[int]*peersCall{}, seenSigs: map[string]time.Time{}}
+		locks: map[int]*sync.Mutex{}, peerCalls: map[peerKey]*peersCall{}, seenSigs: map[string]time.Time{}}
 	if err := s.initSchema(); err != nil {
 		t.Fatal(err)
 	}

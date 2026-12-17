@@ -9,6 +9,7 @@ package ui
 // Пиры чужой области в отчёт не попадают — считаются в foreign.
 
 import (
+	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
@@ -18,6 +19,7 @@ import (
 
 type auditPeer struct {
 	PubKey        string
+	Slot          string
 	Owner         any // только у orphans
 	Key           any // только у orphans
 	Online        any
@@ -28,6 +30,9 @@ type auditPeer struct {
 
 func (p *auditPeer) json() jsjson.Object {
 	o := jsjson.Object{{Key: "pub_key", Val: p.PubKey}}
+	if p.Slot != "" {
+		o = append(o, jsjson.KV{Key: "slot", Val: p.Slot})
+	}
 	if p.orphan {
 		o = append(o, jsjson.KV{Key: "owner", Val: p.Owner})
 	}
@@ -133,7 +138,7 @@ func (s *Sub) metaSet(key string, v any) {
 
 func parsePeer(v any, orphan bool) *auditPeer {
 	o, _ := v.(jsjson.Object)
-	p := &auditPeer{PubKey: strOr(o.Get2("pub_key"), ""), Online: o.Get2("online"), LastHandshake: o.Get2("lastHandshake"), orphan: orphan}
+	p := &auditPeer{PubKey: strOr(o.Get2("pub_key"), ""), Slot: strOr(o.Get2("slot"), ""), Online: o.Get2("online"), LastHandshake: o.Get2("lastHandshake"), orphan: orphan}
 	if orphan {
 		p.Owner, p.Key = o.Get2("owner"), o.Get2("key")
 	}
@@ -214,66 +219,69 @@ func (s *Sub) auditNow(id int) (*auditEntry, error) {
 	if err := s.reconcileNow(id); err != nil {
 		return nil, err
 	}
-	a, err := ctrl("GET", "/api/audit", nil)
-	if err != nil {
-		return nil, err
-	}
-	p, err := ctrl("GET", "/api/peers", nil)
-	if err != nil {
-		return nil, err
-	}
 	fail := func() (*auditEntry, error) {
 		e.Status, e.GhostsChecked = "error", false
 		e.Ghosts, e.Orphans = nil, nil
 		return e, nil
 	}
-	if !ok2xx(p.Status) {
-		return fail()
-	}
-	if ok2xx(a.Status) {
-		for _, g := range arr(field(a.Data, "ghosts")) {
-			e.Ghosts = append(e.Ghosts, &auditPeer{PubKey: strOr(field(g, "pub_key"), ""), Online: field(g, "online"), LastHandshake: field(g, "lastHandshake")})
-		}
-	} else if a.Status == 404 {
-		e.GhostsChecked = false
-	} else {
-		return fail()
-	}
-
-	keep := map[string]bool{}
-	for _, k := range s.keepOf(id) {
-		keep[k] = true
-	}
 	prefix := s.panelID + "/"
-	for _, peer := range arr(field(p.Data, "peers")) {
-		owner, ok := field(peer, "owner").(string)
-		if !ok {
-			return nil, errTypeError // peer.owner.startsWith бросил бы TypeError
+	for _, slot := range s.syncSlots(id) {
+		q := "?slot=" + url.QueryEscape(slot)
+		a, err := ctrl("GET", "/api/audit"+q, nil)
+		if err != nil {
+			return nil, err
 		}
-		pub := strOr(field(peer, "pub_key"), "")
-		if !strings.HasPrefix(owner, prefix) {
-			if strings.Contains(owner, "/") {
-				e.Foreign++
+		p, err := ctrl("GET", "/api/peers"+q, nil)
+		if err != nil {
+			return nil, err
+		}
+		if !ok2xx(p.Status) {
+			return fail()
+		}
+		if ok2xx(a.Status) {
+			for _, g := range arr(field(a.Data, "ghosts")) {
+				e.Ghosts = append(e.Ghosts, &auditPeer{PubKey: strOr(field(g, "pub_key"), ""), Slot: slot,
+					Online: field(g, "online"), LastHandshake: field(g, "lastHandshake")})
 			}
-			continue
+		} else if a.Status == 404 {
+			e.GhostsChecked = false
+		} else {
+			return fail()
 		}
-		if keep[pub] {
-			continue
+		keep := map[string]bool{}
+		for _, k := range s.keepOfSlot(id, slot) {
+			keep[k] = true
 		}
-		key := any("(нет в ui.db)")
-		if m := reOwnerMaster.FindStringSubmatch(owner); m != nil {
-			if mid, err := strconv.ParseInt(m[1], 10, 64); err == nil && mid <= 9007199254740991 {
-				if row := s.masterRowByID(s.a.db, mid); row != nil {
-					if row.RevokedAt.Valid {
-						key = row.Label + " (удалён)"
-					} else {
-						key = row.Label
+		for _, peer := range arr(field(p.Data, "peers")) {
+			owner, ok := field(peer, "owner").(string)
+			if !ok {
+				return nil, errTypeError // peer.owner.startsWith бросил бы TypeError
+			}
+			pub := strOr(field(peer, "pub_key"), "")
+			if !strings.HasPrefix(owner, prefix) {
+				if strings.Contains(owner, "/") {
+					e.Foreign++
+				}
+				continue
+			}
+			if keep[pub] {
+				continue
+			}
+			key := any("(нет в ui.db)")
+			if m := reOwnerMaster.FindStringSubmatch(owner); m != nil {
+				if mid, err := strconv.ParseInt(m[1], 10, 64); err == nil && mid <= 9007199254740991 {
+					if row := s.masterRowByID(s.a.db, mid); row != nil {
+						if row.RevokedAt.Valid {
+							key = row.Label + " (удалён)"
+						} else {
+							key = row.Label
+						}
 					}
 				}
 			}
+			e.Orphans = append(e.Orphans, &auditPeer{PubKey: pub, Slot: slot, Owner: owner, Online: field(peer, "online"),
+				LastHandshake: field(peer, "lastHandshake"), Key: key, orphan: true})
 		}
-		e.Orphans = append(e.Orphans, &auditPeer{PubKey: pub, Owner: owner, Online: field(peer, "online"),
-			LastHandshake: field(peer, "lastHandshake"), Key: key, orphan: true})
 	}
 	return e, nil
 }
@@ -334,30 +342,49 @@ func (s *Sub) cleanEntry(e *auditEntry, auto bool) error {
 		done = append(done, cleanedPeer{At: now(), ServerID: e.ServerID, PubKey: p.PubKey, Kind: kind, Key: p.Key, HasKey: p.orphan, Auto: auto})
 	}
 	if len(ghosts) > 0 {
-		keys := []any{}
+		bySlot := map[string][]*auditPeer{}
+		var slots []string
 		for _, g := range ghosts {
-			keys = append(keys, g.PubKey)
-		}
-		r, err := ctrl("POST", "/api/audit/clean", jsjson.Object{{Key: "pub_keys", Val: keys}})
-		if err != nil {
-			return err
-		}
-		if ok2xx(r.Status) {
-			removed := map[string]bool{}
-			for _, x := range arr(field(r.Data, "removed")) {
-				if k, ok := x.(string); ok {
-					removed[k] = true
-				}
+			slot := g.Slot
+			if slot == "" {
+				slot = slotDefault
 			}
-			for _, g := range ghosts {
-				if removed[g.PubKey] {
-					log(g, "ghost")
+			if _, ok := bySlot[slot]; !ok {
+				slots = append(slots, slot)
+			}
+			bySlot[slot] = append(bySlot[slot], g)
+		}
+		for _, slot := range slots {
+			list := bySlot[slot]
+			keys := []any{}
+			for _, g := range list {
+				keys = append(keys, g.PubKey)
+			}
+			r, err := ctrl("POST", "/api/audit/clean", jsjson.Object{{Key: "slot", Val: slot}, {Key: "pub_keys", Val: keys}})
+			if err != nil {
+				return err
+			}
+			if ok2xx(r.Status) {
+				removed := map[string]bool{}
+				for _, x := range arr(field(r.Data, "removed")) {
+					if k, ok := x.(string); ok {
+						removed[k] = true
+					}
+				}
+				for _, g := range list {
+					if removed[g.PubKey] {
+						log(g, "ghost")
+					}
 				}
 			}
 		}
 	}
 	for _, p := range orphans {
-		r, err := ctrl("DELETE", "/api/peers/"+pubParam(p.PubKey), nil)
+		slot := p.Slot
+		if slot == "" {
+			slot = slotDefault
+		}
+		r, err := ctrl("DELETE", "/api/peers/"+pubParam(p.PubKey)+"?slot="+url.QueryEscape(slot), nil)
 		if err != nil {
 			return err
 		}

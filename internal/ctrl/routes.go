@@ -3,7 +3,6 @@ package ctrl
 import (
 	"database/sql"
 	"math"
-	"strconv"
 	"strings"
 	"time"
 
@@ -153,6 +152,10 @@ func (s *Server) routes() []route {
 		R("GET", "/api/slots", false, a, func(c *rctx) (result, error) {
 			return ok(ob{{"slots", s.slotsView()}})
 		}),
+
+		// Адрес для ключей vpn:// (CLIENT_ENDPOINT): задать адрес релея или сбросить на
+		// собственный. /api/profile и слоты продолжают отдавать реальный адрес сервера.
+		R("PUT", "/api/client-endpoint", true, a, s.putClientEndpoint),
 
 		// PUT создаёт sen-канал или меняет порт/подсеть существующего. awg1 создаётся
 		// установщиком; его порт/подсеть через API не меняются.
@@ -610,12 +613,18 @@ func (s *Server) routes() []route {
 		// Общая часть клиентского конфига для подписки. Ключи obfuscation — именами .conf;
 		// пустые (I2–I5, весь 3.x-блок на 2.0) не выводятся, как и в самом conf.
 		// Верхние поля — копия awg1 для старых клиентов; slots[] — настройки каждого канала.
+		// endpoint — реальный адрес сервера (ServerIP + порты каналов), не CLIENT_ENDPOINT:
+		// адрес релея получают только ключи vpn:// ([Peer] Endpoint).
 		R("GET", "/api/profile", true, a, func(c *rctx) (result, error) {
 			sp, err := s.getServerPublicKey()
 			if err != nil {
 				return result{}, err
 			}
 			cfg := s.cfg()
+			topPort := cfg.ServerPort
+			if topPort <= 0 {
+				topPort = s.listenPortFor(s.defaultSlotName())
+			}
 			slots := []any{}
 			for _, name := range s.slotNames() {
 				sl, ok := s.slotByName(name)
@@ -630,13 +639,13 @@ func (s *Server) routes() []route {
 				port := s.listenPortFor(name)
 				st := s.interfaceStatusFor(name)
 				slots = append(slots, ob{
-					{"name", sl.Name}, {"kind", sl.Kind}, {"endpoint", cfg.ClientIP + ":" + strconv.Itoa(port)},
+					{"name", sl.Name}, {"kind", sl.Kind}, {"endpoint", endpointHP(cfg.ServerIP, port)},
 					{"server_pub", pub}, {"gen", p.Gen()}, {"dns", []string{cfg.DNS1, cfg.DNS2}},
 					{"keepalive", s.keepaliveFor(name)}, {"mtu", s.mtuFor(name)}, {"awg", profileAwg(p)},
 					{"subnet", sl.Subnet}, {"listen_port", port}, {"up", st.Up},
 				})
 			}
-			return ok(ob{{"name", cfg.ServerName}, {"endpoint", cfg.ClientIP + ":" + strconv.Itoa(cfg.ClientPort)},
+			return ok(ob{{"name", cfg.ServerName}, {"endpoint", endpointHP(cfg.ServerIP, topPort)},
 				{"server_pub", sp}, {"gen", cfg.Gen}, {"dns", []string{cfg.DNS1, cfg.DNS2}},
 				{"keepalive", cfg.Keepalive}, {"mtu", cfg.MTU}, {"awg", profileAwg(cfg.Params)},
 				{"slots", slots}})

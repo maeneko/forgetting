@@ -913,11 +913,16 @@ export default function UsersPage({ token, showMsg }: PageProps) {
     // разделу; в DOM живёт только показанный, поэтому скрытый список не перезагружается.
     const [refreshSignal, setRefreshSignal] = useState(0);
     const refreshActive = useCallback(() => setRefreshSignal(n => n + 1), []);
+    // «Серверы для всех» — действие мастер-ключей, но живёт рядом с «Обновить» в шапке.
+    // Раздел сам сообщает, есть ли что менять (ключи и серверы загружены), и владеет окном.
+    const [bulkOpen, setBulkOpen] = useState(false);
+    const [bulkAvailable, setBulkAvailable] = useState(false);
 
     useEffect(() => () => { if (swapTimer.current) window.clearTimeout(swapTimer.current); }, []);
 
     const select = (next: AccountsView) => {
         if (next === view) return;
+        if (next !== 'master') { setBulkOpen(false); setBulkAvailable(false); }
         setView(next);
         if (swapTimer.current) { window.clearTimeout(swapTimer.current); swapTimer.current = null; }
         // Вернулись к тому, что на экране, — не мигаем пустотой, просто отменяем уход
@@ -946,17 +951,33 @@ export default function UsersPage({ token, showMsg }: PageProps) {
                     onChange={select}
                     ariaLabel="Раздел: VPN-ключи или мастер-ключи"
                 />
-                {/* Одна кнопка на оба раздела: обновляет тот, что открыт. Ширина не зависит
-                    от содержимого сегментов, поэтому при переключении она не прыгает. */}
-                <button
-                    type="button"
-                    className="btn btn--tonal accounts-refresh"
-                    onClick={refreshActive}
-                    aria-label="Обновить"
-                >
-                    <IcoRefresh />
-                    <span className="accounts-refresh-text">Обновить</span>
-                </button>
+                <div className="accounts-actions">
+                    {/* Действие мастер-ключей — в одном ряду с «Обновить», пока раздел открыт
+                        и есть ключи с серверами. На узком экране остаётся одна иконка. */}
+                    {view === 'master' && bulkAvailable && (
+                        <button
+                            type="button"
+                            className="btn btn--tonal accounts-bulk"
+                            onClick={() => setBulkOpen(true)}
+                            aria-label="Серверы для всех"
+                            title="Добавить или убрать серверы у всех мастер-ключей сразу"
+                        >
+                            <IcoSettings />
+                            <span className="accounts-bulk-text">Серверы для всех</span>
+                        </button>
+                    )}
+                    {/* Одна кнопка на оба раздела: обновляет тот, что открыт. Ширина не зависит
+                        от содержимого сегментов, поэтому при переключении она не прыгает. */}
+                    <button
+                        type="button"
+                        className="btn btn--tonal accounts-refresh"
+                        onClick={refreshActive}
+                        aria-label="Обновить"
+                    >
+                        <IcoRefresh />
+                        <span className="accounts-refresh-text">Обновить</span>
+                    </button>
+                </div>
             </div>
             <div className="accounts-body" aria-busy={leaving || undefined}>
                 <div
@@ -965,7 +986,14 @@ export default function UsersPage({ token, showMsg }: PageProps) {
                 >
                     {shown === 'vpn'
                         ? <VpnKeysPage token={token} showMsg={showMsg} refreshSignal={refreshSignal} />
-                        : <MasterKeysPage token={token} showMsg={showMsg} refreshSignal={refreshSignal} />}
+                        : <MasterKeysPage
+                            token={token}
+                            showMsg={showMsg}
+                            refreshSignal={refreshSignal}
+                            bulkOpen={bulkOpen}
+                            onBulkClose={() => setBulkOpen(false)}
+                            onBulkAvailable={setBulkAvailable}
+                        />}
                 </div>
             </div>
         </div>

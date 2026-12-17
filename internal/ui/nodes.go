@@ -153,6 +153,19 @@ type nodeConn struct {
 	// Запрос метрик от ноды (Prometheus на ней): идёт ли сейчас и когда начат последний.
 	metricsBusy bool
 	metricsAt   time.Time
+
+	// Возможности агента из auth (например «update») и ожидающие ответа на команду обновления.
+	caps []string
+	upd  map[int64]chan error
+}
+
+func (c *nodeConn) hasCap(name string) bool {
+	for _, x := range c.caps {
+		if x == name {
+			return true
+		}
+	}
+	return false
 }
 
 // fail — запомнить причину закрытия (первая важнее: её ставит инициатор).
@@ -898,6 +911,8 @@ func (n *Nodes) dropConn(id int64, c *nodeConn) bool {
 	c.pending = map[int64]*pending{}
 	bs := c.batch
 	c.batch = map[int64]*pendingBatch{}
+	us := c.upd
+	c.upd = map[int64]chan error{}
 	c.mu.Unlock()
 	for _, p := range ps {
 		if p.timer.Stop() {
@@ -907,6 +922,12 @@ func (n *Nodes) dropConn(id int64, c *nodeConn) bool {
 	for _, p := range bs {
 		if p.timer.Stop() {
 			p.ch <- offlineBatch(p.n)
+		}
+	}
+	for _, ch := range us {
+		select {
+		case ch <- fmt.Errorf("Сервер не в сети"):
+		default:
 		}
 	}
 	n.mu.Lock()
@@ -1153,7 +1174,15 @@ func (n *Nodes) serveWS(w http.ResponseWriter, r *http.Request) {
 			n.a.db.Exec("UPDATE nodes SET preauth = 1 WHERE id = ?", row.ID)
 		}
 
-		conn = &nodeConn{ws: ws, alive: true, pending: map[int64]*pending{}, batch: map[int64]*pendingBatch{}, name: row.Name, connectedAt: time.Now(), lastPong: time.Now()}
+		var caps []string
+		if list, ok := m.Get2("capabilities").([]any); ok {
+			for _, v := range list {
+				if s, ok := v.(string); ok && s != "" {
+					caps = append(caps, s)
+				}
+			}
+		}
+		conn = &nodeConn{ws: ws, alive: true, pending: map[int64]*pending{}, batch: map[int64]*pendingBatch{}, upd: map[int64]chan error{}, caps: caps, name: row.Name, connectedAt: time.Now(), lastPong: time.Now()}
 		nodeID = row.ID
 		n.mu.Lock()
 		old := n.conns[row.ID]
@@ -1230,6 +1259,29 @@ func (n *Nodes) serveWS(w http.ResponseWriter, r *http.Request) {
 		}
 		if m.Get2("t") == "metrics" && isInt(m.Get2("id")) {
 			go n.nodeMetrics(conn, m.Get2("id"))
+			continue
+		}
+		if m.Get2("t") == "update_res" && isInt(m.Get2("id")) {
+			rid := int64(m.Get2("id").(float64))
+			conn.mu.Lock()
+			ch := conn.upd[rid]
+			delete(conn.upd, rid)
+			conn.mu.Unlock()
+			if ch == nil {
+				continue
+			}
+			var uerr error
+			if ok, _ := m.Get2("ok").(bool); !ok {
+				msg, _ := m.Get2("error").(string)
+				if msg == "" {
+					msg = "не удалось запустить обновление"
+				}
+				uerr = fmt.Errorf("%s", msg)
+			}
+			select {
+			case ch <- uerr:
+			default:
+			}
 			continue
 		}
 		if m.Get2("t") == "res" && isInt(m.Get2("id")) {
@@ -1545,6 +1597,7 @@ func (n *Nodes) List() []serverInfo {
 			GenOutdated: n.genOutdated(r.ID)}
 		if c := online[r.ID]; c != nil {
 			si.ConnectedAt = c.connectedAt.Unix()
+			si.CanUpdate = c.hasCap("update")
 		}
 		if s := st[r.ID]; s.lastError != "" && online[r.ID] == nil {
 			si.LastError = s.lastError
@@ -1609,13 +1662,14 @@ type serverInfo struct {
 	Health      *health
 	Outdated    bool // старше MinNodeVersion: хаб её не подключает, пока не обновят
 	GenOutdated bool // AmneziaWG ниже MinAwgGen: панель управляет только чтением и /awg/upgrade
+	CanUpdate   bool // агент онлайн и умеет обновлять версию по WSS
 }
 
 func (s serverInfo) json() jsjson.Object {
 	return jsjson.Object{{Key: "id", Val: s.ID}, {Key: "name", Val: s.Name}, {Key: "local", Val: s.Local}, {Key: "online", Val: s.Online},
 		{Key: "pending", Val: s.Pending}, {Key: "last_seen", Val: s.LastSeen}, {Key: "connected_at", Val: s.ConnectedAt},
 		{Key: "last_error", Val: s.LastError}, {Key: "version", Val: s.Version}, {Key: "health", Val: s.Health.json()},
-		{Key: "outdated", Val: s.Outdated}, {Key: "gen_outdated", Val: s.GenOutdated}}
+		{Key: "outdated", Val: s.Outdated}, {Key: "gen_outdated", Val: s.GenOutdated}, {Key: "can_update", Val: s.CanUpdate}}
 }
 
 func (n *Nodes) idOf(c *Ctx) (int64, bool) {
@@ -1682,6 +1736,59 @@ func (n *Nodes) router() *Router {
 		h := sha256.Sum256(secret)
 		n.a.db.Exec("UPDATE nodes SET join_hash = ?, join_expires = ? WHERE id = ? AND pub IS NULL", h[:], now()+joinTTL, id)
 		return c.JSON(200, jsjson.Object{{Key: "id", Val: id}, {Key: "name", Val: row.Name}, {Key: "join", Val: n.joinString(host, id, secret)}, {Key: "expires_in", Val: joinTTL}})
+	})
+	// Обновление версии Forgetting на ноде по WSS: агент запускает установщик в отдельном
+	// процессе и сразу отвечает, а после перезапуска сервисов переподключается с новой версией.
+	rt.Post("/:id/update", func(c *Ctx) bool {
+		id, ok := n.idOf(c)
+		var row *nodeRow
+		if ok {
+			row = n.row(id)
+		}
+		if row == nil {
+			return c.Error(404, "Не найден")
+		}
+		if row.isRelay() {
+			return c.Error(400, "Релей нельзя обновить по сети — обновите его вручную (install.sh → «Обновить»)")
+		}
+		n.mu.Lock()
+		conn := n.conns[id]
+		n.mu.Unlock()
+		if conn == nil {
+			return c.Error(409, "Сервер не в сети")
+		}
+		if !conn.hasCap("update") {
+			return c.Error(409, "Агент этой ноды не поддерживает обновление по сети — обновите ноду вручную (install.sh → «Обновить»)")
+		}
+		conn.mu.Lock()
+		if conn.closed {
+			conn.mu.Unlock()
+			return c.Error(409, "Сервер не в сети")
+		}
+		conn.seq++
+		rid := conn.seq
+		ch := make(chan error, 1)
+		conn.upd[rid] = ch
+		conn.mu.Unlock()
+		msg := jsjson.MustMarshal(jsjson.Object{{Key: "t", Val: "update"}, {Key: "id", Val: rid}})
+		if err := conn.ws.Write(context.Background(), websocket.MessageText, msg); err != nil {
+			conn.mu.Lock()
+			delete(conn.upd, rid)
+			conn.mu.Unlock()
+			return c.Error(502, "Не удалось отправить команду обновления")
+		}
+		select {
+		case err := <-ch:
+			if err != nil {
+				return c.Error(409, err.Error())
+			}
+			return c.JSON(202, jsjson.Object{{Key: "ok", Val: true}, {Key: "updating", Val: true}})
+		case <-time.After(5 * time.Second):
+			conn.mu.Lock()
+			delete(conn.upd, rid)
+			conn.mu.Unlock()
+			return c.Error(504, "Агент не ответил на команду обновления")
+		}
 	})
 	rt.Patch("/:id", func(c *Ctx) bool {
 		id, ok := n.idOf(c)

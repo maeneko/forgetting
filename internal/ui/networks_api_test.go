@@ -226,6 +226,69 @@ func TestNetworksDetail(t *testing.T) {
 	}
 }
 
+// Пиры канала несут список всех сетей устройства на этом сервере: при переносе или
+// ротации один device_id может стоять в нескольких каналах. Чужие сети и другие
+// серверы в подсказку не попадают.
+func TestNetworksSlotPeerNetworks(t *testing.T) {
+	a, _, _, _ := newUsageTest(t, 2)
+	app := a.routes()
+	seedDevice(t, a.db)
+	networksSeedServer(t, a, 0)
+	networksSeedServer(t, a, 1)
+	mustExec(t, a.db, `INSERT INTO device_peers (device_id, server_id, slot, state, drain_until, peer_pub, ip, psk) VALUES
+        (1, 0, 'awg1', 'active', NULL, 'PUB1', '10.9.0.2', 'PSK1'),
+        (1, 0, 'sen0', 'draining', 1700000000, 'PUB1', '10.10.0.2', 'PSK2'),
+        (2, 0, 'awg1', 'active', NULL, 'PUB2', '10.9.0.3', 'PSK3'),
+        (1, 1, 'sen0', 'active', NULL, 'PUB1', '10.10.0.9', 'PSK4')`)
+
+	findPeer := func(slot string, deviceID float64) jsjson.Object {
+		t.Helper()
+		code, out, _ := networksCall(t, app, "/ui/networks/0/slots/"+slot, a.sign())
+		if code != 200 {
+			t.Fatalf("%s: %d", slot, code)
+		}
+		for _, p := range arr(field(out, "peers")) {
+			po, _ := p.(jsjson.Object)
+			if field(po, "device_id") == deviceID {
+				return po
+			}
+		}
+		t.Fatalf("%s: нет пира устройства %.0f: %v", slot, deviceID, out)
+		return nil
+	}
+
+	// У устройства 1 в awg1 две сети — awg1 и sen0, без пира с другого сервера (server_id=1).
+	p1 := findPeer("awg1", 1)
+	nets := arr(field(p1, "networks"))
+	if len(nets) != 2 {
+		t.Fatalf("сетей устройства 1: %d, ожидали 2: %v", len(nets), nets)
+	}
+	n0, _ := nets[0].(jsjson.Object)
+	n1, _ := nets[1].(jsjson.Object)
+	if field(n0, "slot") != "awg1" || field(n0, "ip") != "10.9.0.2" || field(n0, "state") != "active" || field(n0, "drain_until") != nil {
+		t.Errorf("сеть awg1: %v", n0)
+	}
+	if field(n1, "slot") != "sen0" || field(n1, "ip") != "10.10.0.2" || field(n1, "state") != "draining" || field(n1, "drain_until") != float64(1700000000) {
+		t.Errorf("сеть sen0: %v", n1)
+	}
+
+	// У устройства 2 пир только в awg1.
+	p2 := findPeer("awg1", 2)
+	nets2 := arr(field(p2, "networks"))
+	if len(nets2) != 1 {
+		t.Fatalf("сетей устройства 2: %d, ожидали 1: %v", len(nets2), nets2)
+	}
+	if one, _ := nets2[0].(jsjson.Object); field(one, "slot") != "awg1" {
+		t.Errorf("сеть устройства 2: %v", one)
+	}
+
+	// В sen0 тот же список сетей устройства 1.
+	ps := findPeer("sen0", 1)
+	if got := arr(field(ps, "networks")); len(got) != 2 {
+		t.Errorf("сетей устройства 1 в sen0: %d, ожидали 2: %v", len(got), got)
+	}
+}
+
 // Старый профиль 0.5 без slots[]: один awg1, kind=vpn, state=active, без выдуманных
 // порта и подсети.
 func TestNetworksOldProfileOneSlot(t *testing.T) {

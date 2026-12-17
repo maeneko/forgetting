@@ -192,7 +192,7 @@ func TestHandshakeAndRequests(t *testing.T) {
 	}
 
 	auth := <-c.frames
-	want := `{"t":"auth","node_id":7,"sig":"` + auth.Get2("sig").(string) + `","join":{"secret":"s3cret","pub":"` + a.nodePubRaw + `"},"version":"Beta 0.3.4"}`
+	want := `{"t":"auth","node_id":7,"sig":"` + auth.Get2("sig").(string) + `","join":{"secret":"s3cret","pub":"` + a.nodePubRaw + `"},"version":"Beta 0.3.4","capabilities":["update"]}`
 	if got := string(jsjson.MustMarshal(auth)); got != want {
 		t.Errorf("auth frame:\n got %s\nwant %s", got, want)
 	}
@@ -219,6 +219,38 @@ func TestHandshakeAndRequests(t *testing.T) {
 	}
 	if raw, _ := os.ReadFile(envFile); strings.Contains(string(raw), "JOIN_SECRET") || !strings.Contains(string(raw), "NODE_ID=7") {
 		t.Errorf("cli.env after join: %q", raw)
+	}
+}
+
+// Команда панели «обновить ноду» по WSS: агент запускает обновление и отвечает update_res;
+// повторная команда во время уже запущенного обновления отклоняется.
+func TestUpdateCommand(t *testing.T) {
+	var runs int
+	c := newCore(t, func(ctx context.Context, ws *websocket.Conn, read func() jsjson.Object) {
+		send(ctx, ws, jsjson.Object{{Key: "t", Val: "hello"}, {Key: "nonce", Val: "n0nce"}})
+		if auth := read(); auth != nil {
+			if caps, _ := auth.Get2("capabilities").([]any); len(caps) != 1 || caps[0] != "update" {
+				t.Errorf("capabilities = %v, ожидали [update]", auth.Get2("capabilities"))
+			}
+		}
+		send(ctx, ws, jsjson.Object{{Key: "t", Val: "ready"}})
+		send(ctx, ws, jsjson.Object{{Key: "t", Val: "update"}, {Key: "id", Val: 41}})
+		if r := read(); r == nil || r.Get2("t") != "update_res" || r.Get2("id") != float64(41) || r.Get2("ok") != true {
+			t.Errorf("первый update_res: %v", r)
+		}
+		send(ctx, ws, jsjson.Object{{Key: "t", Val: "update"}, {Key: "id", Val: 42}})
+		if r := read(); r == nil || r.Get2("t") != "update_res" || r.Get2("id") != float64(42) || r.Get2("ok") != false {
+			t.Errorf("повторный update_res: %v", r)
+		}
+		ws.Close(websocket.StatusNormalClosure, "")
+	})
+	a, _ := newAgent(t, c, c.pin(t), "http://127.0.0.1:1")
+	a.runUpdate = func() error { runs++; return nil }
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	a.connectOnce(ctx, nil)
+	if runs != 1 {
+		t.Fatalf("обновление запускалось %d раз, ожидали 1", runs)
 	}
 }
 

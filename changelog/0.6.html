@@ -36,7 +36,25 @@
 
   <div class="card">
     <div class="rel-head">
-      <span class="badge latest">v0.6.2 · актуальная версия</span>
+      <span class="badge latest">v0.6.3 · актуальная версия</span>
+      <span class="rel-date">17 декабря 2026</span>
+    </div>
+    <div class="rel-head">
+      <span class="badge tonal">Обновление нод из панели и SEN-статистика</span>
+    </div>
+    <ul>
+      <li><span class="dot ok"></span><span>Удалённую ноду можно обновить из панели по WSS: кнопка «Обновить ноду», подтверждение, запуск установщика агентом и автоматическое переподключение с новой версией</span></li>
+      <li><span class="dot"></span><span>Мастер-ключи считают handshake и трафик по всем SEN-каналам (<code>sen0</code>/<code>sen1</code>), а не только по <code>awg1</code>; при недоступных серверах панель предупреждает о неполной статистике</span></li>
+      <li><span class="dot"></span><span>Публикация клиентского адреса релея на <code>awg1</code> переводит ключи <code>vpn://</code> на адрес релея и перевыпускает их; профиль сервера и sen-каналы сохраняют собственные адреса</span></li>
+      <li><span class="dot"></span><span>Во вкладке «Сети» при наведении на пира показываются все сети устройства: канал, IP и состояние</span></li>
+      <li><span class="dot"></span><span>Кнопка «Серверы для всех» перенесена в шапку «Мастер-ключей» рядом с «Обновить», сняты плашки «Экспериментальная» с ротации и релеев</span></li>
+    </ul>
+    <div class="rel-tags"><span class="chip">ноды</span><span class="chip">мастер-ключи</span><span class="chip">релеи</span><span class="chip">ui</span></div>
+  </div>
+
+  <div class="card">
+    <div class="rel-head">
+      <span class="badge hot">v0.6.2</span>
       <span class="rel-date">16 декабря 2026</span>
     </div>
     <div class="rel-head">

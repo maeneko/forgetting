@@ -17,11 +17,18 @@ TOKEN=$(curl -s -X POST http://HOST:PORT/login \
 (без него — сервер по умолчанию). Ниже — роуты, которые дёргает сама панель; в отличие от
 `/api/v1` их форма может меняться.
 
+## Серверы (ноды)
+
+| Метод | Ответ и ошибки |
+|---|---|
+| `GET /ui/nodes` | `{ hub, local, version, nodes: [{ id, name, local, online, pending, last_seen, connected_at, last_error, version, health, outdated, gen_outdated, can_update }] }`. `can_update` — true у online-ноды, чей агент умеет обновляться по WSS |
+| `POST /ui/nodes/:id/update` | Запускает обновление удалённой ноды по WSS. `202 { "ok": true, "updating": true }` — команда принята агентом (дальше нода перезапускает сервисы и переподключается уже с новой версией). `404` — неизвестный id или локальный сервер; `400` — релей; `409` — сервер не в сети или агент не поддерживает обновление; `502`/`504` — не удалось отправить команду или агент не ответил |
+
 ## Состояние
 
 | Метод | Ответ |
 |---|---|
-| `GET /ui/brand` | `{ "brand": "Forgetting", "channel": "Beta", "version": "0.6.2" }` — имя и версия панели для вордмарка; за авторизацией, чтобы сканер не опознал панель |
+| `GET /ui/brand` | `{ "brand": "Forgetting", "channel": "Beta", "version": "0.6.3" }` — имя и версия панели для вордмарка; за авторизацией, чтобы сканер не опознал панель |
 | `GET /health` | `{ "status", "server", "ip", "gen", "awg": { "status", "peers", "module", "tools" } }`. `200`, если интерфейс поднят, иначе `503` и `status: "degraded"` |
 | `GET /awg/status` | `{ "up": true, "peers": 3, "publicKey": "…" }` |
 

@@ -116,3 +116,64 @@ func withoutKey(environ []string, key string) []string {
 	}
 	return out
 }
+
+// updateApplyEnv — переменные, которые нельзя отдавать install.sh при обновлении по WSS:
+// управление действием/авторежимом, маркеры systemd-юнита (иначе `awg-ctrl stop all` из
+// kill_related не остановит awg-agent.service) и окружение агента ноды (установщик принял бы
+// его за параметры конфигурации).
+var updateApplyEnv = []string{
+	"ACTION", "AUTO", "UNINSTALL",
+	"INVOCATION_ID", "NOTIFY_SOCKET", "JOURNAL_STREAM", "MANAGERPID",
+	"WATCHDOG_PID", "WATCHDOG_USEC", "LISTEN_FDS", "LISTEN_PID", "LISTEN_FDNAMES",
+	"CORE_HOST", "CORE_PORT", "CORE_ENDPOINT", "CORE_PIN",
+	"NODE_ID", "NODE_KEY_FILE", "JOIN_SECRET", "CLI_ENV_FILE",
+	"AWGCTRL_PORT", "INTERNAL_AUTH_KEY_FILE", "AGENT_METRICS_PORT",
+	"PROM_URL", "MONITOR_HASH_FILE",
+}
+
+// updateApplyEnviron — окружение для install.sh при обновлении по WSS: без параметров
+// агента и с явными ACTION=update AUTO=y.
+func updateApplyEnviron(orig []string) []string {
+	environ := orig
+	for _, k := range updateApplyEnv {
+		environ = withoutKey(environ, k)
+	}
+	return append(environ, "ACTION=update", "AUTO=y")
+}
+
+// updateApply — скрытая неинтерактивная команда для агента: скачать свежий install.sh и
+// передать ему управление с ACTION=update AUTO=y. Запускается вне cgroup awg-agent.service
+// (systemd-run), поэтому перезапуск сервисов установщиком не убивает сам установщик.
+func (c *CLI) updateApply() {
+	if os.Geteuid() != 0 {
+		errorf("  Нужен root: sudo awg-ctrl update")
+		os.Exit(1)
+	}
+	script, src, err := c.fetchInstaller("update")
+	if err != nil {
+		errorf("  Не удалось получить установщик: %v", err)
+		os.Exit(1)
+	}
+	f, err := os.CreateTemp("", "awg-install-*.sh")
+	if err != nil {
+		errorf("  %v", err)
+		os.Exit(1)
+	}
+	if _, err := f.Write(script); err != nil {
+		f.Close()
+		os.Remove(f.Name())
+		errorf("  Не удалось записать установщик: %v", err)
+		os.Exit(1)
+	}
+	f.Close()
+	environ := updateApplyEnviron(c.origEnv)
+	fmt.Printf("  Установщик: %s\n", src)
+	bash := "/bin/bash"
+	if p, err := exec.LookPath("bash"); err == nil {
+		bash = p
+	}
+	if err := syscall.Exec(bash, []string{"bash", f.Name()}, environ); err != nil {
+		errorf("  Не удалось запустить установщик: %v", err)
+		os.Exit(1)
+	}
+}

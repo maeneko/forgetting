@@ -185,6 +185,17 @@ LICENSE file in the root directory of this source tree.
 /* ── Таблицы ───────────────────────────────────────────────────────────────── */
 .net-table td { vertical-align: top; }
 .net-table .td-mono { white-space: nowrap; }
+/* Подсказка «по сетям» у пира: длиннее обычной, поэтому переносится и не уходит
+   за край карточки; на узком экране .tip-wrap не растягивается на всю строку. */
+.net-peer-tip { width: auto; cursor: help; }
+.net-peer-tip::after {
+    white-space: normal;
+    width: max-content;
+    max-width: min(360px, 72vw);
+    line-height: var(--body-small-line);
+    border-radius: var(--radius-inner);
+    z-index: 5;
+}
 .net-addr {
     display: block;
     font-family: var(--mono);

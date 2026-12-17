@@ -347,6 +347,8 @@ func (s *Server) serverPublicKeyFor(slot string) (string, error) {
 
 // ───────── API-представление ─────────
 
+// slotView — представление канала для API. endpoint — реальный адрес сервера
+// (ServerIP + listen_port), не CLIENT_ENDPOINT: адрес релея нужен только ключам vpn://.
 func (s *Server) slotView(name string) (ob, error) {
 	sl, ok := s.slotByName(name)
 	if !ok {
@@ -363,7 +365,7 @@ func (s *Server) slotView(name string) (ob, error) {
 		{"name", sl.Name}, {"kind", sl.Kind}, {"listen_port", port}, {"subnet", sl.Subnet},
 		{"public_key", pub}, {"state", sl.State}, {"created_at", sl.CreatedAt},
 		{"up", st.Up}, {"peers", st.Peers},
-		{"endpoint", cfg.ClientIP + ":" + strconv.Itoa(port)},
+		{"endpoint", endpointHP(cfg.ServerIP, port)},
 	}, nil
 }
 

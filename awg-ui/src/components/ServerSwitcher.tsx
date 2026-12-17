@@ -24,6 +24,8 @@ export interface ServerSwitcherProps {
     onCopyIp: (ip: string) => void;
     restarting: boolean;
     showRestart?: boolean;
+    onUpdateNode?: (n: NodeInfo) => void;
+    updatingNodeIds?: number[];
     className?: string;
 }
 
@@ -43,6 +45,8 @@ export default function ServerSwitcher({
     onCopyIp,
     restarting,
     showRestart = true,
+    onUpdateNode,
+    updatingNodeIds = [],
     className = '',
 }: ServerSwitcherProps) {
     const [open, setOpen] = useState(false);
@@ -125,6 +129,8 @@ export default function ServerSwitcher({
                         onCopyIp={onCopyIp}
                         restarting={restarting}
                         showRestart={showRestart}
+                        onUpdateNode={onUpdateNode ? n => { setOpen(false); onUpdateNode(n); } : undefined}
+                        updatingNodeIds={updatingNodeIds}
                     />
                 </div>
             )}

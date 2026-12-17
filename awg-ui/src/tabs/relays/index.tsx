@@ -965,6 +965,13 @@ interface ClientAddressResult {
     old_state:         string | null;
     bind_listen:       number;
     relay_public_host: string;
+    vpn_endpoint?: {
+        endpoint:     string;
+        own_endpoint: string;
+        active:       boolean;
+        reissue?:     { total: number; reissued: number; regenerated?: string[]; backup?: string };
+    };
+    vpn_endpoint_error?: string;
 }
 
 function ClientAddressModal({ token, relay, bindIndex, serverList, onClose, onChanged, showMsg }: {
@@ -987,6 +994,7 @@ function ClientAddressModal({ token, relay, bindIndex, serverList, onClose, onCh
     const listen = bind?.listen;
 
     const [assign, setAssign]   = useState(true);
+    const [updateVpn, setUpdateVpn] = useState(true);
     const [busy, setBusy]       = useState(false);
     const [error, setError]     = useState('');
     const [old, setOld]         = useState<EntrypointBrief | null>(null);
@@ -999,10 +1007,16 @@ function ClientAddressModal({ token, relay, bindIndex, serverList, onClose, onCh
         try {
             const r: ClientAddressResult = await apiFetch('POST', `/ui/relays/${relay.id}/client-address`, token, {
                 server_id: serverId, slot, bind_index: bindIndex, assign_devices: assign,
+                update_vpn: slot === 'awg1' && updateVpn,
                 ...(confirmReplace ? { confirm_replace: true } : {}),
             });
             setOld(null);
             setResult(r);
+            if (r.vpn_endpoint_error) {
+                showMsg('Адрес опубликован, но ключи vpn:// не обновлены');
+            } else if (r.vpn_endpoint?.reissue && r.vpn_endpoint.reissue.total > 0) {
+                showMsg(`Ключи vpn:// перевыпущены: ${r.vpn_endpoint.reissue.reissued} из ${r.vpn_endpoint.reissue.total}`);
+            }
             onChanged();   // список релеев перечитываем сразу; модалка остаётся с результатом
         } catch (e) {
             const conflict = replaceConflict(e);
@@ -1071,16 +1085,42 @@ function ClientAddressModal({ token, relay, bindIndex, serverList, onClose, onCh
                             или через ротацию.
                         </p>
                     )}
-                    <p className="node-modal-hint">
-                        Адрес выдан на канале {slot}. Клиенты SenAWG получат его в конфигурации (sen://),
-                        а ключи vpn:// не меняются — их нужно перевыпустить или поправить вручную.
-                    </p>
+                    {result.vpn_endpoint ? (
+                        <>
+                            <p className="node-modal-hint">
+                                Адрес выдан на канале {slot}. Клиенты SenAWG получат его в конфигурации (sen://),
+                                а ключи vpn:// переведены на {result.vpn_endpoint.endpoint}.
+                            </p>
+                            <p className="node-modal-hint">
+                                {result.vpn_endpoint.reissue
+                                    ? result.vpn_endpoint.reissue.total === 0
+                                        ? 'Ключей vpn:// нет — адрес сохранён для новых ключей.'
+                                        : `Перевыпущено ключей vpn://: ${result.vpn_endpoint.reissue.reissued} из ${result.vpn_endpoint.reissue.total}. Импортируйте ключи заново в AmneziaVPN.`
+                                    : 'Ключи vpn:// не перевыпускались.'}
+                            </p>
+                        </>
+                    ) : result.vpn_endpoint_error ? (
+                        <>
+                            <p className="node-modal-hint">
+                                Адрес выдан на канале {slot}. Клиенты SenAWG получат его в конфигурации (sen://),
+                                а ключи vpn:// не обновлены.
+                            </p>
+                            <p className="relay-form-error" role="alert">
+                                Точка входа опубликована, но ключи vpn:// не обновлены: {result.vpn_endpoint_error}
+                            </p>
+                        </>
+                    ) : (
+                        <p className="node-modal-hint">
+                            Адрес выдан на канале {slot}. Клиенты SenAWG получат его в конфигурации (sen://),
+                            а ключи vpn:// не меняются — их нужно перевыпустить или поправить вручную.
+                        </p>
+                    )}
                 </>
             ) : old ? (
                 <RetireConfirm
                     text={`На канале ${slot} сервера «${serverName}» уже опубликован другой адрес. Заменить его на ${publicHost}:${listen}?`}
                     entrypoints={[old]}
-                    note="Прежний адрес уйдёт в режим вывода (draining): новые клиенты перестанут его получать. Существующие устройства переведутся, только если отмечено «Перевести существующие устройства»."
+                    note={`Прежний адрес уйдёт в режим вывода (draining): новые клиенты перестанут его получать. Существующие устройства переведутся, только если отмечено «Перевести существующие устройства».${slot === 'awg1' && updateVpn ? ' Ключи vpn:// будут перевыпущены на новый адрес — их нужно заново импортировать в AmneziaVPN.' : ''}`}
                 />
             ) : (
                 <>
@@ -1099,6 +1139,22 @@ function ClientAddressModal({ token, relay, bindIndex, serverList, onClose, onCh
                             </span>
                         </span>
                     </label>
+                    {slot === 'awg1' ? (
+                        <label className="relay-check">
+                            <input type="checkbox" checked={updateVpn} onChange={e => setUpdateVpn(e.target.checked)} />
+                            <span className="relay-check-text">
+                                <b>Перевести ключи vpn:// на адрес релея</b>
+                                <span className="relay-check-hint">
+                                    Существующие ключи vpn:// будут перевыпущены с адресом {publicHost}:{listen},
+                                    и их нужно заново импортировать в AmneziaVPN.
+                                </span>
+                            </span>
+                        </label>
+                    ) : (
+                        <p className="node-modal-hint">
+                            Ключи vpn:// работают только на канале awg1 — на канале {slot} они не меняются.
+                        </p>
+                    )}
                 </>
             )}
             {error && <p className="relay-form-error" role="alert">{error}</p>}

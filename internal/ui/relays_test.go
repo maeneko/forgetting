@@ -9,9 +9,11 @@ import (
 	"crypto/tls"
 	"database/sql"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/maeneko/forgetting/internal/jsjson"
@@ -619,5 +621,190 @@ func TestClientAddressConfigEndpointFallback(t *testing.T) {
 	servers = arr(field(a.sub.buildConfig(dev, nil), "servers"))
 	if len(servers) != 1 || field(servers[0], "endpoint") != "198.51.100.1:51820" {
 		t.Fatalf("sen config после retired: %v", servers)
+	}
+}
+
+// ── client-address + update_vpn: перевод ключей vpn:// на адрес релея ─────────
+
+type clientEndpointCall struct{ method, path, body string }
+
+// fakeClientEndpointCtrl — awg-ctrl локального сервера под httptest: запоминает вызовы
+// PUT /api/client-endpoint и отдаёт заданный ответ (успех или ошибку).
+type fakeClientEndpointCtrl struct {
+	srv    *httptest.Server
+	mu     sync.Mutex
+	calls  []clientEndpointCall
+	status int
+	resp   string
+}
+
+func newFakeClientEndpointCtrl(t *testing.T) *fakeClientEndpointCtrl {
+	t.Helper()
+	f := &fakeClientEndpointCtrl{
+		status: 200,
+		resp: `{"endpoint":"203.0.113.9:51820","own_endpoint":"198.51.100.1:51820","active":true,` +
+			`"reissue":{"total":1,"reissued":1,"regenerated":[],"backup":"/tmp/users.db.bak"}}`,
+	}
+	f.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		f.mu.Lock()
+		f.calls = append(f.calls, clientEndpointCall{r.Method, r.URL.Path, string(raw)})
+		status, body := f.status, f.resp
+		f.mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(status)
+		io.WriteString(w, body)
+	}))
+	t.Cleanup(f.srv.Close)
+	return f
+}
+
+func (f *fakeClientEndpointCtrl) setResponse(status int, body string) {
+	f.mu.Lock()
+	f.status, f.resp = status, body
+	f.mu.Unlock()
+}
+
+func (f *fakeClientEndpointCtrl) recorded() []clientEndpointCall {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]clientEndpointCall{}, f.calls...)
+}
+
+func TestClientAddressUpdateVpnAwg1(t *testing.T) {
+	a, _, _, _ := newUsageTest(t, 1)
+	app := a.routes()
+	networksSeedServer(t, a, 0)
+	enableRelayHub(a)
+	tok := a.sign()
+	fake := newFakeClientEndpointCtrl(t)
+	a.ctrlURL = fake.srv.URL
+
+	id := createRelay(t, app, tok, `{"name":"Cascade","public_host":"203.0.113.9","binds":[{"kind":"vpn","server_id":0,"slot":"awg1"}]}`)
+	code, out, raw := networksWriteCall(t, app, "POST", fmt.Sprintf("/ui/relays/%d/client-address", id), tok,
+		`{"server_id":0,"slot":"awg1","update_vpn":true}`)
+	if code != 200 {
+		t.Fatalf("client-address update_vpn: %d %s", code, raw)
+	}
+	if out.Get2("vpn_endpoint_error") != nil {
+		t.Fatalf("неожиданная ошибка vpn: %v", out.Get2("vpn_endpoint_error"))
+	}
+	vp, _ := out.Get2("vpn_endpoint").(jsjson.Object)
+	if vp == nil || vp.Get2("endpoint") != "203.0.113.9:51820" || vp.Get2("own_endpoint") != "198.51.100.1:51820" ||
+		vp.Get2("active") != true {
+		t.Fatalf("vpn_endpoint: %v", out.Get2("vpn_endpoint"))
+	}
+	calls := fake.recorded()
+	if len(calls) != 1 || calls[0].method != "PUT" || calls[0].path != "/api/client-endpoint" {
+		t.Fatalf("вызовы awg-ctrl: %+v", calls)
+	}
+	v, err := jsjson.Decode([]byte(calls[0].body))
+	if err != nil {
+		t.Fatalf("тело PUT не JSON: %v (%s)", err, calls[0].body)
+	}
+	body, _ := v.(jsjson.Object)
+	if body.Get2("endpoint") != "203.0.113.9:51820" || body.Get2("reissue") != true {
+		t.Fatalf("тело PUT /api/client-endpoint: %s", calls[0].body)
+	}
+}
+
+func TestClientAddressUpdateVpnErrorKeepsPublish(t *testing.T) {
+	a, _, _, _ := newUsageTest(t, 1)
+	app := a.routes()
+	networksSeedServer(t, a, 0)
+	enableRelayHub(a)
+	tok := a.sign()
+	fake := newFakeClientEndpointCtrl(t)
+	fake.setResponse(409, `{"error":"нужен AmneziaWG 3.1"}`)
+	a.ctrlURL = fake.srv.URL
+
+	id := createRelay(t, app, tok, `{"name":"Cascade","public_host":"203.0.113.9","binds":[{"kind":"vpn","server_id":0,"slot":"awg1"}]}`)
+	code, out, raw := networksWriteCall(t, app, "POST", fmt.Sprintf("/ui/relays/%d/client-address", id), tok,
+		`{"server_id":0,"slot":"awg1","update_vpn":true}`)
+	if code != 200 {
+		t.Fatalf("client-address при ошибке ctrl: %d %s", code, raw)
+	}
+	if out.Get2("vpn_endpoint") != nil {
+		t.Fatalf("vpn_endpoint при ошибке: %v", out.Get2("vpn_endpoint"))
+	}
+	if msg, _ := out.Get2("vpn_endpoint_error").(string); !strings.Contains(msg, "нужен AmneziaWG 3.1") {
+		t.Fatalf("vpn_endpoint_error = %v", out.Get2("vpn_endpoint_error"))
+	}
+	if ep, _ := out.Get2("entrypoint").(jsjson.Object); ep == nil || ep.Get2("state") != entrypointPublished {
+		t.Fatalf("entrypoint не опубликован при ошибке vpn: %v", out.Get2("entrypoint"))
+	}
+}
+
+func TestClientAddressUpdateVpnNonAwg1(t *testing.T) {
+	a, _, _, _ := newUsageTest(t, 1)
+	app := a.routes()
+	networksSeedServer(t, a, 0)
+	enableRelayHub(a)
+	tok := a.sign()
+	fake := newFakeClientEndpointCtrl(t)
+	a.ctrlURL = fake.srv.URL
+
+	id := createRelay(t, app, tok, `{"name":"Sen","public_host":"203.0.113.12","binds":[{"kind":"vpn","server_id":0,"slot":"sen0","listen":6001}]}`)
+	code, out, raw := networksWriteCall(t, app, "POST", fmt.Sprintf("/ui/relays/%d/client-address", id), tok,
+		`{"server_id":0,"slot":"sen0","bind_index":0,"update_vpn":true}`)
+	if code != 400 || !strings.Contains(fmt.Sprint(out.Get2("error")), "awg1") {
+		t.Fatalf("update_vpn на sen0: %d %s", code, raw)
+	}
+	if n := countRows(t, a.db, "entrypoints"); n != 0 {
+		t.Fatalf("при отказе создано entrypoints: %d", n)
+	}
+	if calls := fake.recorded(); len(calls) != 0 {
+		t.Fatalf("ctrl вызван при отказе: %+v", calls)
+	}
+}
+
+func TestClientAddressUpdateVpnOffline(t *testing.T) {
+	a, _, _, _ := newUsageTest(t, 2)
+	app := a.routes()
+	networksSeedServer(t, a, 0)
+	networksSeedServer(t, a, 1)
+	enableRelayHub(a)
+	tok := a.sign()
+	a.nodes.mu.Lock()
+	delete(a.nodes.conns, 1)
+	a.nodes.mu.Unlock()
+
+	id := createRelay(t, app, tok, `{"name":"Cascade","public_host":"203.0.113.13","binds":[{"kind":"vpn","server_id":1,"slot":"awg1"}]}`)
+	code, out, raw := networksWriteCall(t, app, "POST", fmt.Sprintf("/ui/relays/%d/client-address", id), tok,
+		`{"server_id":1,"slot":"awg1","update_vpn":true}`)
+	if code != 200 {
+		t.Fatalf("client-address offline: %d %s", code, raw)
+	}
+	if out.Get2("vpn_endpoint") != nil {
+		t.Fatalf("vpn_endpoint у офлайн-сервера: %v", out.Get2("vpn_endpoint"))
+	}
+	if msg, _ := out.Get2("vpn_endpoint_error").(string); !strings.Contains(msg, "не на связи") {
+		t.Fatalf("vpn_endpoint_error = %v", out.Get2("vpn_endpoint_error"))
+	}
+	if ep, _ := out.Get2("entrypoint").(jsjson.Object); ep == nil || ep.Get2("state") != entrypointPublished {
+		t.Fatalf("entrypoint не опубликован: %v", out.Get2("entrypoint"))
+	}
+}
+
+func TestClientAddressWithoutUpdateVpnNoCtrl(t *testing.T) {
+	a, _, _, _ := newUsageTest(t, 1)
+	app := a.routes()
+	networksSeedServer(t, a, 0)
+	enableRelayHub(a)
+	tok := a.sign()
+	fake := newFakeClientEndpointCtrl(t)
+	a.ctrlURL = fake.srv.URL
+
+	id := createRelay(t, app, tok, `{"name":"Cascade","public_host":"203.0.113.9","binds":[{"kind":"vpn","server_id":0,"slot":"awg1"}]}`)
+	code, out, raw := networksWriteCall(t, app, "POST", fmt.Sprintf("/ui/relays/%d/client-address", id), tok,
+		`{"server_id":0,"slot":"awg1"}`)
+	if code != 200 {
+		t.Fatalf("client-address без update_vpn: %d %s", code, raw)
+	}
+	if out.Get2("vpn_endpoint") != nil || out.Get2("vpn_endpoint_error") != nil {
+		t.Fatalf("поля vpn при update_vpn=false: %s", raw)
+	}
+	if calls := fake.recorded(); len(calls) != 0 {
+		t.Fatalf("ctrl вызван без update_vpn: %+v", calls)
 	}
 }

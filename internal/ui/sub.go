@@ -247,7 +247,7 @@ type Sub struct {
 	senMu   sync.Mutex          // перевод мастер-ключей на sen0: один проход за раз
 
 	peersMu   sync.Mutex
-	peerCalls map[int]*peersCall // последний GET /api/peers по серверу, см. peersOf
+	peerCalls map[peerKey]*peersCall // последний GET /api/peers по серверу и каналу, см. peersOf
 
 	// usageMu/usageSnap — последний замер трафика по ключам (masterUsage): какие серверы не
 	// ответили и был ли замер полным. Панель отдаёт это в masterOut, не дёргая серверы на
@@ -279,7 +279,7 @@ func newSub(a *App) (*Sub, error) {
 		host:      strings.TrimSpace(os.Getenv("SUB_HOST")),
 		auditOn:   strings.ToLower(envOr("AUDIT", "on")) != "off",
 		locks:     map[int]*sync.Mutex{},
-		peerCalls: map[int]*peersCall{},
+		peerCalls: map[peerKey]*peersCall{},
 		seenSigs:  map[string]time.Time{},
 	}
 	limited := func(what string) func(string) {

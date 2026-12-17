@@ -161,6 +161,8 @@ func New() *CLI {
 				{"SERVER_NAME", env("SERVER_NAME", "VPN")},
 				// Публичный ключ внутренней авторизации (awg-ctrl проверяет им токены awg-ui).
 				{"INTERNAL_AUTH_PUB_FILE", env("INTERNAL_AUTH_PUB_FILE", "/etc/amnezia/amneziawg/internal_auth_public.key")},
+				// Панель пишет сюда CLIENT_ENDPOINT (PUT /api/client-endpoint).
+				{"CLI_ENV_FILE", cliEnv},
 			},
 			pidFile: "/tmp/awg-ctrl.pid", logFile: filepath.Join(c.logs, "awg-ctrl.log"),
 		},
@@ -850,6 +852,9 @@ func Main(args []string) {
 	case "relay-apply":
 		// Скрытая команда: её запускает агент на ноде-реле по пушу панели, оператору она не нужна.
 		c.relayApply(sub, hasSub)
+	case "update-apply":
+		// Скрытая команда: неинтерактивное обновление по команде панели через WSS.
+		c.updateApply()
 	case "unjoin":
 		c.unjoinCore()
 	case "rehome":

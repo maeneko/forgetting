@@ -19,7 +19,8 @@ import (
 // каталоге и ключи SEN через keyGenFn (на машине без awg тесты иначе не пройдут).
 func slotsTestServer(t *testing.T) *Server {
 	t.Helper()
-	db, err := openDB(filepath.Join(t.TempDir(), "users.db"))
+	dbPath := filepath.Join(t.TempDir(), "users.db")
+	db, err := openDB(dbPath)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -38,7 +39,7 @@ func slotsTestServer(t *testing.T) *Server {
 	if err := os.WriteFile(filepath.Join(dir, "awg1.conf"), []byte(conf), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	s := &Server{db: db, iface: "awg1", confDir: dir, serverPrivKeyFile: privFile, log: logx.New(os.Stderr, t.TempDir())}
+	s := &Server{db: db, dbPath: dbPath, iface: "awg1", confDir: dir, serverPrivKeyFile: privFile, log: logx.New(os.Stderr, t.TempDir())}
 	s.keyGenFn = func() (string, string, error) { return "SENPRIV", "SENPUB", nil }
 	if err := s.loadSlots(); err != nil {
 		t.Fatal(err)

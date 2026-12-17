@@ -23,10 +23,17 @@ LICENSE file in the root directory of this source tree.
     min-width: 0;
 }
 
-/* «Обновить» — одна кнопка на два раздела: обновляет тот, что открыт. Прижата к правому
-   краю контента (margin-left: auto) и не сжимается, поэтому при переключении разделов,
-   когда капсула меняет ширину подложки, кнопка остаётся на месте. */
-.accounts-refresh { margin-left: auto; flex: none; }
+/* Действия справа от переключателя: «Серверы для всех» (только мастер-ключи) и
+   «Обновить». Прижаты к правому краю контента и не сжимаются, поэтому при переключении
+   разделов, когда капсула меняет ширину подложки, кнопки остаются на месте. */
+.accounts-actions {
+    margin-left: auto;
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+}
+.accounts-refresh, .accounts-bulk { flex: none; }
 
 /* ── Переключатель разделов ──
    Пилюлю рисует общий Segmented (components/ui): здесь только раскладка. */
@@ -88,14 +95,16 @@ LICENSE file in the root directory of this source tree.
         min-width: 0;
     }
     .accounts-refresh,
-    .accounts-refresh:has(> svg:first-child) {
+    .accounts-refresh:has(> svg:first-child),
+    .accounts-bulk,
+    .accounts-bulk:has(> svg:first-child) {
         width: 56px;
         height: 56px;
         padding: 0;
     }
     /* Глиф крупнее: в круге 56 стандартные 15 px теряются */
-    .accounts-refresh svg { width: 22px; height: 22px; }
-    .accounts-refresh-text { display: none; }
+    .accounts-refresh svg, .accounts-bulk svg { width: 22px; height: 22px; }
+    .accounts-refresh-text, .accounts-bulk-text { display: none; }
     .accounts-seg-ctl .ui-segment {
         flex: 1 1 0;
         min-width: 0;

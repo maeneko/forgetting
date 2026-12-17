@@ -32,6 +32,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/coder/websocket"
@@ -148,6 +149,10 @@ type Agent struct {
 	// Интервалы соединения; 0 — значения по умолчанию. Тесты подменяют их напрямую.
 	keepalive time.Duration
 	deadAfter time.Duration
+
+	updateMu  sync.Mutex
+	updating  bool
+	runUpdate func() error // тесты подменяют запуск обновления
 }
 
 func (a *Agent) keepaliveInterval() time.Duration {
@@ -644,6 +649,7 @@ func (a *Agent) connectOnce(ctx context.Context, onReady func()) (authFailed boo
 			if gen := a.localGen(ctx); gen != "" {
 				auth = append(auth, jsjson.KV{Key: "gen", Val: gen})
 			}
+			auth = append(auth, jsjson.KV{Key: "capabilities", Val: []any{"update"}})
 			send(auth)
 		case t == "ready":
 			ready = true
@@ -733,8 +739,100 @@ func (a *Agent) connectOnce(ctx context.Context, onReady func()) (authFailed boo
 			if err == nil {
 				go a.applyRelay(b64.EncodeToString(payload))
 			}
+		case t == "update" && ready:
+			// Панель просит обновить версию Forgetting. Отвечаем сразу после запуска
+			// отдельного процесса: установщик перезапустит сервисы, и WSS оборвётся.
+			id, ok := m.Get2("id").(float64)
+			if !ok || id != float64(int64(id)) {
+				continue
+			}
+			go func() {
+				err := a.startUpdate()
+				res := jsjson.Object{{Key: "t", Val: "update_res"}, {Key: "id", Val: id}, {Key: "ok", Val: err == nil}}
+				if err != nil {
+					res = append(res, jsjson.KV{Key: "error", Val: err.Error()})
+				}
+				send(res)
+			}()
 		}
 	}
+}
+
+// startUpdate — защита от повторного запуска и запуск неинтерактивного обновления.
+func (a *Agent) startUpdate() error {
+	a.updateMu.Lock()
+	if a.updating {
+		a.updateMu.Unlock()
+		return errors.New("обновление уже запущено")
+	}
+	a.updating = true
+	run := a.runUpdate
+	a.updateMu.Unlock()
+	var err error
+	if run != nil {
+		err = run()
+	} else {
+		err = a.spawnUpdate()
+	}
+	if err != nil {
+		a.updateMu.Lock()
+		a.updating = false
+		a.updateMu.Unlock()
+		a.c.Errorf("agent: обновление не запущено: %v", err)
+		return err
+	}
+	if run == nil {
+		a.c.Logf("agent: обновление запущено; после перезапуска агент подключится с новой версией")
+		time.AfterFunc(2*time.Minute, func() {
+			a.updateMu.Lock()
+			a.updating = false
+			a.updateMu.Unlock()
+		})
+	}
+	return nil
+}
+
+// spawnUpdate — запустить `awg-control update-apply` вне cgroup агента: systemd-run
+// (транзиентный юнит), а без systemd — отдельная сессия с журналом в logs/update.log.
+func (a *Agent) spawnUpdate() error {
+	if os.Geteuid() != 0 {
+		return errors.New("нужен root")
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	root := filepath.Dir(exe)
+	if _, err := os.Stat("/run/systemd/system"); err == nil {
+		if bin, err := exec.LookPath("systemd-run"); err == nil {
+			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			out, err := exec.CommandContext(ctx, bin, "--quiet", "--collect",
+				"--unit=awg-control-update-"+strconv.FormatInt(time.Now().UnixNano(), 10),
+				"--property=Type=exec", exe, "update-apply").CombinedOutput()
+			cancel()
+			if err == nil {
+				return nil
+			}
+			a.c.Errorf("agent: systemd-run не сработал (%v: %s), запускаю напрямую", err, strings.TrimSpace(string(out)))
+		}
+	}
+	logDir := filepath.Join(root, "logs")
+	if err := os.MkdirAll(logDir, 0o755); err != nil {
+		return fmt.Errorf("каталог журналов: %w", err)
+	}
+	lf, err := os.OpenFile(filepath.Join(logDir, "update.log"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		return fmt.Errorf("журнал обновления: %w", err)
+	}
+	defer lf.Close()
+	cmd := exec.Command(exe, "update-apply")
+	cmd.Env = os.Environ()
+	cmd.Stdout, cmd.Stderr = lf, lf
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	return nil
 }
 
 // ── Метрики панели для Prometheus ноды ─────────────────────────────────────

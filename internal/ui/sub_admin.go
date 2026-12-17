@@ -10,6 +10,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"net/url"
 	"regexp"
 	"sort"
 	"strconv"
@@ -819,11 +820,24 @@ type peersCall struct {
 	err   error
 }
 
-// peersOf — пиры сервера с их статистикой. Параллельные запросы к одному серверу делят один
-// вызов; свежий ответ переиспользуется peersTTL, ошибка — нет.
-func (s *Sub) peersOf(id int) ([]any, error) {
+type peerKey struct {
+	id   int
+	slot string
+}
+
+// peersOf — пиры сервера на канале slot с их статистикой. Параллельные запросы к одному
+// серверу и каналу делят один вызов; свежий ответ переиспользуется peersTTL, ошибка — нет.
+func (s *Sub) peersOf(id int, slot string) ([]any, error) {
+	slot, err := normSlot(slot)
+	if err != nil {
+		slot = slotDefault
+	}
+	key := peerKey{id: id, slot: slot}
 	s.peersMu.Lock()
-	if c := s.peerCalls[id]; c != nil {
+	if s.peerCalls == nil {
+		s.peerCalls = map[peerKey]*peersCall{}
+	}
+	if c := s.peerCalls[key]; c != nil {
 		select {
 		case <-c.done:
 			if !c.at.IsZero() && time.Since(c.at) < peersTTL {
@@ -837,10 +851,10 @@ func (s *Sub) peersOf(id int) ([]any, error) {
 		}
 	}
 	c := &peersCall{done: make(chan struct{})}
-	s.peerCalls[id] = c
+	s.peerCalls[key] = c
 	s.peersMu.Unlock()
 
-	r, err := s.ctrl(id)("GET", "/api/peers", nil)
+	r, err := s.ctrl(id)("GET", "/api/peers?slot="+url.QueryEscape(slot), nil)
 	switch {
 	case err != nil:
 		c.err = err
@@ -854,68 +868,164 @@ func (s *Sub) peersOf(id int) ([]any, error) {
 	return c.peers, c.err
 }
 
-// masterDevices — статистика устройства по всем серверам ключа: онлайн, если есть свежий
-// handshake хоть на одном; трафик суммируется. servers_ok — где уже стоит его текущий ключ.
-// Сервер, который не в сети или не ответил, не рушит список: его статистики просто нет, а id
-// возвращается вторым значением — панель покажет «нет связи».
+// masterSlots — каналы, где у ключа могут быть пиры на сервере: все слоты из device_peers
+// этого ключа (включая draining при переносе/ротации). Пока строк нет — активный канал.
+func (s *Sub) masterSlots(serverID int, masterID int64) []string {
+	var out []string
+	seen := map[string]bool{}
+	rows, err := s.a.db.Query(`SELECT DISTINCT l.slot FROM device_peers l JOIN devices d ON d.id = l.device_id
+        WHERE l.server_id = ? AND d.master_id = ? ORDER BY l.slot`, serverID, masterID)
+	if err == nil {
+		defer rows.Close()
+		for rows.Next() {
+			var slot string
+			if rows.Scan(&slot) == nil {
+				if slot == "" {
+					slot = slotDefault
+				}
+				if !seen[slot] {
+					seen[slot] = true
+					out = append(out, slot)
+				}
+			}
+		}
+	}
+	if len(out) == 0 {
+		out = []string{s.activeSlot(int64(serverID))}
+	}
+	return out
+}
+
+// masterDevices — статистика устройства по всем серверам и каналам ключа: онлайн, если есть
+// свежий handshake хоть на одном; трафик суммируется. servers_ok — на скольких серверах уже
+// стоит его текущий ключ. Сервер, который не в сети или не ответил, не рушит список: его
+// статистики просто нет, а id возвращается вторым значением — панель покажет «нет связи».
 func (s *Sub) masterDevices(m *masterRow) ([]any, []int) {
-	stats := map[string]*devStat{}
+	type statKey struct {
+		server int
+		slot   string
+		pub    string
+	}
+	mergeStat := func(dst *devStat, p any) {
+		dst.online = dst.online || truthy(field(p, "online"))
+		if h := numOr(field(p, "lastHandshake"), 0); h > dst.lastHS {
+			dst.lastHS = h
+		}
+		dst.rx += numOr(field(p, "rx"), 0)
+		dst.tx += numOr(field(p, "tx"), 0)
+		dst.background = dst.background || field(p, "priority") == "background"
+		dst.torrent = dst.torrent || truthy(field(p, "torrent"))
+	}
+	mergeDev := func(dst *devStat, src devStat) {
+		dst.online = dst.online || src.online
+		if src.lastHS > dst.lastHS {
+			dst.lastHS = src.lastHS
+		}
+		dst.rx += src.rx
+		dst.tx += src.tx
+		dst.background = dst.background || src.background
+		dst.torrent = dst.torrent || src.torrent
+	}
+	stats := map[statKey]*devStat{}
 	var mu sync.Mutex
 	var wg sync.WaitGroup
 	unreachable := []int{}
-	for _, id := range s.serverIDsOf(s.a.db, m.ID) {
+	servers := s.serverIDsOf(s.a.db, m.ID)
+	for _, id := range servers {
 		if !s.a.nodes.IsOnline(id) {
 			mu.Lock()
 			unreachable = append(unreachable, id)
 			mu.Unlock()
 			continue
 		}
+		slots := s.masterSlots(id, m.ID)
 		wg.Add(1)
-		go func() {
+		go func(id int, slots []string) {
 			defer wg.Done()
-			peers, err := s.peersOf(id)
+			bad := false
+			local := map[statKey]*devStat{}
+			for _, slot := range slots {
+				peers, err := s.peersOf(id, slot)
+				if err != nil {
+					bad = true
+					continue
+				}
+				for _, p := range peers {
+					pub, _ := field(p, "pub_key").(string)
+					k := statKey{server: id, slot: slot, pub: pub}
+					st := local[k]
+					if st == nil {
+						st = &devStat{}
+						local[k] = st
+					}
+					mergeStat(st, p)
+				}
+			}
 			mu.Lock()
 			defer mu.Unlock()
-			if err != nil {
+			if bad {
 				unreachable = append(unreachable, id)
-				return
 			}
-			for _, p := range peers {
-				pub, _ := field(p, "pub_key").(string)
-				st := stats[pub]
+			for k, v := range local {
+				st := stats[k]
 				if st == nil {
 					st = &devStat{}
-					stats[pub] = st
+					stats[k] = st
 				}
-				st.online = st.online || truthy(field(p, "online"))
-				if h := numOr(field(p, "lastHandshake"), 0); h > st.lastHS {
-					st.lastHS = h
-				}
-				st.rx += numOr(field(p, "rx"), 0)
-				st.tx += numOr(field(p, "tx"), 0)
-				// Устройство стоит на каждом сервере со своим IP; фоновым его делает любой из них.
-				st.background = st.background || field(p, "priority") == "background"
-				st.torrent = st.torrent || truthy(field(p, "torrent"))
+				mergeDev(st, *v)
 			}
-		}()
+		}(id, slots)
 	}
 	wg.Wait()
 	sort.Ints(unreachable)
+	active := map[int]string{}
+	for _, id := range servers {
+		active[id] = s.activeSlot(int64(id))
+	}
 	out := []any{}
 	for _, d := range s.devicesOf(s.a.db, m.ID) {
 		links := s.linksOf(s.a.db, d.ID)
-		st := stats[d.PubKey]
-		if st == nil {
-			st = &devStat{}
+		st := devStat{}
+		matched := false
+		okServers := map[int]bool{}
+		ipByServer := map[int]string{}
+		ipSlot := map[int]string{}
+		for _, l := range links {
+			pub := d.PubKey
+			if l.PeerPub.Valid && l.PeerPub.String != "" {
+				pub = l.PeerPub.String
+			}
+			if pst, ok := stats[statKey{server: l.ServerID, slot: l.Slot, pub: pub}]; ok {
+				matched = true
+				mergeDev(&st, *pst)
+			}
+			if l.PeerPub.Valid && l.PeerPub.String == d.PubKey {
+				okServers[l.ServerID] = true
+			}
+			if l.IP.Valid && l.IP.String != "" {
+				curSlot, has := ipSlot[l.ServerID]
+				if !has || (l.Slot == active[l.ServerID] && curSlot != active[l.ServerID]) {
+					ipByServer[l.ServerID] = l.IP.String
+					ipSlot[l.ServerID] = l.Slot
+				}
+			}
+		}
+		// Строк device_peers ещё нет (или они без peer_pub) — ищем по ключу устройства.
+		if !matched {
+			for k, pst := range stats {
+				if k.pub == d.PubKey {
+					mergeDev(&st, *pst)
+				}
+			}
 		}
 		okN := 0
 		ips := []any{} // IP устройства на каждом сервере ключа, где он уже выдан
-		for _, l := range links {
-			if l.PeerPub.Valid && l.PeerPub.String == d.PubKey && l.IP.Valid && l.IP.String != "" {
+		for _, id := range servers {
+			if okServers[id] {
 				okN++
 			}
-			if l.IP.Valid && l.IP.String != "" {
-				ips = append(ips, jsjson.Object{{Key: "server_id", Val: l.ServerID}, {Key: "ip", Val: l.IP.String}})
+			if ip := ipByServer[id]; ip != "" {
+				ips = append(ips, jsjson.Object{{Key: "server_id", Val: id}, {Key: "ip", Val: ip}})
 			}
 		}
 		prio := "normal"
@@ -928,7 +1038,7 @@ func (s *Sub) masterDevices(m *masterRow) ([]any, []int) {
 			{Key: "rekey_requested", Val: d.RekeyRequested == 1}, {Key: "online", Val: st.online}, {Key: "lastHandshake", Val: st.lastHS},
 			{Key: "rx", Val: st.rx}, {Key: "tx", Val: st.tx}, {Key: "priority", Val: prio},
 			{Key: "torrent", Val: st.torrent},
-			{Key: "servers_total", Val: len(links)}, {Key: "servers_ok", Val: okN}, {Key: "ips", Val: ips},
+			{Key: "servers_total", Val: len(servers)}, {Key: "servers_ok", Val: okN}, {Key: "ips", Val: ips},
 		})
 	}
 	return out, unreachable
@@ -995,8 +1105,12 @@ func (s *Sub) masterUsage(m *masterRow) (rx, tx int64, complete bool) {
 		s.setUsageSnapshot(m.ID, nil, false)
 		return 0, 0, false
 	}
-	links := map[int][]string{} // сервер → ключи, которые там стоят (по device_peers)
-	rows, err := s.a.db.Query(`SELECT l.server_id, l.peer_pub FROM device_peers l JOIN devices d ON d.id = l.device_id
+	type usageLink struct {
+		slot string
+		pub  string
+	}
+	links := map[int][]usageLink{} // сервер → пиры, которые там стоят (по device_peers, с каналом)
+	rows, err := s.a.db.Query(`SELECT l.server_id, l.slot, l.peer_pub FROM device_peers l JOIN devices d ON d.id = l.device_id
         WHERE d.master_id = ? AND l.peer_pub IS NOT NULL`, m.ID)
 	if err != nil {
 		s.setUsageSnapshot(m.ID, nil, false)
@@ -1004,9 +1118,13 @@ func (s *Sub) masterUsage(m *masterRow) (rx, tx int64, complete bool) {
 	}
 	for rows.Next() {
 		var sid int
-		var pub string
-		if rows.Scan(&sid, &pub) == nil {
-			links[sid] = append(links[sid], pub)
+		var slot, pub string
+		if rows.Scan(&sid, &slot, &pub) == nil {
+			slot, err = normSlot(slot)
+			if err != nil {
+				slot = slotDefault
+			}
+			links[sid] = append(links[sid], usageLink{slot: slot, pub: pub})
 		}
 	}
 	rows.Close()
@@ -1020,24 +1138,42 @@ func (s *Sub) masterUsage(m *masterRow) (rx, tx int64, complete bool) {
 			tx += last[id][1]
 			continue
 		}
-		peers, err := s.peersOf(id)
-		if err != nil {
+		slots := map[string]bool{}
+		for _, l := range links[id] {
+			slots[l.slot] = true
+		}
+		if len(slots) == 0 {
+			slots[s.activeSlot(int64(id))] = true
+		}
+		type slotPub struct {
+			slot string
+			pub  string
+		}
+		stat := map[slotPub][2]int64{}
+		failed := false
+		for slot := range slots {
+			peers, err := s.peersOf(id, slot)
+			if err != nil {
+				failed = true
+				break
+			}
+			for _, p := range peers {
+				pub, ok := field(p, "pub_key").(string)
+				if !ok {
+					continue
+				}
+				stat[slotPub{slot: slot, pub: pub}] = [2]int64{int64(numOr(field(p, "rx"), 0)), int64(numOr(field(p, "tx"), 0))}
+			}
+		}
+		if failed {
 			unreachable = append(unreachable, id)
 			rx += last[id][0]
 			tx += last[id][1]
 			continue
 		}
-		stat := map[string][2]int64{}
-		for _, p := range peers {
-			pub, ok := field(p, "pub_key").(string)
-			if !ok {
-				continue
-			}
-			stat[pub] = [2]int64{int64(numOr(field(p, "rx"), 0)), int64(numOr(field(p, "tx"), 0))}
-		}
 		var srx, stx int64
-		for _, pub := range links[id] {
-			if st, ok := stat[pub]; ok {
+		for _, l := range links[id] {
+			if st, ok := stat[slotPub{slot: l.slot, pub: l.pub}]; ok {
 				srx += st[0]
 				stx += st[1]
 			}

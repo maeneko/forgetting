@@ -368,26 +368,51 @@ func (a *App) networksSlot(c *Ctx) bool {
 	if slot == nil {
 		return c.Error(404, "Канал не найден")
 	}
-	peers := []any{}
-	rows, err := a.db.Query("SELECT device_id, ip, peer_pub, state, drain_until FROM device_peers WHERE server_id = ? AND slot = ? ORDER BY device_id", id, name)
+	// Пиры выбранного канала и все сети каждого устройства на этом сервере (для подсказки
+	// при наведении): при ротации у одного device_id может быть пир в нескольких каналах.
+	type slotPeer struct {
+		deviceID   int64
+		ip         sql.NullString
+		peerPub    sql.NullString
+		state      string
+		drainUntil sql.NullInt64
+	}
+	byDevice := map[int64][]any{}
+	list := []slotPeer{}
+	rows, err := a.db.Query("SELECT device_id, slot, ip, peer_pub, state, drain_until FROM device_peers WHERE server_id = ? ORDER BY device_id, slot", id)
 	if err != nil {
 		return c.Error(500, "Internal server error")
 	}
 	for rows.Next() {
 		var deviceID int64
+		var slotName string
 		var ip, peerPub sql.NullString
 		var state string
 		var drainUntil sql.NullInt64
-		if rows.Scan(&deviceID, &ip, &peerPub, &state, &drainUntil) != nil {
+		if rows.Scan(&deviceID, &slotName, &ip, &peerPub, &state, &drainUntil) != nil {
 			continue
 		}
-		peers = append(peers, jsjson.Object{
-			{Key: "device_id", Val: deviceID}, {Key: "ip", Val: nullStr(ip)},
-			{Key: "peer_pub", Val: nullStr(peerPub)}, {Key: "state", Val: state},
-			{Key: "drain_until", Val: nullInt(drainUntil)},
+		byDevice[deviceID] = append(byDevice[deviceID], jsjson.Object{
+			{Key: "slot", Val: slotName}, {Key: "ip", Val: nullStr(ip)},
+			{Key: "state", Val: state}, {Key: "drain_until", Val: nullInt(drainUntil)},
 		})
+		if slotName == name {
+			list = append(list, slotPeer{deviceID, ip, peerPub, state, drainUntil})
+		}
 	}
 	rows.Close()
+	peers := []any{}
+	for _, p := range list {
+		nets := byDevice[p.deviceID]
+		if nets == nil {
+			nets = []any{}
+		}
+		peers = append(peers, jsjson.Object{
+			{Key: "device_id", Val: p.deviceID}, {Key: "ip", Val: nullStr(p.ip)},
+			{Key: "peer_pub", Val: nullStr(p.peerPub)}, {Key: "state", Val: p.state},
+			{Key: "drain_until", Val: nullInt(p.drainUntil)}, {Key: "networks", Val: nets},
+		})
+	}
 	eps := []any{}
 	if a.sub != nil {
 		for _, e := range a.sub.entrypoints(int64(id)) {

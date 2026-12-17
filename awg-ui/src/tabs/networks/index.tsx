@@ -83,12 +83,19 @@ interface ServerDetail {
     moves:       Move[];
     capabilities: { multi_network: boolean };
 }
+interface PeerNetwork {
+    slot:        string;
+    ip:          string | null;
+    state:       string;
+    drain_until: number | null;
+}
 interface Peer {
     device_id:   number;
     ip:          string | null;
     peer_pub:    string | null;
     state:       string;
     drain_until: number | null;
+    networks?:   PeerNetwork[];
 }
 // Задание переноса SEN (GET /ui/migrations): состояния хранения — pending/running/done/
 // failed/cancelled, переносы — как у device_moves.
@@ -769,6 +776,14 @@ function MoveList({ list }: { list: Move[] }) {
 }
 
 // ── Пиры выбранного канала ───────────────────────────────────────────────────
+// Подсказка «по сетям»: все каналы этого сервера, где у устройства есть пир.
+const peerNetworksTip = (p: Peer): string => {
+    const nets = p.networks ?? [];
+    if (nets.length === 0) return '';
+    return 'Сети: ' + nets.map(n =>
+        `${n.slot}: ${n.ip || 'IP неизвестен'} (${peerChip(n.state).text})`).join(' · ');
+};
+
 function PeerList({ list }: { list: Peer[] }) {
     return (
         <>
@@ -785,9 +800,16 @@ function PeerList({ list }: { list: Peer[] }) {
                     <tbody>
                         {list.map(p => {
                             const st = peerChip(p.state);
+                            const tip = peerNetworksTip(p);
                             return (
                                 <tr key={p.device_id}>
-                                    <td className="td-mono">#{p.device_id}</td>
+                                    <td className="td-mono">
+                                        <span
+                                            className={tip ? 'tip-wrap tip-wrap--start net-peer-tip' : undefined}
+                                            data-tip={tip || undefined}
+                                            tabIndex={tip ? 0 : undefined}
+                                        >#{p.device_id}</span>
+                                    </td>
                                     <td className="td-mono">{p.ip || '—'}</td>
                                     <td><Chip tone={st.tone} dot>{st.text}</Chip></td>
                                     <td>{p.drain_until ? limitDate(p.drain_until) : '—'}</td>
@@ -800,10 +822,14 @@ function PeerList({ list }: { list: Peer[] }) {
             <ul className="net-cards net-only-narrow">
                 {list.map(p => {
                     const st = peerChip(p.state);
+                    const tip = peerNetworksTip(p);
                     return (
                         <li className="net-row" key={p.device_id}>
                             <span className="net-row-top">
-                                <span className="net-mono">#{p.device_id}</span>
+                                <span
+                                    className={`net-mono${tip ? ' tip-wrap net-peer-tip' : ''}`}
+                                    data-tip={tip || undefined}
+                                >#{p.device_id}</span>
                                 <Chip tone={st.tone} dot>{st.text}</Chip>
                             </span>
                             <span className="net-row-sub">

@@ -15,6 +15,7 @@ import DrumTitle from './components/DrumTitle';
 import ServerSwitcher from './components/ServerSwitcher';
 import { useTheme, setThemeMode } from './lib/theme';
 import AddServerModal from './components/AddServerModal';
+import UpdateNodeModal from './components/UpdateNodeModal';
 import ServerCompat from './components/ServerCompat';
 import { Chip, EmptyState, Sheet, Skeleton } from './components/ui';
 import { TABS, TABS_BY_GROUP } from './tabs';
@@ -59,6 +60,10 @@ export default function App() {
     const [panelVersion, setPanelVersion] = useState<string | null>(null);
     const [serverId, setServerIdState] = useState<number | null>(null);
     const [modal, setModal]           = useState<{ node?: NodeInfo } | null>(null);
+    // Нода, для которой открыт диалог подтверждения обновления, и запущенные обновления:
+    // id → версия до запуска (ждём, пока нода переподключится с другой версией или истечёт таймаут).
+    const [updateTarget, setUpdateTarget] = useState<NodeInfo | null>(null);
+    const [updatingNodes, setUpdatingNodes] = useState<Record<number, { fromVersion: string | null; startedAt: number }>>({});
     const [msg, setMsg]               = useState('');
     const [drawerOpen, setDrawerOpen] = useState(false);
     const [moreOpen, setMoreOpen]     = useState(false);       // нижний лист «Ещё» на телефоне
@@ -192,6 +197,49 @@ export default function App() {
             showMsg(axios.isAxiosError(e) ? e.response?.data?.error ?? 'Не удалось удалить' : 'Не удалось удалить');
         }
     }, [token, showMsg, loadNodes]);
+
+    // Команда обновления ноды принята агентом (202): нода сейчас перезапустит сервисы и
+    // переподключится уже с новой версией. Кнопка остаётся заблокированной, пока не увидим
+    // новую версию в /ui/nodes (или не истечёт таймаут).
+    const startNodeUpdate = useCallback((n: NodeInfo) => {
+        setUpdateTarget(null);
+        setUpdatingNodes(prev => ({ ...prev, [n.id]: { fromVersion: n.version, startedAt: Date.now() } }));
+        showMsg('Обновление ноды запущено');
+    }, [showMsg]);
+
+    // Пока есть запущенные обновления, опрашиваем список нод чаще обычного (раз в 3 с),
+    // чтобы сразу заметить переподключение с новой версией.
+    const updatingKey = Object.keys(updatingNodes).join(',');
+    useEffect(() => {
+        if (!token || !updatingKey) return;
+        const t = setInterval(() => { loadNodes(token).catch(() => { /* следующий тик */ }); }, 3000);
+        return () => clearInterval(t);
+    }, [token, updatingKey, loadNodes]);
+
+    // Снимаем блокировку с ноды, когда она переподключилась с новой версией (или пропала из
+    // списка). Долгий таймаут — страховка, если обновление на ноде не удалось: иначе кнопка
+    // осталась бы заблокированной навсегда.
+    useEffect(() => {
+        const ids = Object.keys(updatingNodes).map(Number);
+        if (!ids.length) return;
+        const finished: { id: number; name: string; version: string | null; outcome: 'done' | 'timeout' | 'gone' }[] = [];
+        for (const id of ids) {
+            const u = updatingNodes[id];
+            const n = nodes.find(x => x.id === id);
+            if (!n) { finished.push({ id, name: `#${id}`, version: null, outcome: 'gone' }); continue; }
+            const name = n.health?.server || n.name;
+            if (n.online && n.version !== u.fromVersion) finished.push({ id, name, version: n.version, outcome: 'done' });
+            else if (Date.now() - u.startedAt > 300_000) finished.push({ id, name, version: null, outcome: 'timeout' });
+        }
+        if (!finished.length) return;
+        setUpdatingNodes(prev => {
+            const next = { ...prev };
+            for (const f of finished) delete next[f.id];
+            return next;
+        });
+        const done = finished.find(f => f.outcome === 'done');
+        if (done) showMsg(`Нода «${done.name}» обновлена${done.version ? ` до v${done.version}` : ''}`);
+    }, [nodes, updatingNodes, showMsg]);
 
     // Перезапуск AWG-интерфейса (awg-quick down/up + ресинк пиров в awg-ctrl).
     // Соединения клиентов кратковременно прерываются — поэтому подтверждение.
@@ -447,6 +495,7 @@ export default function App() {
     const showRestart   = chrome.restart   !== false;
     // Позиция вкладки в меню (по группам) — направление прокрутки заголовка-барабана
     const tabOrder = navTabs.findIndex(t => t.id === tab.id);
+    const updatingNodeIds = Object.keys(updatingNodes).map(Number);
 
     const themeToggle = (
         <button
@@ -514,6 +563,8 @@ export default function App() {
                                 onCopyIp={copyIp}
                                 restarting={restarting}
                                 showRestart={showRestart}
+                                onUpdateNode={setUpdateTarget}
+                                updatingNodeIds={updatingNodeIds}
                             />
                         )}
                     </header>
@@ -600,6 +651,8 @@ export default function App() {
                                             onCopyIp={copyIp}
                                             restarting={restarting}
                                             showRestart={showRestart}
+                                            onUpdateNode={setUpdateTarget}
+                                            updatingNodeIds={updatingNodeIds}
                                         />
                                     )}
                                     {showRestart && serverId !== null && (
@@ -716,6 +769,15 @@ export default function App() {
                     onClose={() => setModal(null)}
                     onChanged={() => { loadNodes(token).catch(() => { /* следующий тик */ }); }}
                     showMsg={showMsg}
+                />
+            )}
+
+            {updateTarget && (
+                <UpdateNodeModal
+                    token={token}
+                    node={updateTarget}
+                    onClose={() => setUpdateTarget(null)}
+                    onStarted={() => startNodeUpdate(updateTarget)}
                 />
             )}
 

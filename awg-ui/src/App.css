@@ -921,6 +921,34 @@ body {
 .server-ver-chip--warn { background: var(--tertiary-container); color: var(--on-tertiary-container); }
 .server-ver-chip--bad  { background: var(--error-container); color: var(--on-error-container); }
 .server-card-ip--bad { color: var(--error); }
+/* Кнопка «Обновить ноду» в карточке сервера: компактная пилюля под чипами. Обычная —
+   контурная, у отставшей/устаревшей ноды — залита тёплым, чтобы бросалась в глаза рядом
+   с предупреждением о версии. Запущенное обновление блокирует кнопку и крутит иконку. */
+.btn.server-update-btn {
+    align-self: flex-start;
+    height: 28px;
+    margin-top: 4px;
+    padding: 0 10px;
+    gap: 5px;
+    border: 1px solid var(--outline);
+    background: transparent;
+    color: var(--primary);
+    font-size: var(--body-small-size);
+    line-height: var(--body-small-line);
+}
+.btn.server-update-btn:has(> svg:first-child) { padding: 0 10px; }
+.btn.server-update-btn svg { width: 13px; height: 13px; }
+.btn.server-update-btn--warn {
+    background: var(--tertiary-container);
+    border-color: transparent;
+    color: var(--on-tertiary-container);
+}
+.btn.server-update-btn.is-busy:disabled { color: var(--neutral-text); }
+.btn.server-update-btn.is-busy svg,
+.btn.is-busy svg { animation: motion-spin .8s linear infinite; }
+@media (pointer: coarse) {
+    .btn.server-update-btn { height: 32px; }
+}
 .server-gen-chip {
     align-self: flex-start;
     margin-top: 2px;

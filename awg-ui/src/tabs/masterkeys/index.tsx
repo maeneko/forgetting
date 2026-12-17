@@ -194,7 +194,14 @@ function MkIntro({ onCreate, onDismiss }: { onCreate: () => void; onDismiss: () 
     );
 }
 
-export default function MasterKeysPage({ token, showMsg, refreshSignal = 0 }: PageProps & { refreshSignal?: number }) {
+export default function MasterKeysPage({
+    token, showMsg, refreshSignal = 0, bulkOpen = false, onBulkClose, onBulkAvailable,
+}: PageProps & {
+    refreshSignal?: number;
+    bulkOpen?: boolean;
+    onBulkClose?: () => void;
+    onBulkAvailable?: (available: boolean) => void;
+}) {
     const compactLimits = useCompactLimits();
     const [keys, setKeys]       = useState<MasterKey[]>([]);
     // Почему список не загрузился: панель без локального VPN / сервер не на связи / ошибка.
@@ -233,6 +240,7 @@ export default function MasterKeysPage({ token, showMsg, refreshSignal = 0 }: Pa
     const [down, setDown]     = useState<Record<number, number[]>>({});   // серверы ключа, не ответившие на статистику
     const [creating, setCreating] = useState(false);
     const loadSeq = useRef(0);       // номер последней загрузки: ответ более старой отбрасывается
+    const warnRef = useRef('');      // последнее показанное предупреждение о неполной статистике
     // Последний обработанный сигнал «Обновить»: монтирование раздела не считается нажатием.
     const lastRefresh = useRef(refreshSignal);
     const creatingRef = useRef(false);
@@ -249,7 +257,6 @@ export default function MasterKeysPage({ token, showMsg, refreshSignal = 0 }: Pa
     useEffect(() => { savingRef.current = saving; }, [saving]);
     const [modal, setModal]     = useState<{ label: string; link: string; tls: boolean; dataUrl: string } | null>(null);
     const [defaults, setDefaults] = useState<number[] | null>(null);   // серверы новых ключей из «Серверы для всех»
-    const [bulk, setBulk]       = useState(false);
     // Список хоть раз успешно загрузился: до этого «пусто» — это ещё «не знаем»,
     // и плашку онбординга на мигание загрузки показывать нельзя.
     const [loaded, setLoaded]   = useState(false);
@@ -263,13 +270,15 @@ export default function MasterKeysPage({ token, showMsg, refreshSignal = 0 }: Pa
     const load = useCallback(async () => {
         const seq = ++loadSeq.current;
         try {
+            const nodesP = apiFetch('GET', '/ui/nodes', token)
+                .then(r => { const ns: NodeInfo[] = r.nodes ?? []; setNodes(ns); return ns; })
+                .catch(() => [] as NodeInfo[]);
             const d = await apiFetch('GET', '/ui/masterkeys', token);
             const list: MasterKey[] = d.keys ?? [];
             if (seq !== loadSeq.current) return;
             setFail(null);
             setLoaded(true);
             setKeys(list); setEnabled(!!d.enabled); setTls(!!d.tls); setDefaults(d.defaults ?? null);
-            apiFetch('GET', '/ui/nodes', token).then(r => setNodes(r.nodes ?? [])).catch(() => {});
             // Каждый ключ грузится сам по себе: сбой одного не должен прятать устройства остальных.
             const live = list.filter(k => !k.deleting);
             const res = await Promise.allSettled(live.map(k =>
@@ -288,6 +297,18 @@ export default function MasterKeysPage({ token, showMsg, refreshSignal = 0 }: Pa
             setDevs(prev => Object.fromEntries(live.flatMap(k =>
                 fresh[k.id] ? [[k.id, fresh[k.id]]] : prev[k.id] ? [[k.id, prev[k.id]]] : [])));
             setFailed(bad); setDown(unreachable);
+            // Неполная статистика: сервер не в сети/не ответил или устройства ключа не загрузились.
+            // Тост показываем один раз на каждый новый набор проблем, чтобы не перекрывать
+            // сообщения о действиях при каждом обновлении списка.
+            const ns = await nodesP;
+            if (seq !== loadSeq.current) return;
+            const missing = [...new Set(Object.values(unreachable).flat())];
+            const parts: string[] = [];
+            if (missing.length) parts.push(`нет связи: ${missing.map(id => serverName(ns, id)).join(', ')}`);
+            if (bad.size) parts.push('не загрузились устройства части ключей');
+            const warn = parts.length ? `Статистика мастер-ключей неполная — ${parts.join('; ')}` : '';
+            if (warn && warn !== warnRef.current) showMsg(warn);
+            warnRef.current = warn;
         } catch (e) {
             // Сервер без локального VPN и недоступную ноду показываем блоком на месте списка,
             // а тост оставляем только настоящей ошибке. Загруженный ранее список не трогаем.
@@ -365,6 +386,12 @@ export default function MasterKeysPage({ token, showMsg, refreshSignal = 0 }: Pa
         }
     }, [label, limit, nodes, defaults, token, load, showMsg, newExp, newTraffic, newUnit]);
     const live = useMemo(() => keys.filter(k => !k.deleting), [keys]);
+    // Кнопка «Серверы для всех» теперь в общей шапке раздела: сообщаем, когда её показывать.
+    const bulkReady = live.length > 0 && nodes.length > 0;
+    useEffect(() => {
+        onBulkAvailable?.(bulkReady);
+        return () => { onBulkAvailable?.(false); };
+    }, [bulkReady, onBulkAvailable]);
 
     const dismissIntro = useCallback(() => {
         setIntroOff(true);
@@ -967,17 +994,6 @@ export default function MasterKeysPage({ token, showMsg, refreshSignal = 0 }: Pa
                 <p className="mk-notice">Подписка работает без TLS: ответы подписаны, но secret ссылки и конфиг видны в сети.</p>
             )}
 
-            {/* Тулбар — только серверные действия: создание ушло в FAB, поэтому при пустом
-                списке «Серверы для всех» не нужны и полоса не показывается вовсе. */}
-            {live.length > 0 && nodes.length > 0 && (
-                <div className="toolbar">
-                    <div className="toolbar-btns">
-                        <button className="btn btn--tonal" onClick={() => setBulk(true)}
-                            title="Добавить или убрать серверы у всех мастер-ключей сразу"><IcoSettings /> Серверы для всех</button>
-                    </div>
-                </div>
-            )}
-
             {/* Нет списка и известна причина: вместо пустой таблицы — объяснение. «Нет
                 мастер-ключей» остаётся честным только когда сервер правда ответил пустым. */}
             {fail && keys.length === 0 && (
@@ -1289,9 +1305,9 @@ export default function MasterKeysPage({ token, showMsg, refreshSignal = 0 }: Pa
                 </Dialog>
             )}
 
-            {bulk && (
-                <BulkServersModal token={token} nodes={nodes} keys={live} defaults={defaults} onClose={() => setBulk(false)}
-                    onDone={n => { setBulk(false); showMsg(n ? `Серверы обновлены у ${n} ключей` : 'Сохранено'); load(); }} />
+            {bulkOpen && (
+                <BulkServersModal token={token} nodes={nodes} keys={live} defaults={defaults} onClose={() => onBulkClose?.()}
+                    onDone={n => { onBulkClose?.(); showMsg(n ? `Серверы обновлены у ${n} ключей` : 'Сохранено'); load(); }} />
             )}
 
             {/* Настройки ключа — модалка: поля лимитов сохраняет футер, остальные действия

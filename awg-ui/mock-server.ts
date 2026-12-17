@@ -15,7 +15,7 @@ const now = () => Math.floor(Date.now() / 1000);
 const rnd = (n: number) => Math.floor(Math.random() * n);
 const b64 = (n: number) => crypto.randomBytes(n).toString("base64");
 const GEN = "3.1";
-const MOCK_VERSION = "0.6.2";
+const MOCK_VERSION = "0.6.3";
 const GB = 1024 ** 3, TB = 1024 ** 4;
 
 // ── лимиты времени и трафика: одно состояние на пользователя и на мастер-ключ ──
@@ -136,6 +136,7 @@ const normHost = (s: string) => {
     if (v.length >= 2 && v[0] === "[" && v[v.length - 1] === "]") v = v.slice(1, -1);
     return v;
 };
+const hostPort = (host: string, port: number) => (host.includes(":") ? `[${host}]:${port}` : `${host}:${port}`);
 const hostsEqual = (a: string | null | undefined, b: string | null | undefined) =>
     normHost(a ?? "").toLowerCase() === normHost(b ?? "").toLowerCase();
 const sameHost = (a: string | null | undefined, b: string | null | undefined) =>
@@ -326,9 +327,16 @@ const NET_PEERS: Record<string, { device_id: number; ip: string; peer_pub: strin
     sen0: [
         { device_id: 3, ip: "10.10.0.2", peer_pub: b64(32), state: "active", drain_until: null, entrypoint_id: 2 },
         { device_id: 4, ip: "10.10.0.3", peer_pub: b64(32), state: "draining", drain_until: now() + 3600, entrypoint_id: 2 },
+        // Устройство 2 переезжает с awg1 на sen0: пир есть в обеих сетях — для подсказки при наведении.
+        { device_id: 2, ip: "10.10.0.4", peer_pub: b64(32), state: "draining", drain_until: now() + 3600, entrypoint_id: 2 },
     ],
     sen1: [],
 };
+// Все сети устройства на сервере — как поле networks в ответе networksSlot.
+const netPeerNetworks = (deviceId: number) =>
+    Object.entries(NET_PEERS).flatMap(([slot, list]) => list
+        .filter(p => p.device_id === deviceId)
+        .map(p => ({ slot, ip: p.ip, state: p.state, drain_until: p.drain_until })));
 // Точки входа (как entrypoints в internal/ui/networks.go): одна таблица на все серверы,
 // у каждой строки server_id; один published на server_id+slot. Поля — как в netEntrypointJSON.
 type MEntrypoint = {
@@ -557,7 +565,8 @@ app.get("/ui/networks/:server/slots/:slot", (q, r) => {
     if (!Number.isInteger(id) || !NET_SERVER_IDS.includes(id)) { r.status(404).json({ error: "Сервер не найден" }); return; }
     const slot = netSlotsFor(id).find(s => s.name === q.params.slot);
     if (!slot) { r.status(404).json({ error: "Канал не найден" }); return; }
-    r.json({ server_id: id, slot, peers: NET_PEERS[slot.name] ?? [], entrypoints: netEndpointsFor(id).filter(e => e.slot === slot.name).map(epView) });
+    const peers = (NET_PEERS[slot.name] ?? []).map(p => ({ ...p, networks: netPeerNetworks(p.device_id) }));
+    r.json({ server_id: id, slot, peers, entrypoints: netEndpointsFor(id).filter(e => e.slot === slot.name).map(epView) });
 });
 
 // Запись точек входа (как internal/ui/networks_write.go). Ответ — всегда epView (без секретов).
@@ -728,9 +737,13 @@ const cmpVer = (a: string, b: string) => {
     return 0;
 };
 const nodeView = () => [
-    { id: 0, name: "VPN (mock)", local: true, online: true, pending: false, last_seen: null, version: MOCK_VERSION, health: { server: "VPN (mock)", ip: "203.0.113.7", gen: GEN, peers: users.length, awg_up: true, module: "3.0.1", tools: "1.0.0" } },
+    // Локальный сервер по сети не обновляется — can_update всегда false.
+    { id: 0, name: "VPN (mock)", local: true, online: true, pending: false, last_seen: null, version: MOCK_VERSION, can_update: false, health: { server: "VPN (mock)", ip: "203.0.113.7", gen: GEN, peers: users.length, awg_up: true, module: "3.0.1", tools: "1.0.0" } },
+    // Удалённая нода: обновить по WSS можно только online-ноду с агентом, умеющим "update"
+    // (в моке это все online-ноды); offline/pending — false, как в internal/ui/nodes.go.
     ...mnodes.map(n => ({ id: n.id, name: n.name, local: false, online: n.online, pending: n.pending, last_seen: n.online ? now() - 5 : null, version: n.version,
         outdated: !n.pending && (!n.version || cmpVer(n.version, MIN_NODE) < 0),
+        can_update: n.online && !n.pending,
         health: n.online ? { server: n.name, ip: n.ip, gen: n.gen, peers: (usersOf[n.id] ?? []).length, awg_up: true, module: "3.0.1", tools: "1.0.0" } : null })),
 ];
 app.get("/ui/nodes", (_q, r) => r.json({ hub: true, local: true, version: MOCK_VERSION, nodes: nodeView() }));
@@ -864,6 +877,8 @@ app.post("/ui/relays/:id/client-address", (q, r) => {
     if (bind.server_id == null || bind.server_id !== sid) return r.status(400).json({ error: `привязка не относится к серверу #${sid}` });
     if (bindSlot(bind) !== slot) return r.status(400).json({ error: `привязка относится к каналу ${bindSlot(bind)}, а не ${slot}` });
     if (bind.listen < 1 || bind.listen > 65535) return r.status(400).json({ error: `у привязки нет корректного порта прослушивания: ${bind.listen}` });
+    const updateVpn = body.update_vpn === true;
+    if (updateVpn && slot !== SLOT_DEFAULT) return r.status(400).json({ error: "VPN-ключи (vpn://) работают только на канале awg1" });
     const publicHost = normHost(n.public_host ?? "");
     if (publicHost === "") return r.status(400).json({ error: "у релея не задан публичный адрес (public_host) — сначала укажите его в настройках релея" });
     let label = "", labelSet = false;
@@ -910,7 +925,26 @@ app.post("/ui/relays/:id/client-address", (q, r) => {
     if (labelSet) ep.label = label; else if (!cur) ep.label = "";
     if (provSet) ep.provider = provider; else if (!cur) ep.provider = "";
     const assigned = assignDevices ? netAssignPeers(slot, ep.id) : 0;
-    r.json({ entrypoint: epView(ep), assigned, old_entrypoint_id: oldId, old_state: oldState, bind_listen: bind.listen, relay_public_host: publicHost });
+    const resp: Record<string, any> = {
+        entrypoint: epView(ep), assigned, old_entrypoint_id: oldId, old_state: oldState,
+        bind_listen: bind.listen, relay_public_host: publicHost,
+    };
+    if (updateVpn) {
+        const srvOnline = sid === 0 || !!mnodes.find(x => x.id === sid)?.online;
+        if (!srvOnline) {
+            resp.vpn_endpoint_error = "сервер не на связи — адрес vpn:// не обновлён";
+        } else {
+            const endpoint = hostPort(publicHost, bind.listen);
+            const srvUsers = usersOf[sid] ?? [];
+            const ownHost = sid === 0 ? "203.0.113.7" : (mnodes.find(x => x.id === sid)?.ip || "203.0.113.7");
+            const ownPort = NET_SLOTS.find(s => s.name === SLOT_DEFAULT)?.listen_port ?? 51820;
+            resp.vpn_endpoint = {
+                endpoint, own_endpoint: hostPort(ownHost, ownPort), active: true,
+                reissue: { total: srvUsers.length, reissued: srvUsers.length, regenerated: [], backup: "" },
+            };
+        }
+    }
+    r.json(resp);
 });
 app.post("/ui/relays/:id/join", (q, r) => {
     const n = mrelays.find(x => x.id === Number(q.params.id));
@@ -938,6 +972,20 @@ app.post("/ui/nodes", (q, r) => {
     if (!name || name.length > 40) return r.status(400).json({ error: "Имя: до 40 символов, без переводов строк и <>" });
     const id = ++nodeId; mnodes.push({ id, name, ip: "", gen: "2", online: false, pending: true, version: null });
     r.status(201).json({ id, name, join: joinStr(id), expires_in: 3600 });
+});
+// POST /:id/update — запуск обновления ноды по WSS (как internal/ui/nodes.go): локальный id (0)
+// и неизвестный — 404, нода не в сети или без capability "update" — 409. Агент сразу отвечает
+// 202 и перезапускает сервисы; здесь через 3–5 с нода «переподключается» уже с версией панели.
+app.post("/ui/nodes/:id/update", (q, r) => {
+    const id = Number(q.params.id);
+    const n = mnodes.find(x => x.id === id);
+    if (!n) return r.status(404).json({ error: "Не найден" });
+    if (!n.online || n.pending) return r.status(409).json({ error: "Сервер не в сети" });
+    setTimeout(() => {
+        const cur = mnodes.find(x => x.id === id);
+        if (cur) cur.version = MOCK_VERSION;
+    }, 3500 + rnd(1500));
+    r.status(202).json({ ok: true, updating: true });
 });
 app.post("/ui/nodes/:id/join", (q, r) => { const n = mnodes.find(x => x.id === Number(q.params.id)); n ? r.json({ id: n.id, name: n.name, join: joinStr(n.id), expires_in: 3600 }) : r.status(404).json({ error: "Не найден" }); });
 app.delete("/ui/nodes/:id", (q, r) => {

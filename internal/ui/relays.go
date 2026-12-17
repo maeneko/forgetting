@@ -822,6 +822,7 @@ func (n *Nodes) relayRouter() *Router {
 		}
 		assignDevices := o.Get2("assign_devices") == true
 		confirmReplace := o.Get2("confirm_replace") == true
+		updateVpn := o.Get2("update_vpn") == true
 		label, labelSet := "", false
 		if v, exists := o.Get("label"); exists && v != nil {
 			s, ok := v.(string)
@@ -906,6 +907,11 @@ func (n *Nodes) relayRouter() *Router {
 		}
 		if bind.Listen < 1 || bind.Listen > 65535 {
 			return c.Error(400, fmt.Sprintf("у привязки нет корректного порта прослушивания: %d", bind.Listen))
+		}
+		// Ключи vpn:// (CLIENT_ENDPOINT) работают только с vpn-каналом awg1 — до транзакции,
+		// чтобы не публиковать entrypoint, который не сможет обновить ключи.
+		if updateVpn && slot != slotDefault {
+			return c.Error(400, "VPN-ключи (vpn://) работают только на канале awg1")
 		}
 		publicHost := normHost(row.PublicHost.String)
 		if publicHost == "" {
@@ -1001,14 +1007,46 @@ func (n *Nodes) relayRouter() *Router {
 		if oldState != "" {
 			oldStateVal = oldState
 		}
-		return c.JSON(200, jsjson.Object{
+		out := jsjson.Object{
 			{Key: "entrypoint", Val: netEntrypointJSON(ep)},
 			{Key: "assigned", Val: assigned},
 			{Key: "old_entrypoint_id", Val: nullInt(oldID)},
 			{Key: "old_state", Val: oldStateVal},
 			{Key: "bind_listen", Val: bind.Listen},
 			{Key: "relay_public_host", Val: publicHost},
-		})
+		}
+		if updateVpn {
+			if !n.IsOnline(int(serverID)) {
+				out = append(out, jsjson.KV{Key: "vpn_endpoint_error",
+					Val: "сервер не на связи — адрес vpn:// не обновлён"})
+			} else {
+				ctrl := n.CtrlFor(int(serverID))
+				resp, err := ctrl("PUT", "/api/client-endpoint", jsjson.Object{
+					{Key: "endpoint", Val: net.JoinHostPort(publicHost, strconv.Itoa(bind.Listen))},
+					{Key: "reissue", Val: true},
+				})
+				vpnErr := ""
+				switch {
+				case err != nil:
+					vpnErr = err.Error()
+				case resp == nil:
+					vpnErr = "пустой ответ сервера"
+				case resp.Status < 200 || resp.Status >= 300:
+					if obj, ok := resp.Data.(jsjson.Object); ok {
+						vpnErr, _ = obj.Get2("error").(string)
+					}
+					if vpnErr == "" {
+						vpnErr = fmt.Sprintf("код %d", resp.Status)
+					}
+				}
+				if vpnErr != "" {
+					out = append(out, jsjson.KV{Key: "vpn_endpoint_error", Val: vpnErr})
+				} else {
+					out = append(out, jsjson.KV{Key: "vpn_endpoint", Val: resp.Data})
+				}
+			}
+		}
+		return c.JSON(200, out)
 	})
 	rt.Delete("/:id", func(c *Ctx) bool {
 		id, ok := n.idOf(c)

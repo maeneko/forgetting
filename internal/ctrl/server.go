@@ -28,10 +28,11 @@ type Config struct {
 	ServerIP   string
 	ServerPort int
 	ServerName string
-	// ClientIP/ClientPort — адрес, который получают VPN-клиенты (vpn://-ключи и
-	// /api/profile, [Peer] Endpoint). По умолчанию — сам сервер; переменная
-	// окружения CLIENT_ENDPOINT («хост:порт») подменяет его адресом релея: релей-сервер
-	// слушает и UDP VPN-порт нод, и эти же TCP-поверхности (см. роль «релей»).
+	// ClientIP/ClientPort — адрес, который получают VPN-клиенты в ключах vpn://
+	// ([Peer] Endpoint). По умолчанию — сам сервер; переменная окружения
+	// CLIENT_ENDPOINT («хост:порт») подменяет его адресом релея. Профиль /api/profile
+	// и слоты отдают реальный адрес сервера (ServerIP + порты), иначе релей-таргеты и
+	// sen://-fallback уходили бы в петлю на релей.
 	ClientIP   string
 	ClientPort int
 	DNS1, DNS2 string
@@ -86,8 +87,8 @@ func (s *Server) cfg() Config {
 
 func (s *Server) keyEnv() keyEnv {
 	c := s.cfg()
-	// Клиенту всегда отдаём Client-адрес (CLIENT_ENDPOINT, если он задан): vpn://-ключи и
-	// [Peer] Endpoint в conf строятся из keyEnv.ServerIP/ServerPort.
+	// Клиенту всегда отдаём Client-адрес (CLIENT_ENDPOINT, если он задан): из
+	// keyEnv.ServerIP/ServerPort строятся vpn://-ключи и [Peer] Endpoint в conf клиента.
 	return keyEnv{P: c.Params, ServerIP: c.ClientIP, ServerPort: c.ClientPort, ServerName: c.ServerName,
 		DNS1: c.DNS1, DNS2: c.DNS2, MTU: c.MTU, Keepalive: c.Keepalive, Gen: c.Gen, Subnet: c.Subnet}
 }
@@ -195,9 +196,10 @@ func New() (*Server, error) {
 		Keepalive: keepaliveByGen[gen], Params: params, Gen: gen,
 		AwgModule: module, AwgTools: tools,
 	}
-	// Роль «релей»: CLIENT_ENDPOINT («хост:порт») — адрес релея для клиентов вместо
-	// собственного адреса сервера. Его получают ключи vpn:// и /api/profile; сами к релею
-	// идёт только клиентский трафик. IPv6 с портами — [v6]:порт.
+	// CLIENT_ENDPOINT («хост:порт») — адрес релея, который получают только ключи vpn://
+	// ([Peer] Endpoint). Профиль /api/profile и слоты отдают реальный адрес сервера
+	// (ServerIP + порты каналов), чтобы релей-таргеты и sen://-fallback не уходили в петлю.
+	// IPv6 с портами — [v6]:порт.
 	if ce := strings.TrimSpace(os.Getenv("CLIENT_ENDPOINT")); ce != "" {
 		ch, cport, err := ClientEndpoint(ce)
 		if err != nil {
