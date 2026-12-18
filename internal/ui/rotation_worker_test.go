@@ -109,6 +109,35 @@ func TestRotationWorkerOKImpossibleWithoutHandshake(t *testing.T) {
 	}
 }
 
+// Устаревшая причина последней ошибки (например, временный 502 при опросе пиров)
+// очищается, когда следующий проход успешно получил список пиров и просто ждёт handshake.
+func TestRotationWorkerClearsStaleLastError(t *testing.T) {
+	_, s, _ := newRotationApplyFixture(t)
+	rotationSetComponents(t, s, []rotation.Component{rotation.CompPSK})
+	sc := rotationTestScheduler(s)
+	start := nowFn()
+	_, run, err := sc.Start(start, rotationApplyServer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := rotationPass(s, run.ID, start); err != nil {
+		t.Fatal(err)
+	}
+	mustExec(t, s.a.db, "UPDATE rotation_run_devices SET last_error = ? WHERE run_id = ?",
+		"rotation: применение отложено: GET /api/peers?slot=sen1: 502 Сервер недоступен", run.ID)
+	if err := rotationPass(s, run.ID, start.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if got := rotationRunState(t, s, run.ID); got.State != rotationRunRunning {
+		t.Fatalf("запуск без handshake: %+v", got)
+	}
+	for _, d := range rotationDevicesOf(t, s, run.ID) {
+		if d.State != runDeviceApplied || d.LastError != "" {
+			t.Errorf("устройство %d: state=%s last_error=%q", d.DeviceID, d.State, d.LastError)
+		}
+	}
+}
+
 func TestRotationWorkerOfflinePartialThenNextRun(t *testing.T) {
 	_, s, fake := newRotationApplyFixture(t)
 	rotationSetComponents(t, s, []rotation.Component{rotation.CompPSK})

@@ -752,6 +752,16 @@ func TestRotationConfirmDeviceKeyNeedsNewKeyAndHandshake(t *testing.T) {
 	}
 }
 
+// 502 от ctrl при опросе пиров сохраняет причину в тексте ошибки для оператора.
+func TestRotationPeerListErrorIncludesReason(t *testing.T) {
+	_, err := rotationPeerList(func(string, string, any) (*CtrlResp, error) {
+		return &CtrlResp{Status: 502, Data: errObj("Сервер недоступен")}, nil
+	}, "sen0")
+	if err == nil || !strings.Contains(err.Error(), "GET /api/peers?slot=sen0: 502 Сервер недоступен") {
+		t.Fatalf("ошибка 502: %v", err)
+	}
+}
+
 // Ошибка сети при подтверждении — временная: запуск не падает, ждёт следующего прохода.
 func TestRotationConfirmOfflineIsTransient(t *testing.T) {
 	_, s, fake := newRotationApplyFixture(t)

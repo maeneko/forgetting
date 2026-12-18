@@ -459,8 +459,13 @@ func (r *RotationRunner) Run(ctx context.Context, runID int64) error {
 			continue
 		}
 		// Ещё ждём: сохраняем причину последней неудачи, состояние не меняем.
+		// Успешный опрос без ошибки убирает устаревшую причину (например, временный 502).
 		if lastErr != "" {
 			if err := r.store.setRunDeviceState(runID, d.DeviceID, runDeviceApplied, at, lastErr); err != nil {
+				return err
+			}
+		} else if d.LastError != "" {
+			if err := r.store.setRunDeviceState(runID, d.DeviceID, runDeviceApplied, at, ""); err != nil {
 				return err
 			}
 		}

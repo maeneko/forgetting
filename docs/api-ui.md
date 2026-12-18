@@ -35,8 +35,8 @@ TOKEN=$(curl -s -X POST http://HOST:PORT/login \
 
 | Метод | Ответ |
 |---|---|
-| `GET /ui/brand` | `{ "brand": "Forgetting", "channel": "Beta", "version": "0.6.4.1", "can_update": true }` — имя и версия панели для вордмарка, `can_update` — можно ли обновить панель из интерфейса (`POST /ui/panel/update`); за авторизацией, чтобы сканер не опознал панель |
-| `GET /ui/update-check` | `{ "current": "0.6.4.1", "latest": "0.6.5", "available": true, "url": "https://github.com/maeneko/forgetting/releases/tag/v0.6.5", "can_update": true }` — есть ли релиз новее установленной панели (последний релиз на GitHub, кэш 30 мин; свой источник — `UPDATE_CHECK_URL` в окружении панели). При недоступности сети/API — `200` с `available: false`, `latest: null` |
+| `GET /ui/brand` | `{ "brand": "Forgetting", "channel": "Beta", "version": "0.6.4.2", "can_update": true }` — имя и версия панели для вордмарка, `can_update` — можно ли обновить панель из интерфейса (`POST /ui/panel/update`); за авторизацией, чтобы сканер не опознал панель |
+| `GET /ui/update-check` | `{ "current": "0.6.4.2", "latest": "0.6.5", "available": true, "url": "https://github.com/maeneko/forgetting/releases/tag/v0.6.5", "can_update": true }` — есть ли релиз новее установленной панели (последний релиз на GitHub, кэш 30 мин; свой источник — `UPDATE_CHECK_URL` в окружении панели). При недоступности сети/API — `200` с `available: false`, `latest: null` |
 | `GET /health` | `{ "status", "server", "ip", "gen", "awg": { "status", "peers", "module", "tools" } }`. `200`, если интерфейс поднят, иначе `503` и `status: "degraded"` |
 | `GET /awg/status` | `{ "up": true, "peers": 3, "publicKey": "…" }` |
 

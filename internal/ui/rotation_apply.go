@@ -1002,6 +1002,9 @@ func rotationPeerList(ctrl Ctrl, slot string) ([]jsjson.Object, error) {
 		return nil, err
 	}
 	if !ok2xx(resp.Status) {
+		if msg := ctrlErrorText(resp); msg != "" {
+			return nil, fmt.Errorf("GET /api/peers?slot=%s: %d %s", slot, resp.Status, msg)
+		}
 		return nil, fmt.Errorf("GET /api/peers?slot=%s: %d", slot, resp.Status)
 	}
 	out := []jsjson.Object{}
