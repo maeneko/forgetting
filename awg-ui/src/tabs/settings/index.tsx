@@ -6,6 +6,8 @@ import { apiFetch, copyText, timeAgo, BRAND_FALLBACK, SETTINGS_SECTION_KEY, type
 import { useTheme, setThemeMode, type ThemeMode } from '../../lib/theme';
 import { IcoCheck, IcoCopy, IcoKey, IcoRefresh, IcoTrash, IcoPlus } from '../../components/icons';
 import { Chip, Dialog, Segmented } from '../../components/ui';
+import UpdateNodeModal from '../../components/UpdateNodeModal';
+import { usePanelUpdate } from '../../lib/panelUpdate';
 import ApiKeysPage from './apikeys';
 import AuditPage from './audit';
 import PrometheusInstall from './prometheus';
@@ -145,6 +147,7 @@ export default function SettingsPage({ token, showMsg }: PageProps) {
         // /ui/brand за авторизацией: без токена 401 «Unauthorized», и App считал сессию истёкшей.
         apiFetch('GET', '/ui/brand', token).then(data => setBrand({
             brand: data.brand || BRAND_FALLBACK, channel: data.channel || '', version: data.version || '',
+            can_update: data.can_update === true,
         })).catch(() => {});
         apiFetch('GET', '/ui/nodes', token).then(r => setNodes(r.nodes ?? [])).catch(() => {});
     }, [token, showMsg]);
@@ -178,8 +181,24 @@ export default function SettingsPage({ token, showMsg }: PageProps) {
         }
     }, [token, showMsg]);
 
+    // ── Обновление самой панели (раздел «О панели») ──
+    // Тот же хук, что и у кнопки «Обновить» в блоке бренда (App): подтверждение —
+    // UpdateNodeModal с локальным #0, после запуска опрос /ui/brand и перезагрузка.
+    const {
+        confirm: panelConfirm,
+        open: openPanelConfirm,
+        close: closePanelConfirm,
+        updating: panelUpdating,
+        start: startPanelUpdate,
+    } = usePanelUpdate({ token, version: brand.version, onBrand: setBrand, showMsg });
+
     const online = nodes.filter(n => n.online).length;
     const [senSpec, setSenSpec] = useState(false);   // диалог «Спецификация sen://» из «О панели»
+    // Синтетический локальный сервер #0 для UpdateNodeModal: имя и версия — из /ui/brand.
+    const panelNode: NodeInfo = {
+        id: 0, name: brand.brand || BRAND_FALLBACK, local: true, online: true, pending: false,
+        last_seen: null, version: brand.version || null, can_update: true, health: null,
+    };
 
     return (
         <>
@@ -282,6 +301,28 @@ export default function SettingsPage({ token, showMsg }: PageProps) {
                     <div><dt>Версия</dt><dd>{[brand.channel, brand.version].filter(Boolean).join(' ') || '—'}</dd></div>
                     <div><dt>Серверы</dt><dd>{nodes.length ? `${nodes.length}, на связи ${online}` : '—'}</dd></div>
                 </dl>
+                {brand.can_update && (
+                    <div className="st-row">
+                        <span className="st-row-text">
+                            <span className="st-row-name">Обновление панели</span>
+                            <span className="st-hint">
+                                Скачает свежую версию {brand.brand || BRAND_FALLBACK} и перезапустит сервисы —
+                                панель на пару минут станет недоступна. Данные и настройки сохранятся.
+                            </span>
+                        </span>
+                        <span className="st-row-ctl">
+                            <button
+                                type="button"
+                                className={`btn btn--tonal${panelUpdating ? ' is-busy' : ''}`}
+                                disabled={panelUpdating}
+                                onClick={() => { if (!panelUpdating) openPanelConfirm(); }}
+                            >
+                                <IcoRefresh />
+                                {panelUpdating ? 'Обновление запущено…' : 'Обновить панель'}
+                            </button>
+                        </span>
+                    </div>
+                )}
                 <div className="st-row">
                     <span className="st-row-text">
                         <span className="st-row-name">Спецификация sen://</span>
@@ -323,6 +364,15 @@ export default function SettingsPage({ token, showMsg }: PageProps) {
             )}
 
             {senSpec && <SenSpec onClose={() => setSenSpec(false)} />}
+
+            {panelConfirm && (
+                <UpdateNodeModal
+                    token={token}
+                    node={panelNode}
+                    onClose={closePanelConfirm}
+                    onStarted={startPanelUpdate}
+                />
+            )}
         </>
     );
 }

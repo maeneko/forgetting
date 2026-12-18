@@ -56,7 +56,7 @@ LICENSE file in the root directory of this source tree.
     grid-template-columns: 40px minmax(0, 1fr) auto;
     grid-template-areas:
         "glyph name state"
-        "glyph sub  state";
+        "glyph sub  upd";
     align-items: start;
     column-gap: 12px;
     row-gap: 2px;
@@ -111,6 +111,20 @@ LICENSE file in the root directory of this source tree.
 /* Нейтральный чип статуса в карточке: нейтральный текст на нейтральном фоне даёт
    меньше 4.5:1 — берём цвет вторичного текста, он темнее. */
 .relay-state .chip--offline { color: var(--on-surface-variant); }
+/* Обновление релея — в шапке, под чипами состояния и версии: колонка справа не шире
+   самих чипов, а на телефоне кнопка уходит отдельной строкой во всю ширину. */
+.relay-update-btn {
+    grid-area: upd;
+    justify-self: end;
+    align-self: start;
+    margin-top: 4px;
+    height: 32px;
+    padding: 0 12px;
+    gap: 6px;
+    font-size: var(--body-small-size); line-height: var(--body-small-line);
+}
+.relay-update-btn:has(> svg:first-child) { padding-left: 10px; }
+.relay-update-btn svg { width: 15px; height: 15px; }
 
 /* ── Пересылки внутри карточки ────────────────────────────────────────────── */
 .relay-binds {
@@ -744,12 +758,22 @@ LICENSE file in the root directory of this source tree.
         grid-template-columns: 36px minmax(0, 1fr) auto;
         grid-template-areas:
             "glyph name state"
-            "sub   sub  sub";
+            "sub   sub  sub"
+            "upd   upd  upd";
         align-items: center;
         row-gap: 4px;
     }
     .relay-glyph { width: 36px; height: 36px; }
     .relay-state { margin-left: 0; }
+    .relay-update-btn {
+        justify-self: stretch;
+        margin-top: 4px;
+        height: 44px;
+        padding: 0 16px;
+        gap: 8px;
+        font-size: var(--label-large-size); line-height: var(--label-large-line);
+    }
+    .relay-update-btn:has(> svg:first-child) { padding-left: 16px; }
     .relay-card-foot .btn--outline { order: 1; flex: 1; }
     .relay-card-del { order: 2; margin-left: 0; }
     .relay-card-foot .btn--tonal { order: 3; flex: 1 1 100%; }

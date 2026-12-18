@@ -15,7 +15,7 @@ const now = () => Math.floor(Date.now() / 1000);
 const rnd = (n: number) => Math.floor(Math.random() * n);
 const b64 = (n: number) => crypto.randomBytes(n).toString("base64");
 const GEN = "3.1";
-const MOCK_VERSION = "0.6.3";
+const MOCK_VERSION = "0.6.4";
 const GB = 1024 ** 3, TB = 1024 ** 4;
 
 // ── лимиты времени и трафика: одно состояние на пользователя и на мастер-ключ ──
@@ -166,15 +166,24 @@ const mrelays: MRelay[] = [
       binds: [
           // сервер core (0), канал awg1 — на него ссылается published-точка входа «Москва»
           { kind: "vpn", listen: 51820, server_id: 0, slot: "awg1", target_host: null, target_port: null },
+          // сервер core (0), канал sen0 — второй кандидат для ротации relay на sen0
+          { kind: "vpn", listen: 51826, server_id: 0, slot: "sen0", target_host: null, target_port: null },
           // внешний UDP-форвардер: сервер Frankfurt (1), канал awg1 → Amnezia Cascade (entrypoint #6)
           { kind: "vpn", listen: 51824, server_id: 1, slot: "awg1", target_host: "185.10.20.40", target_port: 51820 },
           { kind: "sub", listen: 443 },
       ] },
-    { id: 2, name: "SPb edge", online: false, pending: true, last_seen: null, version: null,
-      public_host: null, observed_host: "203.0.113.44", route_error: null,
-      binds: [{ kind: "vpn", listen: 51821, server_id: 0, slot: "awg1", target_host: null, target_port: null }] },
+    // Версия старше панели: после «Обновить релей» в моке видно, как она меняется на MOCK_VERSION.
+    { id: 2, name: "SPb edge", online: true, pending: false, last_seen: now() - 30, version: "0.6.2",
+      public_host: "198.51.100.11", observed_host: "203.0.113.44", route_error: null,
+      binds: [
+          { kind: "vpn", listen: 51821, server_id: 0, slot: "awg1", target_host: null, target_port: null },
+          // второй канал того же сервера — альтернативный online-релей для ротации relay на sen0
+          { kind: "vpn", listen: 51825, server_id: 0, slot: "sen0", target_host: null, target_port: null },
+      ] },
 ];
 let relayId = 2;
+// Релеи, у которых сейчас имитируется обновление (повторный POST — 409, без дублей таймеров).
+const mrelayUpdating = new Set<number>();
 // Строка подключения БЕЗ маршрутов: релей подключается, затем панель пришлёт привязки
 // агенту (в моке они просто живут с записью релея).
 const relayStr = (id: number) => "awgrelay://" + Buffer.from(JSON.stringify({
@@ -308,9 +317,39 @@ const devOut = (m: MK, d: Dev) => ({ ...d,
     ips: m.servers.filter(s => s !== 2).map(s => ({ server_id: s, ip: `10.9.0.${50 + d.id + s * 10}` })) });
 const find = (id: string) => masters.find(m => m.id === Number(id) && !m.deleting);
 
+// ── бренд панели и её самообновление (как internal/ui/panel_update.go) ──
+// POST /ui/panel/update за авторизацией запускает «перезапуск»: с этого момента и 1.5–3.5 с
+// GET /ui/brand отвечает 503 (UI видит, что панель пропадала), потом снова 200 с той же
+// версией — опрос в «Настройки → О панели» завершится и перезагрузит страницу. Занятость
+// (409 на повторный POST) снимается через ~6 с, чтобы обновление можно было показать ещё раз.
+let panelDownUntil = 0;
+let panelBusyUntil = 0;
 // Как на сервере: за авторизацией, без токена — 401 «Unauthorized» (на него панель выходит из сессии).
-app.get("/ui/brand", (q, r) => { if (!q.headers.authorization) { r.status(401).json({ error: "Unauthorized" }); return; }
-    r.json({ brand: "Forgetting", channel: "Beta", version: MOCK_VERSION }); });
+app.get("/ui/brand", (q, r) => {
+    if (!q.headers.authorization) { r.status(401).json({ error: "Unauthorized" }); return; }
+    if (Date.now() < panelDownUntil) { r.status(503).json({ error: "Панель перезапускается" }); return; }
+    r.json({ brand: "Forgetting", channel: "Beta", version: MOCK_VERSION, can_update: true });
+});
+// Как internal/ui/update_check.go: новая версия есть — кнопка «Обновить» видна в блоке бренда.
+// В моке панель всегда «умеет» обновляться сама (can_update как в /ui/brand).
+app.get("/ui/update-check", (q, r) => {
+    if (!q.headers.authorization) { r.status(401).json({ error: "Unauthorized" }); return; }
+    r.json({
+        current: MOCK_VERSION,
+        latest: "0.6.5",
+        available: true,
+        url: "https://github.com/maeneko/forgetting/releases/tag/v0.6.5",
+        can_update: true,
+    });
+});
+app.post("/ui/panel/update", (q, r) => {
+    if (!q.headers.authorization) { r.status(401).json({ error: "Unauthorized" }); return; }
+    if (Date.now() < panelBusyUntil) { r.status(409).json({ error: "Обновление панели уже запущено" }); return; }
+    const t = Date.now();
+    panelDownUntil = t + 1500 + rnd(2000);
+    panelBusyUntil = t + 6000;
+    r.status(202).json({ ok: true, updating: true });
+});
 
 // ── сети: каналы vpn/sen, точки входа и переносы ─────────────────────────────
 // Вкладка «Сети» скрыта, пока нет /ui/capabilities (requiresMultiNetwork).
@@ -361,6 +400,10 @@ const NET_MOVES = [
     { id: 1, device_id: 2, from_slot: "awg1", to_slot: "sen0", state: "pending", updated_at: now() - 120 },
 ];
 const NET_SERVER_IDS = [0, 1];
+// Активный канал сервера: core остаётся на SEN (sen0), Frankfurt — на vpn-канале awg1,
+// чтобы в моке были видны оба режима (релей доступен только на SEN).
+const NET_ACTIVE_SLOT: Record<number, string> = { 0: "sen0", 1: "awg1" };
+const netActiveSlot = (id: number) => NET_ACTIVE_SLOT[id] ?? "sen0";
 const netServerName = (id: number) => id === 0 ? "core" : "Frankfurt";
 const netSlotsFor = (_id: number) => NET_SLOTS;
 const netEndpointsFor = (id: number) => NET_ENDPOINTS.filter(e => e.server_id === id);
@@ -380,7 +423,7 @@ const netDetail = (id: number) => ({
     server_id: id,
     name: netServerName(id),
     online: id === 0 || !!mnodes.find(n => n.id === id)?.online,
-    active_slot: "sen0",
+    active_slot: netActiveSlot(id),
     last_seen: id === 0 ? null : now() - 45,
     slots: netSlotsFor(id).map(s => ({ ...s, published: netPublished(id, s.name), peers: { active: NET_PEERS[s.name]?.filter(p => p.state === "active").length ?? 0, draining: NET_PEERS[s.name]?.filter(p => p.state === "draining").length ?? 0 } })),
     entrypoints: netEndpointsFor(id).map(epView),
@@ -487,14 +530,24 @@ const netEpConflict = (serverId: number, ep: MEntrypoint, confirm: boolean): { c
 // Мок повторяет контракт internal/ui/rotation_api.go: политики трёх уровней,
 // resolved, история запусков и матрица компонентов. Один запуск уже в истории,
 // чтобы вкладка не выглядела пустой; новый создаётся кнопкой «Запустить».
-const ROT_LOCAL = ["i1", "endpoint", "psk", "device_key"];
+const ROT_LOCAL = ["i1", "endpoint", "relay", "psk", "device_key"];
 const ROT_STRUCTURAL = ["server_key", "listen_port", "subnet", "identity"];
+const ROT_ALL = [...ROT_LOCAL, ...ROT_STRUCTURAL];
+// В ротации доступны только I1 и релей: на awg1 — только I1 (ключи vpn:// не трогаем),
+// на SEN-каналах (sen0/sen1) — I1 и релей. Остальные известные компоненты (ROT_ALL)
+// остаются в unsupported_components и блокируют запуск, если попали в политику.
+const rotSupportedFor = (slot: string) =>
+    slot === SLOT_DEFAULT ? ["i1"] : ["i1", "relay"];
+const rotUnsupportedFor = (slot: string) => ROT_ALL.filter(x => !rotSupportedFor(slot).includes(x));
+const rotUnsupportedReason = (component: string) =>
+    `${component}: в разработке: в ротации доступны только I1 и релей`;
 const rotPolicy = (scope: string, server_id: number, channel: string, over: Record<string, unknown> = {}) => ({
     id: scope === "global" ? 1 : scope === "server" ? 2 : 3,
     scope, server_id, channel,
     enabled: true,
     preset: "safe",
     components: ["i1"],
+    relay_ids: [] as number[],
     interval_min_hours: 60,
     interval_max_hours: 120,
     days: [] as string[],
@@ -518,13 +571,114 @@ let rotRunId = 1;
 // Глобальный выключатель функции: выключенная ротация не принимает запуски
 // (409, как в internal/ui/rotation_apply.go), но политики остаются как есть.
 let rotationEnabled = true;
-const rotPlan = () => ({
-    preset: rotPolicies.global?.preset ?? "safe",
-    components: (rotPolicies.global?.components ?? ["i1"]).filter((x: string) => ROT_LOCAL.includes(x)),
-    cohort: { index: rotPolicies.global?.cohort_index ?? 0, total: 1, devices: [1, 2] },
-    supported: ROT_LOCAL,
-    unsupported: ROT_STRUCTURAL,
-});
+const rotResolved = () => rotPolicies.channel ?? rotPolicies.server ?? rotPolicies.global;
+const rotPlan = (policy = rotResolved(), serverID = 0, slot = netActiveSlot(serverID)) => {
+    const preset = policy?.preset ?? "safe";
+    const raw: string[] = preset === "safe" ? ["i1"]
+        : preset === "full" ? [...ROT_LOCAL, ...ROT_STRUCTURAL]
+        : (Array.isArray(policy?.components) ? [...policy.components] : []);
+    const components = raw.filter((x: string) => typeof x === "string");
+    const supported = rotSupportedFor(slot);
+    return {
+        preset,
+        components,
+        cohort: {
+            index: policy?.cohort_index ?? 0,
+            total: preset === "safe" ? 1 : Math.max(1, Number(policy?.cohort_total ?? 1)),
+            devices: [1, 2],
+        },
+        supported,
+        unsupported: components.filter(x => !supported.includes(x)),
+    };
+};
+// vpn-привязка релея к серверу и каналу.
+const relayChannelBind = (relay: MRelay, serverID: number, slot: string) =>
+    relay.binds.find(b => b.kind === "vpn" && b.server_id != null
+        && b.server_id === serverID && bindSlot(b) === slot && b.listen >= 1 && b.listen <= 65535);
+// Порт наследуемой привязки: тот же, если свободен у цели, иначе следующий свободный.
+const inheritedListen = (target: MRelay, listen: number): number | null => {
+    const used = new Set(target.binds.map(b => b.listen));
+    let p = listen;
+    while (used.has(p)) p++;
+    return p <= 65535 ? p : null;
+};
+type RotRelayCandidate = { relay: MRelay; bind: MRelayBind; inherit: boolean; fromRelayId?: number };
+// Кандидаты relay (как rotationRelayCandidates в internal/ui/rotation_relay.go):
+// online-релей без ошибки маршрута, с public_host; своя vpn-привязка к серверу+каналу
+// или (если текущая published-точка — relay) наследование одной привязки у неё.
+const rotRelayCandidates = (serverID: number, slot: string, targets: unknown = []): RotRelayCandidate[] => {
+    const want = new Set(Array.isArray(targets)
+        ? targets.filter(x => typeof x === "number" && Number.isInteger(x) && x > 0) as number[]
+        : []);
+    const currentEp = NET_ENDPOINTS.find(e => e.server_id === serverID && e.slot === slot
+        && e.kind === "relay" && e.state === "published" && e.relay_id != null);
+    const current = currentEp?.relay_id ?? 0;
+    const currentRelay = current > 0 ? mrelays.find(r => r.id === current) : undefined;
+    const sourceBind = currentRelay ? relayChannelBind(currentRelay, serverID, slot) : undefined;
+    const all: RotRelayCandidate[] = [];
+    for (const relay of [...mrelays].sort((a, b) => a.id - b.id)) {
+        if (relay.id === current || !relay.online || relay.pending || relay.route_error) continue;
+        if (want.size > 0 && !want.has(relay.id)) continue;
+        if (normHost(relay.public_host ?? "") === "") continue;
+        const own = relayChannelBind(relay, serverID, slot);
+        if (own) { all.push({ relay, bind: own, inherit: false }); continue; }
+        if (!currentRelay || !sourceBind) continue;
+        const listen = inheritedListen(relay, sourceBind.listen);
+        if (listen === null) continue;
+        // Наследуется одна привязка канала: listen старого (или следующий свободный),
+        // target_host/target_port сохраняются. У старого релея привязка остаётся.
+        all.push({
+            relay,
+            bind: {
+                kind: "vpn", listen, server_id: serverID, slot,
+                target_host: sourceBind.target_host ?? null, target_port: sourceBind.target_port ?? null,
+            },
+            inherit: true,
+            fromRelayId: currentRelay.id,
+        });
+    }
+    if (all.length <= 1 || current === 0) return all;
+    // По кругу, начиная со следующего после текущего опубликованного релея.
+    const idx = all.findIndex(c => c.relay.id > current);
+    const start = idx >= 0 ? idx : 0;
+    return [...all.slice(start), ...all.slice(0, start)];
+};
+// Переключение опубликованной точки входа канала на другой релей: наследующая привязка
+// добавляется цели (у старого остаётся), прежние published уходят в draining (источник —
+// на 24 ч как резервный маршрут, прочие — без срока), точка входа релея публикуется
+// (kind=relay), активные пиры канала переводятся на неё.
+const rotSwitchRelay = (serverID: number, slot: string, targets: unknown = []) => {
+    const cand = rotRelayCandidates(serverID, slot, targets)[0];
+    if (!cand) return null;
+    const { relay, bind, inherit } = cand;
+    if (inherit) relay.binds.push({ ...bind });
+    const host = normHost(relay.public_host ?? "");
+    const cur = NET_ENDPOINTS.find(e => e.server_id === serverID && e.slot === slot
+        && e.kind === "relay" && e.relay_id === relay.id);
+    const prev = NET_ENDPOINTS.filter(e => e.server_id === serverID && e.slot === slot
+        && e.state === "published" && e !== cur);
+    // Источник старой точки входа (обычно одна published на канал) — резерв на 24 ч.
+    const sourceId = prev.length > 0 ? prev[0].id : null;
+    for (const ep of prev) {
+        ep.state = "draining";
+        ep.drain_until = ep.id === sourceId ? now() + 24 * 3600 : null;
+    }
+    let ep = cur;
+    if (!ep) {
+        ep = {
+            id: ++netEpId, server_id: serverID, slot, kind: "relay", host, port: bind.listen,
+            relay_id: relay.id, label: relay.name, provider: "", state: "published",
+            published_at: now(), drain_until: null, last_ok_at: null, last_handshake_at: null, note: null,
+        };
+        NET_ENDPOINTS.push(ep);
+    } else {
+        ep.kind = "relay"; ep.host = host; ep.port = bind.listen; ep.relay_id = relay.id;
+        ep.label = relay.name; ep.state = "published";
+        ep.published_at = ep.published_at ?? now(); ep.drain_until = null;
+    }
+    netAssignPeers(slot, ep.id);
+    return ep;
+};
 // Запуск в моке «доигрывает» сам: через две секунды после старта он готов.
 const rotAdvance = () => {
     for (const run of rotRuns) {
@@ -652,7 +806,7 @@ app.get("/ui/rotation", (q, r) => {
     const raw = q.query.server;
     const serverID = raw === undefined ? 0 : Number(raw);
     if (!Number.isInteger(serverID) || serverID < 0) { r.status(400).json({ error: "Неверный id сервера" }); return; }
-    const channel = String(q.query.channel || "sen0");
+    const channel = String(q.query.channel || netActiveSlot(serverID));
     const resolved = rotPolicies.channel ?? rotPolicies.server ?? rotPolicies.global;
     r.json({
         server_id: serverID, channel,
@@ -660,8 +814,8 @@ app.get("/ui/rotation", (q, r) => {
         resolved,
         policies: rotPolicies,
         next_at: resolved?.next_at ?? null,
-        supported_components: ROT_LOCAL,
-        unsupported_components: ROT_STRUCTURAL,
+        supported_components: rotSupportedFor(channel),
+        unsupported_components: rotUnsupportedFor(channel),
         active_run: rotRuns.find(x => ["queued", "running", "paused"].includes(x.state)) ?? null,
         runs: rotRuns.slice(0, 20).map(rotRunOut),
     });
@@ -672,14 +826,30 @@ app.put("/ui/rotation/enabled", (q, r) => {
     rotationEnabled = value;
     r.json({ enabled: rotationEnabled });
 });
+const rotRelayIdsOk = (v: unknown): number[] | string => {
+    if (v === undefined || v === null) return [];
+    if (!Array.isArray(v)) return "relay_ids: нужен массив id релеев";
+    const out: number[] = [];
+    const seen = new Set<number>();
+    for (const item of v) {
+        if (typeof item !== "number" || !Number.isInteger(item) || item <= 0) return "relay_ids: нужны целые id релеев";
+        if (seen.has(item)) return `relay_ids: id ${item} указан дважды`;
+        seen.add(item);
+        out.push(item);
+    }
+    return out;
+};
 app.put("/ui/rotation/policy", (q, r) => {
     const b = q.body ?? {};
     const scope = String(b.scope ?? "global");
     if (!["global", "server", "channel"].includes(scope)) { r.status(400).json({ error: "scope: global, server или channel" }); return; }
     if (scope === "channel" && !String(b.channel ?? "")) { r.status(400).json({ error: "channel обязателен" }); return; }
+    const relayIDs = rotRelayIdsOk(b.relay_ids);
+    if (typeof relayIDs === "string") { r.status(400).json({ error: relayIDs }); return; }
     const prev = rotPolicies[scope as "global" | "server" | "channel"];
     const p = rotPolicy(scope, Number(b.server_id ?? 0), String(b.channel ?? ""), {
         ...b,
+        relay_ids: relayIDs,
         id: prev?.id ?? (scope === "global" ? 1 : scope === "server" ? 2 : 3),
         cohort_index: prev?.cohort_index ?? 0,
         next_at: now() + 3600,
@@ -691,17 +861,58 @@ app.post("/ui/rotation/start", (q, r) => {
     rotAdvance();
     if (!rotationEnabled) { r.status(409).json({ error: "Ротация полностью отключена" }); return; }
     const body = q.body ?? {};
+    const serverID = body.server_id === undefined || body.server_id === null ? 0 : Number(body.server_id);
+    if (!Number.isInteger(serverID) || serverID < 0) { r.status(400).json({ error: "server_id: целое число сервера" }); return; }
+    const channel = String(body.channel ?? netActiveSlot(serverID)).trim() || netActiveSlot(serverID);
+    const policy = rotResolved();
+    const plan = rotPlan(policy, serverID, channel);
+    const relayIDs = Array.isArray(policy?.relay_ids) ? policy.relay_ids : [];
+    const supported = rotSupportedFor(channel);
+    const relayUnsupported = plan.components.includes("relay") && !supported.includes("relay");
+    const relayMissing = plan.components.includes("relay") && !relayUnsupported
+        && rotRelayCandidates(serverID, channel, relayIDs).length === 0;
+    // Неподдерживаемые компоненты политики блокируют запуск по каждому компоненту;
+    // релей на awg1 получает отдельную причину про SEN-каналы.
+    const blocked: { component: string; reason: string }[] = [];
+    for (const c of plan.components) {
+        if (supported.includes(c)) continue;
+        blocked.push({
+            component: c,
+            reason: c === "relay"
+                ? "relay: ротация релея доступна только на SEN-каналах (sen0/sen1) — ключи vpn:// не затрагиваются"
+                : rotUnsupportedReason(c),
+        });
+    }
+    if (relayMissing) {
+        blocked.push({
+            component: "relay",
+            reason: `relay: нет другого доступного релея для сервера #${serverID} (канал ${channel})`,
+        });
+    }
     if (body.dry_run) {
-        r.json({ plan: rotPlan(), would_start: true, blocked: [] });
+        r.json({ plan, would_start: blocked.length === 0, blocked });
         return;
     }
+    if (blocked.length > 0) {
+        r.status(409).json({ error: blocked[0].reason, unsupported_components: plan.unsupported });
+        return;
+    }
+    const notes: string[] = [];
+    if (plan.components.includes("relay")) {
+        const ep = rotSwitchRelay(serverID, channel, relayIDs);
+        if (ep) {
+            const relay = mrelays.find(x => x.id === ep.relay_id);
+            const name = relay?.name ?? ep.label ?? "";
+            notes.push(`relay — опубликованная точка входа переключена на релей ${name} (${hostPort(ep.host, ep.port)})`);
+        }
+    }
     const run = {
-        id: ++rotRunId, policy_id: rotPolicies.global.id, server_id: Number(body.server_id ?? 0), slot: "sen0", target_slot: "",
-        state: "running", result: "", components: rotPlan().components, cohort_index: rotPolicies.global.cohort_index,
-        started_at: now(), finished_at: null, error: "", notes: [],
+        id: ++rotRunId, policy_id: policy?.id ?? 1, server_id: serverID, slot: channel, target_slot: "",
+        state: "running", result: "", components: plan.components, cohort_index: policy?.cohort_index ?? 0,
+        started_at: now(), finished_at: null, error: "", notes,
     };
     rotRuns.unshift(run);
-    r.status(202).json({ ok: true, run: rotRunOut(run), plan: rotPlan() });
+    r.status(202).json({ ok: true, run: rotRunOut(run), plan });
 });
 app.get("/ui/rotation/runs/:id", (q, r) => {
     rotAdvance();
@@ -737,8 +948,9 @@ const cmpVer = (a: string, b: string) => {
     return 0;
 };
 const nodeView = () => [
-    // Локальный сервер по сети не обновляется — can_update всегда false.
-    { id: 0, name: "VPN (mock)", local: true, online: true, pending: false, last_seen: null, version: MOCK_VERSION, can_update: false, health: { server: "VPN (mock)", ip: "203.0.113.7", gen: GEN, peers: users.length, awg_up: true, module: "3.0.1", tools: "1.0.0" } },
+    // Локальный сервер #0 обновляется не по WSS, а самообновлением панели (POST /ui/panel/update):
+    // can_update как в /ui/brand — true, как будто установка под root на Linux вне контейнера.
+    { id: 0, name: "VPN (mock)", local: true, online: true, pending: false, last_seen: null, version: MOCK_VERSION, can_update: true, health: { server: "VPN (mock)", ip: "203.0.113.7", gen: GEN, peers: users.length, awg_up: true, module: "3.0.1", tools: "1.0.0" } },
     // Удалённая нода: обновить по WSS можно только online-ноду с агентом, умеющим "update"
     // (в моке это все online-ноды); offline/pending — false, как в internal/ui/nodes.go.
     ...mnodes.map(n => ({ id: n.id, name: n.name, local: false, online: n.online, pending: n.pending, last_seen: n.online ? now() - 5 : null, version: n.version,
@@ -746,7 +958,10 @@ const nodeView = () => [
         can_update: n.online && !n.pending,
         health: n.online ? { server: n.name, ip: n.ip, gen: n.gen, peers: (usersOf[n.id] ?? []).length, awg_up: true, module: "3.0.1", tools: "1.0.0" } : null })),
 ];
-app.get("/ui/nodes", (_q, r) => r.json({ hub: true, local: true, version: MOCK_VERSION, nodes: nodeView() }));
+app.get("/ui/nodes", (_q, r) => {
+    if (Date.now() < panelDownUntil) { r.status(503).json({ error: "Панель перезапускается" }); return; }
+    r.json({ hub: true, local: true, version: MOCK_VERSION, nodes: nodeView() });
+});
 
 // ── вкладки панели ──
 // База (Пользователи, Мастер-ключи, Настройки) не отключается; эти четыре — дополнительный
@@ -766,6 +981,7 @@ app.put("/ui/tabs", (q, r) => {
 // ── релеи: роуты /ui/relays (как internal/ui/relays.go) ──────────────────────
 const relayView = (n: MRelay) => ({
     id: n.id, name: n.name, online: n.online, pending: n.pending, last_seen: n.last_seen, version: n.version,
+    can_update: n.online && !n.pending,
     public_host: n.public_host, observed_host: n.observed_host, route_error: n.route_error,
     binds: n.binds,
 });
@@ -976,15 +1192,36 @@ app.post("/ui/nodes", (q, r) => {
 // POST /:id/update — запуск обновления ноды по WSS (как internal/ui/nodes.go): локальный id (0)
 // и неизвестный — 404, нода не в сети или без capability "update" — 409. Агент сразу отвечает
 // 202 и перезапускает сервисы; здесь через 3–5 с нода «переподключается» уже с версией панели.
+// Тот же роут обновляет релей: его ищем, если id не найден среди нод, или если в теле
+// передан {kind:"relay"} (у нод и релеев в моке отдельные id и они пересекаются: 1, 2).
+// Релей через 1.5–2.5 с пропадает с сети, ещё через 2–4 с возвращается с версией панели.
 app.post("/ui/nodes/:id/update", (q, r) => {
     const id = Number(q.params.id);
-    const n = mnodes.find(x => x.id === id);
-    if (!n) return r.status(404).json({ error: "Не найден" });
-    if (!n.online || n.pending) return r.status(409).json({ error: "Сервер не в сети" });
+    const n = q.body?.kind === "relay" ? undefined : mnodes.find(x => x.id === id);
+    if (n) {
+        if (!n.online || n.pending) return r.status(409).json({ error: "Сервер не в сети" });
+        setTimeout(() => {
+            const cur = mnodes.find(x => x.id === id);
+            if (cur) cur.version = MOCK_VERSION;
+        }, 3500 + rnd(1500));
+        return r.status(202).json({ ok: true, updating: true });
+    }
+    const relay = mrelays.find(x => x.id === id);
+    if (!relay) return r.status(404).json({ error: "Не найден" });
+    if (!relay.online || relay.pending) return r.status(409).json({ error: "Релей не в сети" });
+    if (mrelayUpdating.has(id)) return r.status(409).json({ error: "Обновление релея уже запущено" });
+    mrelayUpdating.add(id);
+    const downAfter = 1500 + rnd(1000);
+    const upAfter = downAfter + 2000 + rnd(2000);
     setTimeout(() => {
-        const cur = mnodes.find(x => x.id === id);
-        if (cur) cur.version = MOCK_VERSION;
-    }, 3500 + rnd(1500));
+        const cur = mrelays.find(x => x.id === id);
+        if (cur) cur.online = false;
+    }, downAfter);
+    setTimeout(() => {
+        const cur = mrelays.find(x => x.id === id);
+        if (cur) { cur.online = true; cur.version = MOCK_VERSION; }
+        mrelayUpdating.delete(id);
+    }, upAfter);
     r.status(202).json({ ok: true, updating: true });
 });
 app.post("/ui/nodes/:id/join", (q, r) => { const n = mnodes.find(x => x.id === Number(q.params.id)); n ? r.json({ id: n.id, name: n.name, join: joinStr(n.id), expires_in: 3600 }) : r.status(404).json({ error: "Не найден" }); });

@@ -10,6 +10,7 @@ import {
     IcoPlus, IcoRefresh, IcoTrash, IcoCopy, IcoSettings, IcoRelay,
 } from '../../components/icons';
 import { Chip, Field, Segmented, type ChipTone } from '../../components/ui';
+import UpdateNodeModal from '../../components/UpdateNodeModal';
 import { RelayModal, RetireConfirm } from './modal';
 import {
     NBSP, bindsWord, relaysWord, epStateChip, errText, hostOk, portOk, replaceConflict, retireConflict,
@@ -143,9 +144,11 @@ const bindTarget = (b: RelayBindInput, servers: NodeInfo[]): BindTarget => {
 // ── Карточка релея ───────────────────────────────────────────────────────────
 // Иерархия: имя → состояние и версия → публичный адрес → ошибка маршрутов → пересылки →
 // действия. Действия всегда внизу слева, удаление — отдельно справа.
-function RelayCard({ relay, servers, onSettings, onJoin, onRemove, onClientAddress }: {
+function RelayCard({ relay, servers, updating, onUpdate, onSettings, onJoin, onRemove, onClientAddress }: {
     relay:           RelayInfo;
     servers:         NodeInfo[];
+    updating:        boolean;   // обновление релея запущено (ждём переподключения с новой версией)
+    onUpdate:        () => void;
     onSettings:      () => void;
     onJoin:          () => void;
     onRemove:        () => void;
@@ -153,6 +156,11 @@ function RelayCard({ relay, servers, onSettings, onJoin, onRemove, onClientAddre
 }) {
     const binds = relay.binds ?? [];
     const state = relayState(relay);
+    // Кнопка обновления — только у online-релея с агентом, умеющим обновляться по WSS.
+    // Пока обновление идёт (релей может пропасть с сети, и can_update станет false), кнопка
+    // остаётся на месте заблокированной, чтобы было видно, что процесс запущен.
+    const canUpdate = !!relay.can_update && relay.online && !relay.pending;
+    const showUpdate = canUpdate || updating;
     const nameId = `relay-${relay.id}-name`;
     const meta = relay.pending
         ? `id ${relay.id}${NBSP}· ещё не подключался`
@@ -176,6 +184,18 @@ function RelayCard({ relay, servers, onSettings, onJoin, onRemove, onClientAddre
                     )}
                 </div>
                 <p className="relay-sub">{meta}</p>
+                {showUpdate && (
+                    <button
+                        className={`btn btn--tonal relay-update-btn${updating ? ' is-busy' : ''}`}
+                        disabled={updating}
+                        aria-label={updating
+                            ? `Релей ${relay.name}: обновление запущено`
+                            : `Обновить релей ${relay.name}`}
+                        onClick={onUpdate}
+                    >
+                        <IcoRefresh /> {updating ? 'Обновление…' : 'Обновить релей'}
+                    </button>
+                )}
             </header>
 
             {(pub || obs) && (
@@ -1163,10 +1183,24 @@ function ClientAddressModal({ token, relay, bindIndex, serverList, onClose, onCh
 }
 
 // ── Вкладка ──────────────────────────────────────────────────────────────────
+// Релей, у которого запущено обновление: с какой версии начинали, когда и пропадал ли он
+// с сети за это время (перезапуск сервисов). По этим признакам понятно, что он обновился.
+interface RelayUpdating {
+    fromVersion: string | null;
+    startedAt:   number;
+    sawDown:     boolean;
+}
+const RELAY_UPDATE_POLL_MS = 3000;
+const RELAY_UPDATE_TIMEOUT_MS = 5 * 60_000;
+
 // Раздел «Amnezia Cascade» пока скрыт из интерфейса (переключатель вкладки убран);
 // компонент CascadePanel и его API остались на месте.
 export default function RelaysPage({ token, showMsg }: PageProps) {
     const [relays, setRelays]         = useState<RelayInfo[] | null>(null);
+    const [updatingRelays, setUpdatingRelays] = useState<Record<number, RelayUpdating>>({});
+    const updatingRef                 = useRef<Record<number, RelayUpdating>>({});
+    const loadSeq                     = useRef(0);
+    const [updateTarget, setUpdateTarget] = useState<RelayInfo | null>(null);
     const [hubOk, setHubOk]           = useState(true);    // приём нод включён (NODE_PORT)
     const [serverList, setServerList] = useState<NodeInfo[]>([]);
     const [netSlots, setNetSlots]     = useState<Record<number, string[]>>({});
@@ -1195,17 +1229,22 @@ export default function RelaysPage({ token, showMsg }: PageProps) {
     }, []);
 
     const load = useCallback(async (tok: string) => {
+        const seq = ++loadSeq.current;
         try {
             const [relayData, nodeData] = await Promise.all([
                 apiFetch('GET', '/ui/relays', tok),
                 apiFetch('GET', '/ui/nodes', tok),   // серверы для привязок vpn (релеев в этом списке нет)
             ]);
+            if (seq !== loadSeq.current) return;   // пришёл ответ на устаревший запрос
             setRelays(relayData.relays ?? []);
             setHubOk(!!relayData.hub);
             setServerList(nodeData.nodes ?? []);
             setFailed(false);
             void loadSlots(tok);
-        } catch { setFailed(true); showMsg('Ошибка загрузки'); }
+        } catch {
+            if (seq !== loadSeq.current) return;
+            setFailed(true); showMsg('Ошибка загрузки');
+        }
     }, [loadSlots, showMsg]);
 
     useEffect(() => {
@@ -1214,6 +1253,96 @@ export default function RelaysPage({ token, showMsg }: PageProps) {
         const t = setInterval(() => void load(token), 15_000);
         return () => clearInterval(t);
     }, [token, load]);
+
+    const mutateUpdating = useCallback((fn: (prev: Record<number, RelayUpdating>) => Record<number, RelayUpdating>) => {
+        const next = fn(updatingRef.current);
+        updatingRef.current = next;
+        setUpdatingRelays(next);
+    }, []);
+
+    // После 202 опрашиваем список релеев, пока у обновляющихся не появится новая версия.
+    // Релей во время обновления пропадает с сети (sawDown) и возвращается с версией панели;
+    // если версия сменилась или он переподключался и версия известна — обновление завершено.
+    // Если релей пропал из списка или прошло 5 минут — просто снимаем пометку.
+    const hasUpdating = Object.keys(updatingRelays).length > 0;
+    useEffect(() => {
+        if (!token || !hasUpdating) return;
+        let alive = true;
+        let timer = 0;
+        const schedule = () => { if (alive) timer = window.setTimeout(() => void tick(), RELAY_UPDATE_POLL_MS); };
+
+        const tick = async () => {
+            if (!alive) return;
+            const nowMs = Date.now();
+            const stale = Object.entries(updatingRef.current)
+                .filter(([, u]) => nowMs - u.startedAt >= RELAY_UPDATE_TIMEOUT_MS)
+                .map(([id]) => Number(id));
+            if (stale.length) {
+                mutateUpdating(prev => {
+                    const next = { ...prev };
+                    for (const id of stale) delete next[id];
+                    return next;
+                });
+            }
+            if (Object.keys(updatingRef.current).length === 0) return;
+
+            const seq = ++loadSeq.current;
+            let list: RelayInfo[];
+            let hub: boolean;
+            try {
+                const d = await apiFetch('GET', '/ui/relays', token);
+                // Устаревший ответ (параллельный load/опрос) не применяем, но цикл не бросаем:
+                // иначе опрос обновляющегося релея мог бы навсегда остановиться.
+                if (!alive) return;
+                if (seq !== loadSeq.current) { schedule(); return; }
+                list = d?.relays ?? [];
+                hub = !!d?.hub;
+            } catch {
+                schedule();
+                return;
+            }
+            setRelays(list);
+            setHubOk(hub);
+            setFailed(false);
+
+            const done: { name: string; version: string | null }[] = [];
+            let changed = false;
+            const next: Record<number, RelayUpdating> = {};
+            for (const [key, u] of Object.entries(updatingRef.current)) {
+                const id = Number(key);
+                const r = list.find(x => x.id === id);
+                if (!r) { changed = true; continue; }   // релей пропал из списка — снимаем пометку
+                if (!r.online) {
+                    if (!u.sawDown) changed = true;
+                    next[id] = u.sawDown ? u : { ...u, sawDown: true };
+                    continue;
+                }
+                const ver = r.version ?? null;
+                if (ver !== u.fromVersion || (u.sawDown && ver != null)) {
+                    changed = true;
+                    done.push({ name: r.name, version: ver });
+                    continue;
+                }
+                next[id] = u;
+            }
+            if (changed) mutateUpdating(() => next);
+            for (const d of done) showMsg(`Релей «${d.name}» обновлён${d.version ? ` до v${d.version}` : ''}`);
+            if (done.length) void load(token);
+            if (Object.keys(next).length > 0) schedule();
+        };
+
+        schedule();
+        return () => { alive = false; window.clearTimeout(timer); };
+    }, [token, hasUpdating, load, mutateUpdating, showMsg]);
+
+    const startRelayUpdate = useCallback((r: RelayInfo) => {
+        setUpdateTarget(null);
+        mutateUpdating(prev => ({
+            ...prev,
+            [r.id]: { fromVersion: r.version ?? null, startedAt: Date.now(), sawDown: false },
+        }));
+        showMsg('Обновление релея запущено');
+    }, [mutateUpdating, showMsg]);
 
     const retry = () => { setFailed(false); void load(token); };
 
@@ -1303,6 +1432,8 @@ export default function RelaysPage({ token, showMsg }: PageProps) {
                                     key={r.id}
                                     relay={r}
                                     servers={serverList}
+                                    updating={!!updatingRelays[r.id]}
+                                    onUpdate={() => setUpdateTarget(r)}
                                     onSettings={() => setSettings(r)}
                                     onJoin={() => setJoining(r)}
                                     onRemove={() => removeRelay(r)}
@@ -1312,6 +1443,15 @@ export default function RelaysPage({ token, showMsg }: PageProps) {
                         </div>
                     )}
 
+                    {updateTarget && (
+                        <UpdateNodeModal
+                            kind="relay"
+                            token={token}
+                            node={updateTarget}
+                            onClose={() => setUpdateTarget(null)}
+                            onStarted={() => startRelayUpdate(updateTarget)}
+                        />
+                    )}
                     {creating && <RelayCreateModal token={token} onClose={closeAndReload} showMsg={showMsg} />}
                     {settings && (
                         <RelaySettingsModal

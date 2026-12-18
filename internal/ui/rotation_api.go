@@ -63,6 +63,15 @@ func rotationHoursJSON(hours []int) []any {
 
 // rotationPolicyJSON — политика в контракте API. Компоненты — итоговые: у safe/full
 // они выводятся из пресета, поэтому в ответе всегда реальный набор.
+// rotationInt64JSON — список id релеев; nil превращается в [].
+func rotationInt64JSON(ids []int64) []any {
+	out := make([]any, 0, len(ids))
+	for _, id := range ids {
+		out = append(out, id)
+	}
+	return out
+}
+
 func rotationPolicyJSON(p *RotationPolicy) any {
 	if p == nil {
 		return nil
@@ -76,6 +85,7 @@ func rotationPolicyJSON(p *RotationPolicy) any {
 		{Key: "enabled", Val: q.Enabled},
 		{Key: "preset", Val: string(q.Preset)},
 		{Key: "components", Val: rotationComponentsJSON(q.ResolvedComponents())},
+		{Key: "relay_ids", Val: rotationInt64JSON(q.RelayIDs)},
 		{Key: "interval_min_hours", Val: q.IntervalMin.Hours()},
 		{Key: "interval_max_hours", Val: q.IntervalMax.Hours()},
 		{Key: "days", Val: rotationDaysJSON(q.Days)},
@@ -320,6 +330,27 @@ func rotationComponentsField(b jsjson.Object) ([]rotation.Component, error) {
 	return components, nil
 }
 
+// rotationRelayIDsField — выбранные целевые релеи (id строк nodes); пусто — любой.
+func rotationRelayIDsField(b jsjson.Object) ([]int64, error) {
+	v, ok := b.Get("relay_ids")
+	if !ok || v == nil {
+		return nil, nil
+	}
+	list, isArr := v.([]any)
+	if !isArr {
+		return nil, fmt.Errorf("relay_ids: нужен массив id релеев")
+	}
+	ids := make([]int64, 0, len(list))
+	for _, item := range list {
+		f, isNum := item.(float64)
+		if !isNum || f != float64(int64(f)) {
+			return nil, fmt.Errorf("relay_ids: нужны целые id релеев")
+		}
+		ids = append(ids, int64(f))
+	}
+	return ids, nil
+}
+
 // rotationPolicyPut — сохранить политику области. Для global server_id
 // игнорируется, для server нужен сервер, для channel — сервер и канал.
 // Ответ — сохранённая политика; невалидная политика — 400 с текстом
@@ -381,6 +412,10 @@ func (a *App) rotationPolicyPut(c *Ctx) bool {
 	if err != nil {
 		return c.Error(400, err.Error())
 	}
+	relayIDs, err := rotationRelayIDsField(b)
+	if err != nil {
+		return c.Error(400, err.Error())
+	}
 	days, err := rotationDaysField(b)
 	if err != nil {
 		return c.Error(400, err.Error())
@@ -409,6 +444,7 @@ func (a *App) rotationPolicyPut(c *Ctx) bool {
 		Enabled:     enabled,
 		Preset:      preset,
 		Components:  components,
+		RelayIDs:    relayIDs,
 		IntervalMin: intervalMin,
 		IntervalMax: intervalMax,
 		Days:        days,

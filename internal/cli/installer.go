@@ -117,10 +117,10 @@ func withoutKey(environ []string, key string) []string {
 	return out
 }
 
-// updateApplyEnv — переменные, которые нельзя отдавать install.sh при обновлении по WSS:
-// управление действием/авторежимом, маркеры systemd-юнита (иначе `awg-ctrl stop all` из
-// kill_related не остановит awg-agent.service) и окружение агента ноды (установщик принял бы
-// его за параметры конфигурации).
+// updateApplyEnv — переменные, которые нельзя отдавать install.sh при обновлении по WSS
+// или из панели: управление действием/авторежимом, маркеры systemd-юнита (иначе `awg-ctrl stop all`
+// из kill_related не остановит сервисы), окружение агента и сервиса панели (установщик принял бы
+// их за параметры конфигурации).
 var updateApplyEnv = []string{
 	"ACTION", "AUTO", "UNINSTALL",
 	"INVOCATION_ID", "NOTIFY_SOCKET", "JOURNAL_STREAM", "MANAGERPID",
@@ -129,6 +129,14 @@ var updateApplyEnv = []string{
 	"NODE_ID", "NODE_KEY_FILE", "JOIN_SECRET", "CLI_ENV_FILE",
 	"AWGCTRL_PORT", "INTERNAL_AUTH_KEY_FILE", "AGENT_METRICS_PORT",
 	"PROM_URL", "MONITOR_HASH_FILE",
+	// Окружение awg-ui: systemd-run даёт чистое окружение, но fallback без systemd
+	// наследует переменные сервиса панели.
+	"PORT", "UI_PREFIX", "UI_PREFIX_MOVED", "BRAND", "CHANNEL", "VERSION",
+	"UI_USER", "UI_PASS", "JWT_SECRET", "UI_DB_FILE",
+	"SUB_PORT", "SUB_TLS", "SUB_SIGN_KEY_FILE", "SUB_TLS_KEY_FILE", "SUB_TLS_CERT_FILE", "SUB_HOST",
+	"NODE_PORT", "HUB_LEGACY", "RELAY_FROM", "TRUST_PROXY", "MOVED_IN_AT",
+	"AUDIT", "METRICS_PEERS", "LOCAL_NODE", "NODE_TLS_KEY_FILE", "NODE_TLS_CERT_FILE",
+	"AWG_ROOT", "RELAY", "RELAY_TCP", "RELAY_UDP",
 }
 
 // updateApplyEnviron — окружение для install.sh при обновлении по WSS: без параметров

@@ -21,6 +21,7 @@ const rotationStructuralServer int64 = 1
 func newRotationStructuralFixture(t *testing.T, withReserve bool) (*App, *Sub, *fakeRotationCtrl) {
 	t.Helper()
 	rotationStructuralOn(t)
+	t.Setenv("ROTATION_LEGACY_COMPONENTS", "on")
 	a, s, _, _ := newUsageTest(t, 2)
 	fake := newFakeRotationCtrl()
 	s.ctrlFor = fake.ctrlFor

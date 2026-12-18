@@ -381,6 +381,9 @@ body {
 /* Капсула канала растёт вместе с именем, иначе рядом с заголовком выглядит точкой */
 .more-brand .brand-channel { height: 24px; padding: 0 10px; font-size: var(--label-large-size); }
 .more-brand .sidebar-version { margin: 0; flex: none; }
+/* Версия и кнопка обновления в листе — компактная группа у правого края; имя бренда
+   тянется и усекается, поэтому на узком телефоне строка не вылезает за край. */
+.more-brand .sidebar-version-row { flex: none; margin: 0; flex-wrap: nowrap; gap: 8px; }
 .more-group { display: flex; flex-direction: column; gap: 2px; padding: 4px 0 8px; }
 .more-group + .more-group { border-top: 1px solid var(--outline-variant); }
 .more-group-title {
@@ -1137,6 +1140,32 @@ tbody td:last-child  { padding-right: 20px; }
     font-size: var(--body-small-size); line-height: var(--body-small-line);
     color: var(--neutral-dot);
     margin-top: 2px;
+}
+
+/* Версия и компактная кнопка «Обновить» (когда есть новый релиз) — одним рядом под названием
+   бренда в сайдбаре и в мобильном листе «Ещё». На узком месте ряд переносится, а не режет
+   имя бренда; сама кнопка — маленькая tonal-таблетка с иконкой 13px. */
+.sidebar-version-row {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 4px 8px;
+    margin-top: 2px;
+    min-width: 0;
+}
+.sidebar-version-row .sidebar-version { margin-top: 0; }
+.btn.brand-update {
+    height: 24px;
+    padding: 0 9px 0 7px;
+    gap: 4px;
+    font-size: var(--body-small-size);
+    line-height: var(--body-small-line);
+    text-decoration: none;
+}
+.btn.brand-update:has(> svg:first-child) { padding: 0 9px 0 7px; }
+.brand-update svg { width: 13px; height: 13px; }
+@media (pointer: coarse) {
+    .btn.brand-update { height: 32px; }
 }
 
 /* ───── Адаптивность: классы ширины окна MD3 (design.md, часть IV) ─────

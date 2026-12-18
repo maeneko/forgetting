@@ -1694,10 +1694,12 @@ func (s *Sub) Start() {
 		// должны быть на sen0. Первый проход делает то же, что и плановый.
 		s.ensureSEN0All()
 		s.enforceMasters()
+		s.sweepRelayDrains(nowFn())
 		s.reconcileAll(s.usedServers())
 		for range time.Tick(syncEvery) {
 			s.ensureSEN0All()
 			s.enforceMasters()
+			s.sweepRelayDrains(nowFn())
 			s.reconcileAll(s.usedServers())
 		}
 	}()

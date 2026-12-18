@@ -52,7 +52,7 @@ export default function ServerBar({
     onCopyIp: (ip: string) => void;
     restarting: boolean;
     showRestart?: boolean;
-    /** запустить обновление удалённой ноды (спрашивает подтверждение) */
+    /** запустить обновление сервера: удалённой ноды по WSS или самой панели у локального #0 (спрашивает подтверждение) */
     onUpdateNode?: (n: NodeInfo) => void;
     /** id нод, на которых уже запущено обновление: кнопка заблокирована до переподключения */
     updatingNodeIds?: number[];
@@ -114,19 +114,24 @@ export default function ServerBar({
                                     {versionChip(n, panelVersion)}
                                 </span>
                             )}
-                            {/* Обновление по WSS — только у удалённой online-ноды, чей агент прислал
-                                capability "update"; у локального сервера и старых агентов кнопки нет. */}
-                            {!n.local && n.can_update && onUpdateNode && (
+                            {/* Обновление: у удалённой online-ноды с capability "update" — по WSS;
+                                у локального сервера #0 — сама панель (POST /ui/panel/update, см. UpdateNodeModal).
+                                У offline/pending-нод и старых агентов кнопки нет. */}
+                            {n.can_update && onUpdateNode && (
                                 <button
                                     type="button"
                                     className={`btn server-update-btn${updateHighlight ? ' server-update-btn--warn' : ''}${updating ? ' is-busy' : ''}`}
                                     disabled={updating}
-                                    aria-label={updating ? `Обновление ноды ${n.name} запущено` : `Обновить ноду ${n.name}`}
+                                    aria-label={updating
+                                        ? (n.local ? `Обновление панели ${n.name} запущено` : `Обновление ноды ${n.name} запущено`)
+                                        : (n.local ? `Обновить панель ${n.name}` : `Обновить ноду ${n.name}`)}
                                     onClick={e => { e.stopPropagation(); if (!updating) onUpdateNode(n); }}
                                     onKeyDown={e => e.stopPropagation()}
                                 >
                                     <IcoRefresh />
-                                    {updating ? 'Обновление запущено…' : 'Обновить ноду'}
+                                    {updating
+                                        ? (n.local ? 'Обновление панели запущено…' : 'Обновление запущено…')
+                                        : (n.local ? 'Обновить панель' : 'Обновить ноду')}
                                 </button>
                             )}
                         </div>

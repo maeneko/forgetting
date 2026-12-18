@@ -8,12 +8,13 @@ import './App.css';
 import {
     TOKEN_KEY, SERVER_KEY, TAB_KEY, BRAND_FALLBACK, apiFetch, setServerId, getServerId, openTab,
     fetchEnabledTabs, isOptionalTabId, resetTabsCache, OPTIONAL_TAB_IDS, copyText,
-    type NodeInfo, type Brand, type OptionalTabId,
+    type NodeInfo, type Brand, type UpdateCheck, type OptionalTabId,
 } from './lib/shared';
 import { IcoMenu, IcoLogout, IcoSun, IcoMoon, IcoRefresh, IcoMoreHoriz } from './components/icons';
 import DrumTitle from './components/DrumTitle';
 import ServerSwitcher from './components/ServerSwitcher';
 import { useTheme, setThemeMode } from './lib/theme';
+import { usePanelUpdate } from './lib/panelUpdate';
 import AddServerModal from './components/AddServerModal';
 import UpdateNodeModal from './components/UpdateNodeModal';
 import ServerCompat from './components/ServerCompat';
@@ -23,7 +24,49 @@ import { TABS, TABS_BY_GROUP } from './tabs';
 // Бренд продукта: название, капсула канала (βeta) и версия. Один и тот же блок стоит
 // в шапке сайдбара и в мобильном листе «Ещё», поэтому разметка живёт здесь, а не
 // копируется: иначе капсула и версия разойдутся между двумя местами.
-function BrandMark({ brand, className }: { brand: Brand; className: string }) {
+// Если есть новый релиз (GET /ui/update-check) — рядом с версией компактная кнопка
+// «Обновить»: когда панель умеет обновляться сама, она открывает подтверждение; иначе
+// ведёт на страницу релиза (обновить вручную).
+function BrandMark({ brand, className, update, updating, onUpdate }: {
+    brand:     Brand;
+    className: string;
+    update?:   UpdateCheck | null;
+    updating?: boolean;
+    onUpdate?: () => void;
+}) {
+    const latest = update?.available && update.latest ? update.latest : '';
+    const canUpdate = !!update?.can_update || !!brand.can_update;
+    const btn = latest ? (
+        canUpdate ? (
+            <button
+                type="button"
+                className={`btn btn--tonal brand-update${updating ? ' is-busy' : ''}`}
+                title={updating
+                    ? 'Обновление панели запущено — страница перезагрузится после перезапуска'
+                    : `Доступно обновление v${latest} — обновить панель`}
+                aria-label={updating
+                    ? 'Обновление панели запущено — идёт перезапуск'
+                    : `Обновить панель до версии v${latest}`}
+                disabled={updating}
+                onClick={() => { if (!updating) onUpdate?.(); }}
+            >
+                <IcoRefresh />
+                <span>{updating ? 'Обновление…' : 'Обновить'}</span>
+            </button>
+        ) : update?.url ? (
+            <a
+                className="btn btn--tonal brand-update"
+                href={update.url}
+                target="_blank"
+                rel="noreferrer"
+                title={`Доступно обновление v${latest} — обновите вручную`}
+                aria-label={`Доступно обновление v${latest} — обновите вручную, откроется страница релиза`}
+            >
+                <IcoRefresh />
+                <span>Обновить</span>
+            </a>
+        ) : null
+    ) : null;
     return (
         <div className={className}>
             <div className="logo-row">
@@ -42,7 +85,12 @@ function BrandMark({ brand, className }: { brand: Brand; className: string }) {
                     </span>
                 )}
             </div>
-            {brand.version && <span className="sidebar-version">{brand.version}</span>}
+            {(brand.version || btn) && (
+                <div className="sidebar-version-row">
+                    {brand.version && <span className="sidebar-version">{brand.version}</span>}
+                    {btn}
+                </div>
+            )}
         </div>
     );
 }
@@ -64,6 +112,9 @@ export default function App() {
     // id → версия до запуска (ждём, пока нода переподключится с другой версией или истечёт таймаут).
     const [updateTarget, setUpdateTarget] = useState<NodeInfo | null>(null);
     const [updatingNodes, setUpdatingNodes] = useState<Record<number, { fromVersion: string | null; startedAt: number }>>({});
+    // Панель при самообновлении пропадает с сети; запоминаем это, чтобы понять, что
+    // перезапуск состоялся, даже если версия не изменилась (обновлялись на ту же).
+    const localUpdateSawDown = useRef(false);
     const [msg, setMsg]               = useState('');
     const [drawerOpen, setDrawerOpen] = useState(false);
     const [moreOpen, setMoreOpen]     = useState(false);       // нижний лист «Ещё» на телефоне
@@ -91,6 +142,9 @@ export default function App() {
     const [prom, setProm]             = useState<{ ready: boolean; fresh: boolean; leaving: boolean } | null>(null);
     const [restarting, setRestarting] = useState(false);
     const [brand, setBrand]           = useState<Brand>({ brand: BRAND_FALLBACK, channel: '', version: '' });
+    // Есть ли релиз новее панели (GET /ui/update-check). Ошибка/сеть недоступны — молча null:
+    // кнопки обновления просто нет.
+    const [updateCheck, setUpdateCheck] = useState<UpdateCheck | null>(null);
     const { theme }                   = useTheme();
     const touchStartX                 = useRef(0);
     const touchCurrentX               = useRef(0);
@@ -102,6 +156,22 @@ export default function App() {
         window.clearTimeout(msgTimer.current);
         msgTimer.current = window.setTimeout(() => setMsg(''), 3000);
     }, []);
+
+    // Обновление самой панели из кнопки в блоке бренда (и «Настройки → О панели» — тот же хук
+    // во вкладке «Настройки»). Отдельно от updatingNodes: в core (LOCAL_NODE=off) локального #0 в
+    // /ui/nodes нет, поэтому панель ждёт перезапуска по /ui/brand, а не по списку серверов.
+    const {
+        confirm: panelConfirm,
+        open: openPanelConfirm,
+        close: closePanelConfirm,
+        updating: panelUpdating,
+        start: startPanelUpdate,
+    } = usePanelUpdate({ token, version: brand.version, onBrand: setBrand, showMsg });
+    // Синтетический локальный сервер #0 для UpdateNodeModal: имя и версия — из /ui/brand.
+    const panelNode: NodeInfo = {
+        id: 0, name: brand.brand || BRAND_FALLBACK, local: true, online: true, pending: false,
+        last_seen: null, version: brand.version || null, can_update: true, health: null,
+    };
 
     // Копирование IP сервера из шапки или меню: в буфер уходит только адрес,
     // подтверждение — тот же общий снэкбар, что и у остальных действий.
@@ -198,38 +268,51 @@ export default function App() {
         }
     }, [token, showMsg, loadNodes]);
 
-    // Команда обновления ноды принята агентом (202): нода сейчас перезапустит сервисы и
-    // переподключится уже с новой версией. Кнопка остаётся заблокированной, пока не увидим
-    // новую версию в /ui/nodes (или не истечёт таймаут).
+    // Команда обновления сервера принята (202): нода сейчас перезапустит сервисы и
+    // переподключится уже с новой версией, а у локального #0 перезапустится сама панель.
+    // Кнопка остаётся заблокированной, пока не увидим новую версию в /ui/nodes (или не истечёт таймаут).
     const startNodeUpdate = useCallback((n: NodeInfo) => {
         setUpdateTarget(null);
+        if (n.local) localUpdateSawDown.current = false;
         setUpdatingNodes(prev => ({ ...prev, [n.id]: { fromVersion: n.version, startedAt: Date.now() } }));
-        showMsg('Обновление ноды запущено');
+        showMsg(n.local
+            ? 'Обновление панели запущено — страница перезагрузится после перезапуска'
+            : 'Обновление ноды запущено');
     }, [showMsg]);
 
     // Пока есть запущенные обновления, опрашиваем список нод чаще обычного (раз в 3 с),
     // чтобы сразу заметить переподключение с новой версией.
     const updatingKey = Object.keys(updatingNodes).join(',');
+    const hasLocalUpdate = updatingNodes[0] !== undefined;
     useEffect(() => {
         if (!token || !updatingKey) return;
-        const t = setInterval(() => { loadNodes(token).catch(() => { /* следующий тик */ }); }, 3000);
+        const t = setInterval(() => {
+            loadNodes(token).catch(() => {
+                if (hasLocalUpdate) localUpdateSawDown.current = true; // панель перезапускается
+            });
+        }, 3000);
         return () => clearInterval(t);
-    }, [token, updatingKey, loadNodes]);
+    }, [token, updatingKey, hasLocalUpdate, loadNodes]);
 
-    // Снимаем блокировку с ноды, когда она переподключилась с новой версией (или пропала из
-    // списка). Долгий таймаут — страховка, если обновление на ноде не удалось: иначе кнопка
-    // осталась бы заблокированной навсегда.
+    // Снимаем блокировку с сервера, когда он переподключился с новой версией (или пропал из
+    // списка). Локальный #0 перезапускает саму панель — он мог ещё не успеть отметиться online,
+    // поэтому ему достаточно смены версии в /ui/nodes; страницу перезагружаем, чтобы открыть
+    // уже обновлённый интерфейс. Долгий таймаут — страховка, если обновление не удалось: иначе
+    // кнопка осталась бы заблокированной навсегда.
     useEffect(() => {
         const ids = Object.keys(updatingNodes).map(Number);
         if (!ids.length) return;
-        const finished: { id: number; name: string; version: string | null; outcome: 'done' | 'timeout' | 'gone' }[] = [];
+        const finished: { id: number; local: boolean; name: string; version: string | null; outcome: 'done' | 'timeout' | 'gone' }[] = [];
         for (const id of ids) {
             const u = updatingNodes[id];
             const n = nodes.find(x => x.id === id);
-            if (!n) { finished.push({ id, name: `#${id}`, version: null, outcome: 'gone' }); continue; }
+            if (!n) { finished.push({ id, local: false, name: `#${id}`, version: null, outcome: 'gone' }); continue; }
             const name = n.health?.server || n.name;
-            if (n.online && n.version !== u.fromVersion) finished.push({ id, name, version: n.version, outcome: 'done' });
-            else if (Date.now() - u.startedAt > 300_000) finished.push({ id, name, version: null, outcome: 'timeout' });
+            if (n.local) {
+                if (n.version !== u.fromVersion || (localUpdateSawDown.current && n.online)) finished.push({ id, local: true, name, version: n.version, outcome: 'done' });
+                else if (Date.now() - u.startedAt > 300_000) finished.push({ id, local: true, name, version: null, outcome: 'timeout' });
+            } else if (n.online && n.version !== u.fromVersion) finished.push({ id, local: false, name, version: n.version, outcome: 'done' });
+            else if (Date.now() - u.startedAt > 300_000) finished.push({ id, local: false, name, version: null, outcome: 'timeout' });
         }
         if (!finished.length) return;
         setUpdatingNodes(prev => {
@@ -238,7 +321,15 @@ export default function App() {
             return next;
         });
         const done = finished.find(f => f.outcome === 'done');
-        if (done) showMsg(`Нода «${done.name}» обновлена${done.version ? ` до v${done.version}` : ''}`);
+        if (done) {
+            if (done.local) {
+                localUpdateSawDown.current = false;
+                showMsg(`Панель обновлена${done.version ? ` до v${done.version}` : ''} — перезагружаю страницу`);
+                window.setTimeout(() => location.reload(), 1500);
+            } else {
+                showMsg(`Нода «${done.name}» обновлена${done.version ? ` до v${done.version}` : ''}`);
+            }
+        }
     }, [nodes, updatingNodes, showMsg]);
 
     // Перезапуск AWG-интерфейса (awg-quick down/up + ресинк пиров в awg-ctrl).
@@ -322,11 +413,33 @@ export default function App() {
         if (!token) return;
         axios.get('/ui/brand', { headers: { Authorization: `Bearer ${token}` } })
             .then(({ data }) => setBrand({
-                brand:   data.brand || BRAND_FALLBACK,
-                channel: data.channel || '',
-                version: data.version || '',
+                brand:      data.brand || BRAND_FALLBACK,
+                channel:    data.channel || '',
+                version:    data.version || '',
+                can_update: data.can_update === true,
             }))
             .catch(() => { /* остаётся фолбэк */ });
+    }, [token]);
+
+    // Проверка нового релиза — один раз при входе/восстановлении сессии (бэкенд сам кэширует
+    // ответ, поэтому лишних запросов нет). Сеть недоступна или старый бэкенд без роута — молча
+    // ничего не показываем; после обновления списка серверов перезапрашивать незачем.
+    useEffect(() => {
+        if (!token) { setUpdateCheck(null); return; }
+        let alive = true;
+        apiFetch('GET', '/ui/update-check', token)
+            .then(d => {
+                if (!alive) return;
+                setUpdateCheck({
+                    current:    typeof d?.current === 'string' ? d.current : '',
+                    latest:     typeof d?.latest === 'string' && d.latest ? d.latest : null,
+                    available:  d?.available === true,
+                    url:        typeof d?.url === 'string' && d.url ? d.url : null,
+                    can_update: d?.can_update === true,
+                });
+            })
+            .catch(() => { if (alive) setUpdateCheck(null); });
+        return () => { alive = false; };
     }, [token]);
 
     useEffect(() => { document.title = token ? brand.brand : 'Вход'; }, [token, brand.brand]);
@@ -591,7 +704,13 @@ export default function App() {
                             >
                                 <IcoMenu />
                             </button>
-                            <BrandMark brand={brand} className="sidebar-logo" />
+                            <BrandMark
+                                brand={brand}
+                                className="sidebar-logo"
+                                update={updateCheck}
+                                updating={panelUpdating}
+                                onUpdate={openPanelConfirm}
+                            />
                             <hr className="drawer-divider" />
                             {/* Прокручиваемая часть: при длинном меню едет только список
                                 разделов, логотип и «Выйти» остаются на месте. */}
@@ -735,7 +854,13 @@ export default function App() {
                                 </button>
                             }
                         >
-                            <BrandMark brand={brand} className="more-brand" />
+                            <BrandMark
+                                brand={brand}
+                                className="more-brand"
+                                update={updateCheck}
+                                updating={panelUpdating}
+                                onUpdate={() => { setMoreOpen(false); openPanelConfirm(); }}
+                            />
                             {moreGroups.map(g => (
                                 <section className="more-group" key={g.id} aria-label={g.label}>
                                     <h3 className="more-group-title">{g.label}</h3>
@@ -778,6 +903,15 @@ export default function App() {
                     node={updateTarget}
                     onClose={() => setUpdateTarget(null)}
                     onStarted={() => startNodeUpdate(updateTarget)}
+                />
+            )}
+
+            {panelConfirm && (
+                <UpdateNodeModal
+                    token={token}
+                    node={panelNode}
+                    onClose={closePanelConfirm}
+                    onStarted={startPanelUpdate}
                 />
             )}
 

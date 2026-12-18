@@ -18,6 +18,9 @@ const rotationTestServer int64 = 7
 // отсутствие переноса подменяются полями планировщика: стенд нод здесь не нужен.
 func newRotationFixture(t *testing.T) (*Sub, *sql.DB, *RotationScheduler) {
 	t.Helper()
+	// Прежние тесты планировщика используют psk/device_key/endpoint/структурные:
+	// возвращаем старый набор компонентов; новые тесты по умолчанию выключают флаг сами.
+	t.Setenv("ROTATION_LEGACY_COMPONENTS", "on")
 	s, db := newNetworksSub(t)
 	seedDevice(t, db) // мастер 1, устройства 1 и 2
 	for id := int64(3); id <= 5; id++ {

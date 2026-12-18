@@ -68,7 +68,19 @@ export interface PageProps {
 // .env в корне проекта) — переименование и бамп версии живут в одном файле.
 // Эта константа — фолбэк на время загрузки и при недоступности роута.
 export const BRAND_FALLBACK = 'Forgetting';
-export interface Brand { brand: string; channel: string; version: string }
+// can_update — панель можно обновить из интерфейса (установка под root на Linux вне контейнера:
+// standalone и core без VPN). Старый бэкенд поле не шлёт — считаем, что нельзя.
+export interface Brand { brand: string; channel: string; version: string; can_update?: boolean }
+// Ответ GET /ui/update-check (за авторизацией): есть ли релиз новее панели. latest/url — null,
+// если сеть недоступна или релиз не распознан (тогда и available:false, ошибок в UI нет).
+// can_update — то же, что в /ui/brand: панель можно обновить из интерфейса.
+export interface UpdateCheck {
+    current:    string;
+    latest:     string | null;
+    available:  boolean;
+    url:        string | null;
+    can_update: boolean;
+}
 
 export const TOKEN_KEY  = 'awg_token';
 export const THEME_KEY  = 'awg_theme';
@@ -143,8 +155,9 @@ export interface NodeInfo {
     last_seen: number | null;
     version:   string | null;  // версия Forgetting на сервере; null — нода ещё не подключалась или агент старше 0.3.4
     outdated?: boolean;        // старше MIN_NODE_VERSION: панель её не подключает, пока не обновят
-    // Ноду можно обновить по WSS: онлайн-агент прислал capability "update".
-    // У локального сервера, offline/pending-нод и старых агентов отсутствует или false.
+    // Сервер можно обновить из интерфейса: у удалённой ноды — онлайн-агент прислал capability "update"
+    // (обновление по WSS), у локального сервера #0 — сама панель (POST /ui/panel/update), если
+    // самообновление установки доступно. У offline/pending-нод и старых агентов отсутствует или false.
     can_update?: boolean;
     // Поколение AmneziaWG сервера известно и ниже MIN_AWG_GEN: панель работает только с 3.1,
     // поэтому вкладки подменяются экраном совместимости. unknown (gen: null) сюда не попадает.
@@ -173,6 +186,10 @@ export interface RelayInfo {
     pending:   boolean;
     last_seen: number | null;
     version?:  string | null;
+    // Онлайн-агент релея умеет обновляться по WSS (capability "update"): панель может
+    // запустить обновление через POST /ui/nodes/:id/update. У offline/pending-релеев
+    // и старых агентов отсутствует или false.
+    can_update?: boolean;
     public_host?:   string | null;   // подтверждённый публичный адрес релея (клиентский адрес, режим «через наш релей»)
     observed_host?: string | null;   // последний IP, с которого подключался агент — подсказка для public_host
     route_error?:   string | null;   // почему последний пуш маршрутов не прошёл проверку петель/целей

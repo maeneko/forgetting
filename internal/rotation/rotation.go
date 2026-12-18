@@ -6,7 +6,7 @@
 // состояния запуска. Всё остальное (хранение next_at, публикация конфигов,
 // adoption, UI) подключает слой выше.
 //
-// Компоненты делятся на две группы. i1, endpoint, psk и device_key меняются на
+// Компоненты делятся на две группы. i1, endpoint, relay, psk и device_key меняются на
 // месте; server_key, listen_port, subnet и identity доступны только через
 // резервный канал — для них нужен готовый standby-слот. identity — составной
 // компонент: server_key + listen_port + subnet + i1, поэтому требует все три
@@ -25,6 +25,7 @@ type Component string
 const (
 	CompI1         Component = "i1"
 	CompEndpoint   Component = "endpoint"
+	CompRelay      Component = "relay"
 	CompPSK        Component = "psk"
 	CompDeviceKey  Component = "device_key"
 	CompServerKey  Component = "server_key"
@@ -84,6 +85,12 @@ type Policy struct {
 	// Components используется только при PresetCustom. Для safe и full
 	// набор определяется пресетом, а поле игнорируется.
 	Components []Component
+
+	// RelayIDs — на какие релеи можно переключать точку входа компоненту relay
+	// (id строк nodes, только SEN-каналы). Пусто — любой подходящий online-релей
+	// со своей vpn-привязкой или наследующий одну привязку текущей точки; иначе —
+	// только перечисленные (по кругу по id).
+	RelayIDs []int64
 
 	// IntervalMin и IntervalMax задают окно, внутри которого выбирается
 	// случайная точка следующего запуска. Оба должны лежать в [MinInterval,
@@ -159,14 +166,14 @@ func (p Policy) ResolvedComponents() []Component {
 var (
 	safeComponents = []Component{CompI1}
 	allComponents  = []Component{
-		CompI1, CompEndpoint, CompPSK, CompDeviceKey,
+		CompI1, CompEndpoint, CompRelay, CompPSK, CompDeviceKey,
 		CompServerKey, CompListenPort, CompSubnet, CompIdentity,
 	}
 	structuralComponents = []Component{CompServerKey, CompListenPort, CompSubnet, CompIdentity}
 )
 
 // ComponentsForPreset — компоненты готового пресета. safe — только i1;
-// full — все восемь; custom — nil, набор берётся из Policy.Components.
+// full — все девять; custom — nil, набор берётся из Policy.Components.
 // Неизвестный или пустой пресет — ошибка.
 func ComponentsForPreset(preset Preset) ([]Component, error) {
 	switch preset {
@@ -181,8 +188,8 @@ func ComponentsForPreset(preset Preset) ([]Component, error) {
 	}
 }
 
-// IsStructural — требует ли компонент резервного канала. psk, device_key, i1 и
-// endpoint меняются на месте и структурными не являются.
+// IsStructural — требует ли компонент резервного канала. psk, device_key, i1,
+// endpoint и relay меняются на месте и структурными не являются.
 func IsStructural(c Component) bool {
 	for _, s := range structuralComponents {
 		if c == s {
@@ -211,6 +218,7 @@ var (
 	ErrInvalidComponent           = errors.New("rotation: неизвестный компонент")
 	ErrDuplicateComponent         = errors.New("rotation: компонент указан дважды")
 	ErrEmptyComponents            = errors.New("rotation: custom без компонентов")
+	ErrInvalidRelayTarget         = errors.New("rotation: недопустимый целевой релей")
 	ErrIdentityRequiresStructural = errors.New("rotation: identity требует структурные компоненты")
 	ErrInvalidTransition          = errors.New("rotation: недопустимый переход состояния")
 	ErrReserveNotReady            = errors.New("rotation: резервный канал не готов")
@@ -320,6 +328,16 @@ func ValidatePolicy(p Policy) error {
 		}
 	}
 
+	seenRelay := map[int64]bool{}
+	for _, id := range q.RelayIDs {
+		if id <= 0 {
+			return fmt.Errorf("%w: id %d", ErrInvalidRelayTarget, id)
+		}
+		if seenRelay[id] {
+			return fmt.Errorf("%w: id %d указан дважды", ErrInvalidRelayTarget, id)
+		}
+		seenRelay[id] = true
+	}
 	return nil
 }
 

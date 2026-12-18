@@ -33,6 +33,14 @@ func TestUpdateApplyEnviron(t *testing.T) {
 		"AGENT_METRICS_PORT=9100",
 		"PROM_URL=http://127.0.0.1:9100",
 		"MONITOR_HASH_FILE=/opt/awg-control/monitor.hash",
+		// Окружение сервиса панели (fallback-запуск без systemd-run наследует его).
+		"PORT=8080",
+		"UI_PASS=secret",
+		"JWT_SECRET=jwt",
+		"SUB_HOST=sub.example.com",
+		"LOCAL_NODE=on",
+		"BRAND=Forgetting",
+		"VERSION=0.6.3",
 		// Не должно вырезаться: не служебные переменные агента/systemd.
 		"ACTION_LIKE=keep",
 		"NODE_ID_EXTRA=keep",

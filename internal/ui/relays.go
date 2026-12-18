@@ -73,7 +73,12 @@ func sameHost(a, b string) bool {
 
 // bindsOf — сохранённые пересылки релея, в порядке добавления.
 func (n *Nodes) bindsOf(relayID int64) []relayBind {
-	rows, err := n.a.db.Query(`SELECT kind, server_id, listen, slot, target_host, target_port FROM relay_binds WHERE relay_id = ? ORDER BY idx`, relayID)
+	return n.bindsOfQ(n.a.db, relayID)
+}
+
+// bindsOfQ — то же на заданном соединении/транзакции.
+func (n *Nodes) bindsOfQ(q queryer, relayID int64) []relayBind {
+	rows, err := q.Query(`SELECT kind, server_id, listen, slot, target_host, target_port FROM relay_binds WHERE relay_id = ? ORDER BY idx`, relayID)
 	if err != nil {
 		return nil
 	}
@@ -217,7 +222,12 @@ func (n *Nodes) routeListen(binds []relayBind, want, def int) (int, error) {
 
 // relayRoutes — маршруты релея: строки RELAY_UDP/RELAY_TCP и JSON-массив для awgrelay://.
 func (n *Nodes) relayRoutes(relayID int64) (udp, tcp string, list []any, err error) {
-	binds := n.bindsOf(relayID)
+	return n.relayRoutesForBinds(n.bindsOf(relayID))
+}
+
+// relayRoutesForBinds — маршруты по заданному списку привязок (например, пробному
+// до сохранения в БД).
+func (n *Nodes) relayRoutesForBinds(binds []relayBind) (udp, tcp string, list []any, err error) {
 	list = []any{}
 	for _, b := range binds {
 		host, port, terr := n.targetOf(b)
@@ -533,6 +543,27 @@ func retireEntrypointsQ(q queryer, eps []*entrypointRow) error {
 	return nil
 }
 
+// sendRelay — сырой пуш маршрутов живому релею: {t:"relay", udp, tcp}. Без проверок
+// маршрутов и без записи route_error (это делает pushRelay); ошибка — релей не на
+// связи или запись не удалась. relaySend подменяет отправку в тестах.
+func (n *Nodes) sendRelay(id int64, udp, tcp string) error {
+	n.mu.Lock()
+	c := n.conns[id]
+	send := n.relaySend
+	n.mu.Unlock()
+	if c == nil {
+		return fmt.Errorf("релей #%d не на связи", id)
+	}
+	if send != nil {
+		return send(id, udp, tcp)
+	}
+	if c.ws == nil {
+		return fmt.Errorf("релей #%d не на связи", id)
+	}
+	msg := jsjson.Object{{Key: "t", Val: "relay"}, {Key: "udp", Val: udp}, {Key: "tcp", Val: tcp}}
+	return c.ws.Write(context.Background(), websocket.MessageText, jsjson.MustMarshal(msg))
+}
+
 // pushRelay — пуш маршрутов живому релею: {t:"relay", udp, tcp} (fire-and-forget, как
 // metrics_res у ноды). Перед пушем проверяются цели и петли (включая legacy-цели из профиля):
 // при ошибке маршруты не отправляются, ошибка пишется в журнал и в route_error релея.
@@ -545,21 +576,13 @@ func (n *Nodes) pushRelay(id int64) bool {
 		return false
 	}
 	n.setRelayRouteError(id, "")
-	udp, tcp, _, err := n.relayRoutes(id)
+	udp, tcp, _, err := n.relayRoutesForBinds(binds)
 	if err != nil {
 		n.setRelayRouteError(id, err.Error())
 		warnf("relays: маршруты релея #%d не собраны: %v", id, err)
 		return false
 	}
-	n.mu.Lock()
-	c := n.conns[id]
-	n.mu.Unlock()
-	if c == nil {
-		return false
-	}
-	msg := jsjson.Object{{Key: "t", Val: "relay"}, {Key: "udp", Val: udp}, {Key: "tcp", Val: tcp}}
-	c.ws.Write(context.Background(), websocket.MessageText, jsjson.MustMarshal(msg))
-	return true
+	return n.sendRelay(id, udp, tcp) == nil
 }
 
 // parsePublicHost — необязательный public_host из тела запроса; пустая строка — сбросить.

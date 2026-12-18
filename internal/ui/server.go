@@ -138,6 +138,9 @@ type App struct {
 	metrics   *Metrics
 	monitor   *Monitor
 	migration *Migration
+
+	updateMu    sync.Mutex
+	updateCache updateCheckCache
 }
 
 // New готовит панель: база, ключи, модули. Каталог панели — рабочий каталог процесса
@@ -1171,8 +1174,15 @@ func (a *App) routes() *Router {
 	// За авторизацией: без неё сканер одним GET узнавал бы, что на порту панель Forgetting.
 	// Экран логина обходится без вордмарка.
 	app.Get("/ui/brand", auth, func(c *Ctx) bool {
-		return c.JSON(200, jsjson.Object{{Key: "brand", Val: a.brand}, {Key: "channel", Val: a.channel}, {Key: "version", Val: a.version}})
+		return c.JSON(200, jsjson.Object{{Key: "brand", Val: a.brand}, {Key: "channel", Val: a.channel}, {Key: "version", Val: a.version},
+			{Key: "can_update", Val: selfUpdateAvailable()}})
 	})
+	// Есть ли в релизах версия новее этой (кнопка «Обновить» у версии в сайдбаре).
+	// Кэшируется в App.updateCache; при недоступности сети отдаёт available:false.
+	app.Get("/ui/update-check", auth, a.updateCheck)
+	// Обновление самой панели из интерфейса: установщик перезапустит сервисы, поэтому
+	// запуск в фоне (вне cgroup панели) и сразу 202. Работает и в standalone, и в core без VPN.
+	app.Post("/ui/panel/update", auth, a.panelUpdate)
 	// Возможности установки: сейчас — несколько сетей (MULTI_NETWORK). Старый фронтенд
 	// роут не знает и не ломается; новый без ответа считает все возможности выключенными.
 	app.Get("/ui/capabilities", auth, a.capabilities)

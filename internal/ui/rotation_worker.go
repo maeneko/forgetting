@@ -250,6 +250,7 @@ func (r *RotationRunner) Run(ctx context.Context, runID int64) error {
 	hasDeviceKey := slices.Contains(comps, rotation.CompDeviceKey)
 	hasI1 := slices.Contains(comps, rotation.CompI1)
 	hasEndpoint := slices.Contains(comps, rotation.CompEndpoint)
+	hasRelay := slices.Contains(comps, rotation.CompRelay)
 	structural := false
 	for _, c := range comps {
 		if rotation.IsStructural(c) {
@@ -291,6 +292,14 @@ func (r *RotationRunner) Run(ctx context.Context, runID int64) error {
 			return err
 		}
 		if err := r.applier.ApplyI1(ctx, serverID, applySlot); err != nil {
+			applyErr = err
+		}
+	}
+	if len(ids) > 0 && applyErr == nil && hasRelay {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if err := r.applier.ApplyRelay(ctx, serverID, applySlot, ids, r.store.policyRelayIDs(run.PolicyID)); err != nil {
 			applyErr = err
 		}
 	}
@@ -355,7 +364,7 @@ func (r *RotationRunner) Run(ctx context.Context, runID int64) error {
 		if d.State != runDeviceApplied {
 			continue
 		}
-		if !hasPSK && !hasDeviceKey && !hasEndpoint {
+		if !hasPSK && !hasDeviceKey && !hasEndpoint && !hasRelay {
 			// i1 и структурные подтверждаются не по устройству: операция канальная.
 			if err := r.store.setRunDeviceState(runID, d.DeviceID, runDeviceConfirmed, at, ""); err != nil {
 				return err
@@ -391,7 +400,7 @@ func (r *RotationRunner) Run(ctx context.Context, runID int64) error {
 				okAll = false
 			}
 		}
-		if okAll && hasEndpoint {
+		if okAll && (hasEndpoint || hasRelay) {
 			ok, err := r.applier.ConfirmEndpoint(ctx, serverID, applySlot, RotationDevice{ID: d.DeviceID, AppliedAt: d.AppliedAt})
 			if err != nil {
 				if errors.Is(err, errRotationPermanent) {

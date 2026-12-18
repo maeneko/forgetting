@@ -279,6 +279,60 @@ LICENSE file in the root directory of this source tree.
 .rot-check.tip-wrap { display: flex; }
 .rot-check.tip-wrap:focus-within::after { opacity: 1; }
 
+/* Релей — единственный компонент с настройкой целей: шестерёнка внутри пилюли,
+   под ней — подпись выбранных целей. Клик по шестерёнке не переключает чекбокс:
+   кнопка стоит рядом с label, а не внутри него. */
+.rot-relay {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    min-width: 0;
+}
+.rot-check--relay {
+    gap: 0;
+    padding: 3px 3px 3px 12px;
+    cursor: default;
+}
+.rot-relay-main {
+    flex: 1 1 auto;
+    display: flex;
+    align-items: center;
+    gap: var(--space-3);
+    min-width: 0;
+    min-height: 32px;
+    cursor: pointer;
+}
+.rot-relay-gear {
+    width: 32px;
+    height: 32px;
+    color: var(--on-surface-variant);
+}
+.rot-check:has(input:checked) .rot-relay-gear { color: var(--on-primary-container); }
+.rot-relay-gear:focus-visible {
+    outline: 2px solid currentColor;
+    outline-offset: -2px;
+}
+.rot-relay-gear:disabled,
+.rot-check--disabled .rot-relay-gear {
+    opacity: .5;
+    color: var(--on-surface-variant);
+    cursor: default;
+}
+.rot-check--disabled .rot-relay-main { cursor: default; }
+.rot-check--disabled .rot-relay-gear:focus-visible { outline: none; }
+.rot-check--relay:has(input:focus-visible) {
+    outline: 2px solid var(--secondary);
+    outline-offset: 1px;
+}
+.rot-relay-target {
+    min-width: 0;
+    padding: 0 12px;
+    font-size: var(--body-small-size);
+    line-height: var(--body-small-line);
+    color: var(--neutral-text);
+    overflow-wrap: anywhere;
+}
+
 /* Заголовок группы: подсказка только по тексту и от левого края, чтобы не вылезти за карточку. */
 .rot-group-title.tip-wrap { width: fit-content; max-width: 100%; }
 .rot-group-title.tip-wrap::after { left: 0; transform: none; }
@@ -609,6 +663,296 @@ LICENSE file in the root directory of this source tree.
     align-items: center;
     gap: var(--space-2);
     margin-left: auto;
+}
+
+/* ── Диалог выбора целей релея ────────────────────────────────────────────── */
+.rot-relay-dialog {
+    max-width: 560px;
+    gap: var(--space-3);
+}
+
+/* Переход «старый релей → новый релей»: две карточки и стрелка между ними. */
+.rot-hop {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+    align-items: stretch;
+    gap: var(--space-2);
+    min-width: 0;
+}
+.rot-hop-card {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-2);
+    min-width: 0;
+    padding: 12px;
+    border: 1px solid var(--outline-variant);
+    border-radius: var(--radius-inner);
+    background: var(--surface-sunken);
+    transition: background var(--motion-fast) var(--ease-standard),
+                border-color var(--motion-fast) var(--ease-standard),
+                color var(--motion-fast) var(--ease-standard);
+}
+/* Выбранная цель — тот же тон, что у отмеченного пункта списка. */
+.rot-hop-card.is-accent {
+    border-color: transparent;
+    background: var(--primary-container);
+    color: var(--on-primary-container);
+}
+.rot-hop-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 4px var(--space-2);
+    min-width: 0;
+}
+.rot-hop-label {
+    margin: 0;
+    font-size: var(--body-small-size);
+    line-height: var(--body-small-line);
+    font-weight: var(--weight-medium);
+    color: var(--neutral-text);
+}
+.rot-hop-card.is-accent .rot-hop-label { color: var(--on-primary-container); }
+.rot-hop-body {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+}
+.rot-hop-name {
+    font-size: var(--body-medium-size);
+    line-height: var(--body-medium-line);
+    font-weight: var(--weight-medium);
+    color: var(--on-surface);
+    overflow-wrap: anywhere;
+}
+.rot-hop-card.is-accent .rot-hop-name { color: var(--on-primary-container); }
+.rot-hop-card.is-muted .rot-hop-name { color: var(--neutral-text); }
+.rot-hop-addr {
+    font-family: var(--mono);
+    font-size: var(--body-small-size);
+    line-height: var(--body-small-line);
+    color: var(--on-surface-variant);
+    overflow-wrap: anywhere;
+}
+.rot-hop-card.is-accent .rot-hop-addr { color: var(--on-primary-container); }
+.rot-hop-note {
+    font-size: var(--body-small-size);
+    line-height: var(--body-small-line);
+    color: var(--neutral-text);
+    overflow-wrap: anywhere;
+}
+.rot-hop-card.is-accent .rot-hop-note { color: var(--on-primary-container); }
+.rot-hop-skeleton {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 2px 0;
+}
+.rot-hop-arrow {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    align-self: center;
+    width: 28px;
+    height: 28px;
+    flex: none;
+    color: var(--on-surface-variant);
+}
+.rot-hop-arrow svg { display: block; }
+
+/* Сводка набора чередующихся: текущий первым, дальше выбранные по кругу. */
+.rot-relay-sum {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px 8px;
+    padding: 10px 12px;
+    background: var(--surface-sunken);
+    border-radius: var(--radius-inner);
+    min-width: 0;
+    font-size: var(--body-small-size);
+    line-height: var(--body-small-line);
+}
+.rot-relay-sum-label {
+    flex: none;
+    font-weight: var(--weight-medium);
+    color: var(--on-surface-variant);
+}
+.rot-relay-sum-chain {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px 6px;
+    min-width: 0;
+}
+.rot-relay-sum-item {
+    padding: 2px 8px;
+    border: 1px solid var(--outline-variant);
+    border-radius: var(--radius-pill);
+    background: var(--surface-card);
+    color: var(--on-surface);
+    font-weight: var(--weight-medium);
+    overflow-wrap: anywhere;
+}
+.rot-relay-sum-item.is-current {
+    border-color: transparent;
+    background: var(--primary-container);
+    color: var(--on-primary-container);
+}
+.rot-relay-sum-item.is-unavailable {
+    border-style: dashed;
+    color: var(--neutral-text);
+}
+.rot-relay-sum-tag {
+    font-weight: var(--weight-regular);
+    opacity: .78;
+}
+.rot-relay-sum-arrow {
+    flex: none;
+    color: var(--neutral-text);
+}
+.rot-relay-sum-none { color: var(--neutral-text); }
+
+.rot-relay-pick {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-2);
+    min-width: 0;
+}
+.rot-relay-pick-head {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+}
+.rot-relay-pick-title {
+    margin: 0;
+    font-size: var(--body-medium-size);
+    line-height: var(--body-medium-line);
+    font-weight: var(--weight-medium);
+    color: var(--on-surface);
+}
+.rot-relay-list {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    max-height: 240px;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+}
+.rot-relay-item {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    min-height: 56px;
+    padding: 10px 12px;
+    border: 1px solid var(--outline-variant);
+    border-radius: var(--radius-inner);
+    background: var(--surface-sunken);
+    cursor: pointer;
+    min-width: 0;
+    transition: background var(--motion-fast) var(--ease-standard),
+                border-color var(--motion-fast) var(--ease-standard);
+}
+.rot-relay-item:hover { border-color: var(--outline); }
+.rot-relay-item:has(input:checked) {
+    border-color: var(--primary);
+    background: var(--primary-container);
+    color: var(--on-primary-container);
+}
+.rot-relay-item input {
+    flex: none;
+    width: 18px;
+    height: 18px;
+    margin: 0;
+    accent-color: var(--primary);
+}
+.rot-relay-item-main {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    flex: 1 1 auto;
+    min-width: 0;
+}
+.rot-relay-item-name {
+    font-size: var(--body-medium-size);
+    line-height: var(--body-medium-line);
+    font-weight: var(--weight-medium);
+    overflow-wrap: anywhere;
+}
+.rot-relay-item-host {
+    font-family: var(--mono);
+    font-size: var(--body-small-size);
+    line-height: var(--body-small-line);
+    color: var(--neutral-text);
+    overflow-wrap: anywhere;
+}
+.rot-relay-item.is-offline .rot-relay-item-name { color: var(--neutral-text); }
+.rot-relay-item-detail {
+    font-size: var(--body-small-size);
+    line-height: var(--body-small-line);
+    color: var(--neutral-text);
+    overflow-wrap: anywhere;
+}
+.rot-relay-item:has(input:checked) .rot-relay-item-detail {
+    color: var(--on-primary-container);
+    opacity: .85;
+}
+/* Недоступный кандидат (offline, без public_host, ошибка маршрута или нет привязки):
+   приглушён и не выбирается; уже отмеченный можно снять. */
+.rot-relay-item.is-unavailable:not(:has(input:checked)),
+.rot-relay-item.is-unavailable:not(:has(input:checked)):hover {
+    border-color: var(--outline-variant);
+    cursor: default;
+    opacity: .72;
+}
+.rot-relay-item.is-unavailable input { cursor: default; }
+/* Текущий опубликованный релей: отмечен, но снять его нельзя — строка в тоне
+   отмеченной, с подписью «текущий», hover её не подсвечивает. */
+.rot-relay-item.is-current,
+.rot-relay-item.is-current:hover {
+    border-color: transparent;
+    background: var(--primary-container);
+    color: var(--on-primary-container);
+    cursor: default;
+}
+.rot-relay-item.is-current .rot-relay-item-name,
+.rot-relay-item.is-current.is-offline .rot-relay-item-name {
+    color: var(--on-primary-container);
+}
+.rot-relay-item.is-current .rot-relay-item-host {
+    color: var(--on-primary-container);
+    opacity: .78;
+}
+.rot-relay-item.is-current input {
+    cursor: default;
+    opacity: .85;
+}
+.rot-relay-item-chips {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 4px;
+    flex: none;
+    max-width: 100%;
+}
+/* Тёмная капсула «текущий» читается и на светлой, и на тёмной теме поверх
+   primary-container отмеченной строки. */
+.rot-relay-item .rot-relay-current-chip {
+    background: var(--inverse-surface);
+    color: var(--inverse-on-surface);
+    font-weight: var(--weight-medium);
+}
+.rot-relay-loading {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
 }
 
 /* ── Диалоги запуска ──────────────────────────────────────────────────────── */
@@ -1249,10 +1593,33 @@ LICENSE file in the root directory of this source tree.
     .rot-side-actions .btn { height: 44px; }
 
     .rot-dialog .btn { height: 44px; }
+    .rot-relay-list { max-height: 32vh; }
+    .rot-relay-item { min-height: 60px; }
+
+    /* Шестерёнка целей — полноценная тач-цель 44 px внутри пилюли. */
+    .rot-check--relay { padding: 0 0 0 12px; }
+    .rot-relay-main { min-height: 44px; }
+    .rot-relay-gear { width: 44px; height: 44px; }
+}
+
+/* Узкий экран: карточки перехода — друг под другом, стрелка поворачивается вниз. */
+@media (max-width: 479px) {
+    .rot-hop {
+        grid-template-columns: minmax(0, 1fr);
+        gap: 6px;
+    }
+    .rot-hop-arrow {
+        width: 100%;
+        height: 22px;
+    }
+    .rot-hop-arrow svg { transform: rotate(90deg); }
 }
 
 @media (pointer: coarse) {
     .rot-pill { height: 44px; }
+    .rot-check--relay { padding: 0 0 0 12px; }
+    .rot-relay-main { min-height: 44px; }
+    .rot-relay-gear { width: 44px; height: 44px; }
     .rot-check { min-height: 44px; }
     .rot-clear { min-height: 44px; }
     .rot-run-btn.btn { height: 44px; }
@@ -1266,7 +1633,8 @@ LICENSE file in the root directory of this source tree.
     .rot-pill,
     .rot-range::-webkit-slider-thumb,
     .rot-bar-seg,
-    .rot-disc svg { transition: none; }
+    .rot-disc svg,
+    .rot-hop-card { transition: none; }
     .rot-refresh.is-busy svg,
     .rot-side-refresh.is-busy svg { animation: none; }
     .rot-side-busy::before { animation: none; }

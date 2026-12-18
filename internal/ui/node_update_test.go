@@ -65,6 +65,92 @@ func postUpdate(t *testing.T, rt http.Handler, id string) (int, jsjson.Object) {
 	return w.Code, o
 }
 
+// relayCanUpdate достаёт can_update релея из RelayList (GET /ui/relays).
+func relayCanUpdate(t *testing.T, n *Nodes, id int64) bool {
+	t.Helper()
+	for _, r := range n.RelayList() {
+		var got float64
+		switch x := field(r, "id").(type) {
+		case float64:
+			got = x
+		case int64:
+			got = float64(x)
+		}
+		if got == float64(id) {
+			v, _ := field(r, "can_update").(bool)
+			return v
+		}
+	}
+	t.Fatalf("релея #%d нет в RelayList()", id)
+	return false
+}
+
+func TestRelayUpdateCapabilityAndCommand(t *testing.T) {
+	p := newMovePanel(t, "off", "")
+	_, priv, _ := ed25519.GenerateKey(rand.Reader)
+	pub := priv.Public().(ed25519.PublicKey)
+	if _, err := p.a.db.Exec("INSERT INTO nodes (id, name, pub, role, created_at) VALUES (7, 'Релей', ?, 'relay', 1)",
+		b64url.EncodeToString(pub)); err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(p.a.nodes.serveWS))
+	defer srv.Close()
+	rt := p.a.nodes.router()
+
+	// Старый агент релея без capability: обновление по сети недоступно.
+	old := connectUpdateNode(t, srv.URL, 7, priv, nil)
+	if !waitNodeOnline(p.a.nodes, 7, true) {
+		t.Fatal("релей не подключился")
+	}
+	if relayCanUpdate(t, p.a.nodes, 7) {
+		t.Fatal("can_update релея без capability")
+	}
+	if code, o := postUpdate(t, rt, "7"); code != 409 || !strings.Contains(fieldStr(o, "error"), "релея не поддерживает") {
+		t.Fatalf("обновление старого агента релея: %d %v", code, o)
+	}
+	old.ws.Close(websocket.StatusNormalClosure, "")
+	if !waitNodeOnline(p.a.nodes, 7, false) {
+		t.Fatal("релей не отключился")
+	}
+	if relayCanUpdate(t, p.a.nodes, 7) {
+		t.Fatal("can_update офлайн-релея")
+	}
+	if code, o := postUpdate(t, rt, "7"); code != 409 || !strings.Contains(fieldStr(o, "error"), "Релей не в сети") {
+		t.Fatalf("офлайн-релей: %d %v", code, o)
+	}
+
+	// Новый агент релея: capability есть, команда update доходит и подтверждается update_res.
+	nw := connectUpdateNode(t, srv.URL, 7, priv, []any{"update"})
+	if !waitNodeOnline(p.a.nodes, 7, true) {
+		t.Fatal("новый релей не подключился")
+	}
+	if !relayCanUpdate(t, p.a.nodes, 7) {
+		t.Fatal("can_update релея не выставлен")
+	}
+	done := make(chan struct {
+		code int
+		body jsjson.Object
+	}, 1)
+	go func() {
+		code, body := postUpdate(t, rt, "7")
+		done <- struct {
+			code int
+			body jsjson.Object
+		}{code, body}
+	}()
+	frame := readUpdateFrame(t, nw)
+	rid, _ := frame.Get2("id").(float64)
+	if rid == 0 {
+		t.Fatalf("id команды релею: %v", frame)
+	}
+	nw.ws.Write(nw.ctx, websocket.MessageText, jsjson.MustMarshal(jsjson.Object{
+		{Key: "t", Val: "update_res"}, {Key: "id", Val: rid}, {Key: "ok", Val: true}}))
+	res := <-done
+	if res.code != 202 || field(res.body, "ok") != true || field(res.body, "updating") != true {
+		t.Fatalf("ответ обновления релея: %d %v", res.code, res.body)
+	}
+}
+
 func TestNodeUpdateCapabilityAndCommand(t *testing.T) {
 	p := newMovePanel(t, "off", "")
 	_, priv, _ := ed25519.GenerateKey(rand.Reader)

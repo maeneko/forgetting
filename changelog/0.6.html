@@ -36,7 +36,26 @@
 
   <div class="card">
     <div class="rel-head">
-      <span class="badge latest">v0.6.3 · актуальная версия</span>
+      <span class="badge latest">v0.6.4 · актуальная версия</span>
+      <span class="rel-date">18 декабря 2026</span>
+    </div>
+    <div class="rel-head">
+      <span class="badge tonal">Обновление панели и релеев, ротация релея</span>
+    </div>
+    <ul>
+      <li><span class="dot ok"></span><span>Панель обновляется из интерфейса: «Настройки → О панели → Обновить панель» или кнопка на карточке локального сервера в standalone — установщик перезапускает сервисы, страница перезагружается сама</span></li>
+      <li><span class="dot"></span><span>В блоке бренда рядом с версией появляется кнопка «Обновить», если на GitHub есть релиз новее (<code>GET /ui/update-check</code>, кэш 30 мин)</span></li>
+      <li><span class="dot"></span><span>Релей тоже обновляется из панели по WSS: кнопка «Обновить релей» в шапке карточки, подтверждение, ожидание переподключения и уведомление о завершении</span></li>
+      <li><span class="dot"></span><span>Новый компонент ротации «Релей» (только SEN-каналы <code>sen0</code>/<code>sen1</code>): опубликованная точка входа переключается на другой online-релей; старая остаётся резервной 24 часа, затем её привязка удаляется</span></li>
+      <li><span class="dot"></span><span>Если у выбранного релея нет своей привязки к каналу, он наследует одну VPN-привязку текущего релея (порт сохраняется или берётся следующий свободный); цели ротации можно ограничить списком релеев</span></li>
+      <li><span class="dot"></span><span>В ротации сейчас доступны только <code>i1</code> и релей: остальные компоненты помечены «в разработке» и блокируют запуск; включён пресет «Свой», схема БД обновлена до v10</span></li>
+    </ul>
+    <div class="rel-tags"><span class="chip">панель</span><span class="chip">релеи</span><span class="chip">ротация</span><span class="chip">ui</span></div>
+  </div>
+
+  <div class="card">
+    <div class="rel-head">
+      <span class="badge hot">v0.6.3</span>
       <span class="rel-date">17 декабря 2026</span>
     </div>
     <div class="rel-head">

@@ -2,12 +2,12 @@
 // This source code is licensed under the MIT license found in the
 // LICENSE file in the root directory of this source tree.
 import {
-    useEffect, useId, useRef, useState,
+    Fragment, useEffect, useId, useMemo, useRef, useState,
     type CSSProperties, type Dispatch, type ReactNode, type SetStateAction,
 } from 'react';
 import axios from 'axios';
 import { apiFetch, getServerId, limitDate, type PageProps } from '../../lib/shared';
-import { IcoChevronDown, IcoHistory, IcoPulse, IcoRefresh } from '../../components/icons';
+import { IcoChevronDown, IcoHistory, IcoPulse, IcoRefresh, IcoSettings } from '../../components/icons';
 import {
     Card, Chip, Dialog, EmptyState, Field, KeyValue, Segmented, Skeleton, StatusDot, Switch,
     type ChipTone,
@@ -27,7 +27,7 @@ import './rotation.css';
 type Scope = 'global' | 'server' | 'channel';
 type Preset = 'safe' | 'full' | 'custom';
 type ComponentId =
-    | 'i1' | 'endpoint' | 'psk' | 'device_key'
+    | 'i1' | 'endpoint' | 'relay' | 'psk' | 'device_key'
     | 'server_key' | 'listen_port' | 'subnet' | 'identity';
 type RunAction = 'pause' | 'resume' | 'skip' | 'abort';
 
@@ -39,6 +39,7 @@ interface Policy {
     enabled: boolean;
     preset: Preset;
     components: ComponentId[];
+    relay_ids?: number[];
     interval_min_hours: number;
     interval_max_hours: number;
     days: string[];
@@ -67,6 +68,25 @@ interface PolicySet {
     global: Policy | null;
     server: Policy | null;
     channel: Policy | null;
+}
+
+interface RelayBind {
+    kind: string;
+    listen: number;
+    server_id: number | null;
+    slot: string | null;
+    target_host: string | null;
+    target_port: number | null;
+}
+
+interface Relay {
+    id: number;
+    name: string;
+    online: boolean;
+    pending: boolean;
+    public_host: string | null;
+    route_error: string | null;
+    binds: RelayBind[];
 }
 
 interface RotationData {
@@ -152,6 +172,18 @@ interface NetServer {
     last_seen?: number | null;
 }
 
+// Опубликованная точка входа канала (GET /ui/networks/:server).
+interface NetEntrypoint {
+    id: number;
+    slot: string;
+    kind: string;
+    host: string;
+    port: number;
+    relay_id: number | null;
+    label: string;
+    state: string;
+}
+
 // Терминальные состояния запуска в хранилище: skipped/aborted/done/failed.
 const TERMINAL_RUN = new Set(['skipped', 'aborted', 'done', 'failed']);
 const RUN_POLL_MS = 3000;
@@ -182,6 +214,7 @@ const COUNTERS: { key: keyof RunProgress; label: string; tone: string }[] = [
 const COMPONENTS: { id: ComponentId; label: string; short: string; hint: string; structural: boolean }[] = [
     { id: 'i1',         label: 'I1',                short: 'I1',          hint: 'Заголовок I1 — меняется на месте',                structural: false },
     { id: 'endpoint',   label: 'Точка входа',       short: 'Вход',        hint: 'Адрес и порт входа клиента',                      structural: false },
+    { id: 'relay',      label: 'Релей',             short: 'Релей',       hint: 'Сменить опубликованную точку входа на другой релей сервера', structural: false },
     { id: 'psk',        label: 'PSK',               short: 'PSK',         hint: 'Общий ключ пира',                                  structural: false },
     { id: 'device_key', label: 'Ключ устройства',   short: 'Ключ устр.',  hint: 'Пара ключей отдельного устройства',                structural: false },
     { id: 'server_key', label: 'Ключ сервера',      short: 'Ключ серв.',  hint: 'Ключ сервера — меняется через резервный канал',    structural: true },
@@ -195,9 +228,6 @@ const COMPONENT_BY_ID = Object.fromEntries(COMPONENTS.map(c => [c.id, c])) as
 const SAFE_COMPONENTS: ComponentId[] = ['i1'];
 const LOCAL_COMPONENTS = COMPONENTS.filter(c => !c.structural);
 const STRUCTURAL_COMPONENTS = COMPONENTS.filter(c => c.structural);
-const LOCAL_IDS: ComponentId[] = LOCAL_COMPONENTS.map(c => c.id);
-const STRUCTURAL_IDS = new Set<ComponentId>(STRUCTURAL_COMPONENTS.map(c => c.id));
-const isStructuralId = (id: string): boolean => STRUCTURAL_IDS.has(id as ComponentId);
 
 const DAYS: { id: string; label: string }[] = [
     { id: 'mon', label: 'Пн' },
@@ -221,7 +251,7 @@ const PRESET_LABEL: Record<Preset, string> = {
 };
 const PRESET_HINT: Record<Preset, string> = {
     safe: 'I1: меняется сразу на всём канале, ключи, порт и подсеть не трогаются.',
-    full: 'Все восемь компонентов, включая ключ сервера, порт и подсеть.',
+    full: 'Все девять компонентов, включая ключ сервера, порт, подсеть и идентичность.',
     custom: 'Выберите компоненты сами. Структурные меняются только через резервный канал.',
 };
 
@@ -255,8 +285,6 @@ const actionsFor = (state: string): RunAction[] =>
         : [];
 
 const NBSP = '\u00A0';
-// Единая причина для всего, что выключено в лайт-режиме (структурная ротация не в 0.6).
-const SOON_TIP = 'В разработке';
 
 // ── Форма ───────────────────────────────────────────────────────────────────
 
@@ -264,6 +292,7 @@ interface FormState {
     enabled: boolean;
     preset: Preset;
     components: ComponentId[];
+    relayIds: number[];
     min: string;
     max: string;
     days: string[];
@@ -283,6 +312,7 @@ const DEFAULT_FORM: FormState = {
     enabled: true,
     preset: 'safe',
     components: [...SAFE_COMPONENTS],
+    relayIds: [],
     min: String(HOUR_MIN),
     max: String(HOUR_MAX),
     days: [],
@@ -290,37 +320,202 @@ const DEFAULT_FORM: FormState = {
     cohort: '1',
 };
 
-const presetComponents = (preset: Preset): ComponentId[] =>
-    preset === 'full' ? [...COMPONENT_IDS] : preset === 'safe' ? [...SAFE_COMPONENTS] : [];
+// Релей работает только на SEN-каналах (sen0/sen1): на awg1 ключи vpn:// не трогаем.
+const RELAY_TIP = 'Релей доступен только на SEN-каналах (sen0/sen1) — ключи vpn:// не затрагиваются';
 
-const hasStructural = (f: FormState): boolean =>
-    f.preset === 'full' || f.components.some(id => STRUCTURAL_IDS.has(id));
+// Доступные компоненты канала приходят из API (supported_components). I1 доступен всегда.
+// Всё остальное (включая произвольный набор из API, например в legacy-режиме) считается
+// по этому списку: UI ничего не скрывает сверх того, что сервер не поддерживает.
+interface ChannelSupport {
+    has: (id: ComponentId) => boolean;
+    relay: boolean;
+    structural: boolean;
+    all: boolean;
+    i1AndRelayOnly: boolean;
+    i1Only: boolean;
+    // Строка-ограничение без точки: «Доступны только I1 и релей» и т. п.
+    limits: string;
+    // Подсказка для отключённого компонента (кроме релея — у него своя, про SEN).
+    offTip: string;
+}
 
-// Лайт-режим: full и структурные компоненты нельзя ни показать выбранными, ни отправить.
-// «Полный» превращается в свой набор из четырёх локальных; custom теряет структурные.
-const lightForm = (f: FormState): FormState => {
-    if (!hasStructural(f)) return f;
-    const locals = f.components.filter(id => !STRUCTURAL_IDS.has(id));
+function supportFromComponents(raw: string[], channel = ''): ChannelSupport {
+    const ids = new Set<ComponentId>(['i1']);
+    for (const id of raw) {
+        if (COMPONENT_BY_ID[id as ComponentId]) ids.add(id as ComponentId);
+    }
+    const has = (id: ComponentId) => ids.has(id);
+    const relay = has('relay');
+    const structural = STRUCTURAL_COMPONENTS.some(c => has(c.id));
+    const all = COMPONENT_IDS.every(has);
+    const onlyCore = !structural && !has('endpoint') && !has('psk') && !has('device_key');
+    const i1AndRelayOnly = onlyCore && relay;
+    const i1Only = onlyCore && !relay;
+    const labels = COMPONENTS.filter(c => has(c.id)).map(c => c.label);
+    const limits = i1AndRelayOnly
+        ? 'Доступны только I1 и релей'
+        : i1Only
+            ? (channel && channel !== 'awg1'
+                ? 'Доступен только I1 — релей только на SEN-каналах'
+                : 'На awg1 доступен только I1 — релей работает только на SEN-каналах (sen0/sen1), ключи vpn:// не затрагиваются')
+            : `Доступны: ${labels.join(', ')}`;
+    const offTip = i1AndRelayOnly
+        ? 'В разработке: доступны только I1 и релей'
+        : i1Only
+            ? 'В разработке: доступен только I1'
+            : `В разработке: доступны ${labels.join(', ')}`;
+    return { has, relay, structural, all, i1AndRelayOnly, i1Only, limits, offTip };
+}
+
+// Пока ответа API нет, доступен только I1 (как и при пустом supported_components).
+const DEFAULT_SUPPORT = supportFromComponents([]);
+
+const presetComponents = (preset: Preset, support: ChannelSupport): ComponentId[] => {
+    if (preset === 'safe') return [...SAFE_COMPONENTS];
+    if (preset !== 'full') return [];
+    return COMPONENT_IDS.filter(id => support.has(id));
+};
+
+const normalizeRelayIds = (raw: unknown): number[] => {
+    if (!Array.isArray(raw)) return [];
+    const out: number[] = [];
+    for (const item of raw) {
+        const n = typeof item === 'number' ? item : Number(item);
+        if (Number.isInteger(n) && n > 0 && !out.includes(n)) out.push(n);
+    }
+    return out.sort((a, b) => a - b);
+};
+
+function normalizeRelayBind(raw: any): RelayBind | null {
+    if (!raw || typeof raw !== 'object') return null;
+    const kind = typeof raw.kind === 'string' ? raw.kind : '';
+    const listen = Number(raw.listen);
+    if (!kind || !Number.isFinite(listen)) return null;
+    const numOrNull = (v: unknown): number | null => {
+        if (v === null || v === undefined || v === '') return null;
+        const n = Number(v);
+        return Number.isFinite(n) ? n : null;
+    };
+    return {
+        kind,
+        listen,
+        server_id: numOrNull(raw.server_id),
+        slot: typeof raw.slot === 'string' ? raw.slot : null,
+        target_host: typeof raw.target_host === 'string' ? raw.target_host : null,
+        target_port: numOrNull(raw.target_port),
+    };
+}
+
+function normalizeRelay(raw: any): Relay | null {
+    const id = typeof raw?.id === 'number' ? raw.id : Number(raw?.id);
+    if (!Number.isInteger(id) || id <= 0) return null;
+    const name = typeof raw?.name === 'string' && raw.name.trim() ? raw.name : `#${id}`;
+    const binds = Array.isArray(raw?.binds)
+        ? raw.binds.map(normalizeRelayBind).filter((b: RelayBind | null): b is RelayBind => b !== null)
+        : [];
+    const routeError = typeof raw?.route_error === 'string' && raw.route_error.trim() ? raw.route_error : null;
+    return {
+        id,
+        name,
+        online: raw?.online === true,
+        pending: raw?.pending === true,
+        public_host: typeof raw?.public_host === 'string' ? raw.public_host : null,
+        route_error: routeError,
+        binds,
+    };
+}
+
+function normalizeEntrypoint(raw: any): NetEntrypoint | null {
+    const id = Number(raw?.id);
+    if (!Number.isInteger(id)) return null;
+    const port = Number(raw?.port);
+    const relayId = raw?.relay_id === null || raw?.relay_id === undefined ? null : Number(raw.relay_id);
+    return {
+        id,
+        slot: typeof raw?.slot === 'string' ? raw.slot : '',
+        kind: typeof raw?.kind === 'string' ? raw.kind : '',
+        host: typeof raw?.host === 'string' ? raw.host : '',
+        port: Number.isFinite(port) ? port : 0,
+        relay_id: Number.isInteger(relayId) ? relayId : null,
+        label: typeof raw?.label === 'string' ? raw.label.trim() : '',
+        state: typeof raw?.state === 'string' ? raw.state : '',
+    };
+}
+
+// host:port; IPv6-адрес в скобках, как в ссылках на точку входа.
+function endpointAddress(host: string, port: number): string {
+    const h = host.trim();
+    if (!h) return '';
+    if (port <= 0) return h;
+    return h.includes(':') && !h.startsWith('[') ? `[${h}]:${port}` : `${h}:${port}`;
+}
+
+function relayTargetsLabel(ids: number[], relays: Relay[]): string {
+    const list = normalizeRelayIds(ids);
+    if (list.length === 0) return 'Любой подходящий';
+    const names = list.map(id => relays.find(r => r.id === id)?.name || `#${id}`);
+    return `Чередуются: ${names.join(', ')}`;
+}
+
+// Порядок чередования набора: текущий релей первым, дальше остальные по id по кругу —
+// так же сервер выбирает следующую цель (следующий id, затем с начала списка).
+function relayCycle(ids: number[], currentId: number | null): number[] {
+    const list = normalizeRelayIds(ids);
+    if (currentId === null || !list.includes(currentId)) return list;
+    return [
+        currentId,
+        ...list.filter(id => id > currentId),
+        ...list.filter(id => id < currentId),
+    ];
+}
+
+// Форма под возможности канала: «Полный» без полного набора превращается в свой набор
+// из поддерживаемых компонентов, custom теряет всё, что канал не поддерживает.
+const channelForm = (f: FormState, support: ChannelSupport): FormState => {
+    const keep = (ids: ComponentId[]) => ids.filter(id => support.has(id));
+    if (f.preset === 'full' && !support.all) {
+        const comps = keep(presetComponents('full', support));
+        return { ...f, preset: 'custom', components: comps.length > 0 ? comps : [...SAFE_COMPONENTS] };
+    }
+    const comps = keep(f.components);
+    if (f.preset !== 'full' && comps.length === f.components.length) return f;
     return {
         ...f,
-        preset: 'custom',
-        components: locals.length > 0 ? locals : [...LOCAL_IDS],
+        preset: f.preset === 'full' ? 'custom' : f.preset,
+        components: comps.length > 0 ? comps : [...SAFE_COMPONENTS],
     };
 };
 
-const policyHasStructural = (p: Policy | null | undefined): boolean =>
-    !!p && (p.preset === 'full' || (p.components ?? []).some(id => STRUCTURAL_IDS.has(id as ComponentId)));
+const policyRawComponents = (p: Policy): ComponentId[] => {
+    if (p.preset === 'safe') return [...SAFE_COMPONENTS];
+    if (p.preset === 'full') return [...COMPONENT_IDS];
+    return (p.components ?? []).filter((id): id is ComponentId => !!COMPONENT_BY_ID[id as ComponentId]);
+};
 
-const formFromPolicy = (p: Policy | null | undefined): FormState => {
-    if (!p) return { ...DEFAULT_FORM, components: [...DEFAULT_FORM.components], days: [], hours: [] };
+// Компоненты сохранённой политики, которых нет в supported_components канала.
+const policyUnsupported = (p: Policy | null | undefined, support: ChannelSupport): ComponentId[] => {
+    if (!p) return [];
+    const out: ComponentId[] = [];
+    for (const id of policyRawComponents(p)) {
+        if (!support.has(id) && !out.includes(id)) out.push(id);
+    }
+    return out;
+};
+
+const policyHasRelay = (p: Policy | null | undefined): boolean =>
+    !!p && (p.preset === 'full' || (p.components ?? []).includes('relay'));
+
+const formFromPolicy = (p: Policy | null | undefined, support: ChannelSupport): FormState => {
+    if (!p) return { ...DEFAULT_FORM, components: [...DEFAULT_FORM.components], relayIds: [], days: [], hours: [] };
     const preset: Preset = p.preset === 'full' || p.preset === 'custom' ? p.preset : 'safe';
     const components = preset === 'custom'
         ? [...(p.components ?? [])]
-        : presetComponents(preset);
+        : presetComponents(preset, support);
     return {
         enabled: p.enabled !== false,
         preset,
         components,
+        relayIds: normalizeRelayIds(p.relay_ids),
         min: String(p.interval_min_hours || HOUR_MIN),
         max: String(p.interval_max_hours || HOUR_MAX),
         days: (p.days ?? []).filter(d => DAY_IDS.includes(d)),
@@ -335,6 +530,7 @@ const formSignature = (f: FormState): string => JSON.stringify({
     enabled: f.enabled,
     preset: f.preset,
     components: COMPONENT_IDS.filter(id => f.components.includes(id)),
+    relayIds: normalizeRelayIds(f.relayIds),
     min: f.min,
     max: f.max,
     days: DAY_IDS.filter(d => f.days.includes(d)),
@@ -342,11 +538,11 @@ const formSignature = (f: FormState): string => JSON.stringify({
     cohort: f.cohort,
 });
 
-function componentsForPayload(f: FormState, structuralEnabled: boolean): ComponentId[] {
+function componentsForPayload(f: FormState, support: ChannelSupport): ComponentId[] {
     const base = f.preset === 'custom'
         ? COMPONENT_IDS.filter(id => f.components.includes(id))
-        : presetComponents(f.preset);
-    return structuralEnabled ? base : base.filter(id => !STRUCTURAL_IDS.has(id));
+        : presetComponents(f.preset, support);
+    return base.filter(id => support.has(id));
 }
 
 interface FormContext {
@@ -355,7 +551,7 @@ interface FormContext {
     channel: string;
 }
 
-function validateForm(f: FormState, ctx: FormContext, structuralEnabled: boolean): FormErrors {
+function validateForm(f: FormState, ctx: FormContext, support: ChannelSupport): FormErrors {
     const errors: FormErrors = {};
     const min = Number(f.min);
     const max = Number(f.max);
@@ -373,10 +569,8 @@ function validateForm(f: FormState, ctx: FormContext, structuralEnabled: boolean
         errors.cohort = `Целое от ${COHORT_MIN} до ${COHORT_MAX}`;
     }
 
-    if (f.preset === 'custom' && componentsForPayload(f, structuralEnabled).length === 0) {
-        errors.components = structuralEnabled
-            ? 'Выберите хотя бы один компонент'
-            : 'Выберите хотя бы один локальный компонент';
+    if (f.preset === 'custom' && componentsForPayload(f, support).length === 0) {
+        errors.components = 'Выберите хотя бы один компонент';
     }
 
     if (ctx.scope !== 'global' && ctx.serverId === null) {
@@ -511,6 +705,17 @@ function cleanReason(text: unknown): string {
 
 function componentLabel(id: string): string {
     return COMPONENT_BY_ID[id as ComponentId]?.label ?? (id || '—');
+}
+
+// Причина блокировки может начинаться с имени компонента («psk: …») — рядом в списке
+// уже стоит подпись, поэтому префикс снимаем, чтобы не повторять его дважды.
+function cleanBlockReason(b: PlanBlock): string {
+    const text = cleanReason(b.reason);
+    if (!b.component) return text;
+    const prefix = `${b.component.toLowerCase()}:`;
+    if (!text.toLowerCase().startsWith(prefix)) return text;
+    const rest = text.slice(prefix.length).trim();
+    return rest ? rest.charAt(0).toUpperCase() + rest.slice(1) : text;
 }
 
 // 400 — битое тело, 404 — сервер, 409 — конфликт с причиной; run_id и
@@ -661,11 +866,12 @@ function Pill({ pressed, onClick, children, ariaLabel }: {
 // Заблокированный компонент нарисован выключенным (opacity), но остаётся фокусируемым:
 // так «В разработке» видно и с клавиатуры. Нативный disabled фокус не даёт, а его
 // подсказку часть браузеров не показывает вовсе. Клик гасим здесь же.
-function ComponentCheck({ id, checked, onToggle, disabled = false }: {
+function ComponentCheck({ id, checked, onToggle, disabled = false, disabledTip }: {
     id: ComponentId;
     checked: boolean;
     onToggle: (id: ComponentId) => void;
     disabled?: boolean;
+    disabledTip?: string;
 }) {
     const meta = COMPONENT_BY_ID[id];
     const descId = useId();
@@ -674,18 +880,18 @@ function ComponentCheck({ id, checked, onToggle, disabled = false }: {
             <label
                 className={`rot-check${disabled ? ' rot-check--disabled tip-wrap' : ''}`}
                 title={disabled ? undefined : meta.hint}
-                data-tip={disabled ? SOON_TIP : undefined}
+                data-tip={disabled ? disabledTip : undefined}
             >
                 <input
                     type="checkbox"
                     checked={checked}
                     aria-disabled={disabled || undefined}
-                    aria-describedby={disabled ? descId : undefined}
+                    aria-describedby={disabled && disabledTip ? descId : undefined}
                     onChange={() => { if (!disabled) onToggle(id); }}
                 />
                 <span>{meta.label}</span>
             </label>
-            {disabled && <span className="rot-sr" id={descId}>{SOON_TIP}. {meta.hint}</span>}
+            {disabled && disabledTip && <span className="rot-sr" id={descId}>{disabledTip}. {meta.hint}</span>}
         </>
     );
 }
@@ -956,8 +1162,8 @@ function WavesSlider({ value, onChange }: { value: number; onChange: (v: number)
 
 function PolicyCard({
     scope, hint, form, setForm, errors, saveError, dirty, saving, loading,
-    startBlocked, startError, startChecking, activeRunId, structuralEnabled, lightNotice,
-    rotationOn, onSave, onReset, onStart, onOpenRun,
+    startBlocked, startError, startChecking, activeRunId, support, savedRelay,
+    savedUnsupported, lightNotice, relays, rotationOn, onSave, onReset, onStart, onOpenRun, onOpenRelayTargets,
 }: {
     scope: Scope;
     hint: string;
@@ -972,27 +1178,33 @@ function PolicyCard({
     startError: string;
     startChecking: boolean;
     activeRunId: number | null;
-    structuralEnabled: boolean;
+    support: ChannelSupport;
+    savedRelay: boolean;
+    savedUnsupported: ComponentId[];
     lightNotice: boolean;
+    relays: Relay[];
     rotationOn: boolean;
     onSave: () => void;
     onReset: () => void;
     onStart: () => void;
     onOpenRun: (id: number) => void;
+    onOpenRelayTargets: () => void;
 }) {
     const id = useId();
     const [schedule, setSchedule] = useState(false);
     const min = clampInt(form.min, HOUR_MIN, HOUR_MAX);
     const max = Math.max(min, clampInt(form.max, HOUR_MIN, HOUR_MAX));
     const cohort = clampInt(form.cohort, COHORT_MIN, COHORT_MAX);
+    const relayBlocked = !support.relay && savedRelay;
+    const otherSavedUnsupported = savedUnsupported.filter(cid => cid !== 'relay');
     // I1 — операция всего канала: волны для него не имеют смысла.
     const i1Only = (() => {
-        const ids = componentsForPayload(form, structuralEnabled);
+        const ids = componentsForPayload(form, support);
         return ids.length === 1 && ids[0] === 'i1';
     })();
 
     const toggleComponent = (cid: ComponentId) => {
-        if (!structuralEnabled && STRUCTURAL_IDS.has(cid)) return;
+        if (!support.has(cid)) return;
         setForm(f => ({
             ...f,
             components: f.components.includes(cid)
@@ -1002,19 +1214,22 @@ function PolicyCard({
     };
 
     const choosePreset = (preset: Preset) => {
-        if (preset === 'full' && !structuralEnabled) return;
+        if (preset === 'full' && !support.all) return;
         setForm(f => ({
             ...f,
             preset,
             components: preset === 'custom' && f.components.length === 0
-                ? presetComponents(f.preset)
+                ? presetComponents(f.preset, support)
                 : f.components,
         }));
     };
 
     const presetOptions = PRESETS.map(p => {
-        const disabled = p.value === 'custom' || (p.value === 'full' && !structuralEnabled);
-        return { ...p, disabled, tip: disabled ? SOON_TIP : undefined };
+        const disabled = p.value === 'full' && !support.all;
+        const tip = disabled
+            ? `Полный набор недоступен: ${support.limits.charAt(0).toLowerCase()}${support.limits.slice(1)}.`
+            : undefined;
+        return { ...p, disabled, tip };
     });
 
     const toggleDay = (day: string) => setForm(f => ({
@@ -1070,7 +1285,7 @@ function PolicyCard({
                             {startBlocked.map((b, i) => (
                                 <li key={i}>
                                     {b.component && <b>{componentLabel(b.component)}</b>}
-                                    <span>{cleanReason(b.reason)}</span>
+                                    <span>{cleanBlockReason(b)}</span>
                                 </li>
                             ))}
                         </ul>
@@ -1104,15 +1319,27 @@ function PolicyCard({
                     ariaLabel="Набор компонентов"
                     className="rot-preset"
                 />
-                {structuralEnabled ? (
+                {support.all ? (
                     <Hint>{PRESET_HINT[form.preset]}</Hint>
                 ) : lightNotice ? (
-                    <p className="rot-warn" role="status">
-                        Структурная ротация и «Свой» в разработке: доступен только I1.
-                    </p>
+                    <p className="rot-warn" role="status">{support.limits}.</p>
                 ) : (
-                    <p className="rot-hint">
-                        Структурная ротация и «Свой» в разработке: доступен только I1.
+                    <p className="rot-hint">{support.limits}.</p>
+                )}
+
+                {relayBlocked && (
+                    <p className="rot-warn" role="status">
+                        В сохранённой политике есть «Релей», но на этом сервере он доступен только на SEN-каналах
+                        (sen0/sen1) — ключи vpn:// не затрагиваются. Запуск с релеем на awg1 будет заблокирован:
+                        уберите «Релей» из набора и сохраните политику.
+                    </p>
+                )}
+
+                {otherSavedUnsupported.length > 0 && (
+                    <p className="rot-warn" role="status">
+                        В сохранённой политике есть компоненты в разработке:{' '}
+                        {otherSavedUnsupported.map(componentLabel).join(', ')}. При сохранении они будут
+                        исключены, а запуск с ними будет заблокирован.
                     </p>
                 )}
 
@@ -1120,33 +1347,69 @@ function PolicyCard({
                     <div className="rot-comps">
                         <div className="rot-comp-group" role="group" aria-label="Меняются на месте">
                             <span className="rot-group-title">На месте</span>
-                            {LOCAL_COMPONENTS.map(c => (
+                            {LOCAL_COMPONENTS.map(c => c.id === 'relay' ? (
+                                <div key={c.id} className="rot-relay">
+                                    <div
+                                        className={`rot-check rot-check--relay${support.relay ? '' : ' rot-check--disabled tip-wrap'}`}
+                                        data-tip={support.relay ? undefined : RELAY_TIP}
+                                    >
+                                        <label className="rot-relay-main" title={support.relay ? c.hint : undefined}>
+                                            <input
+                                                type="checkbox"
+                                                checked={support.relay && form.components.includes(c.id)}
+                                                aria-disabled={!support.relay || undefined}
+                                                onChange={() => { if (support.relay) toggleComponent(c.id); }}
+                                            />
+                                            <span>{c.label}</span>
+                                        </label>
+                                        <button
+                                            type="button"
+                                            className="btn-icon rot-relay-gear"
+                                            aria-label="Релей: на что менять"
+                                            title={support.relay ? 'Релей: на что менять' : RELAY_TIP}
+                                            disabled={!support.relay}
+                                            onClick={onOpenRelayTargets}
+                                        >
+                                            <IcoSettings />
+                                        </button>
+                                    </div>
+                                    <span className="rot-relay-target">
+                                        {support.relay ? relayTargetsLabel(form.relayIds, relays) : 'Только на SEN-каналах'}
+                                    </span>
+                                </div>
+                            ) : (
                                 <ComponentCheck
                                     key={c.id}
                                     id={c.id}
-                                    checked={form.components.includes(c.id)}
+                                    checked={support.has(c.id) && form.components.includes(c.id)}
                                     onToggle={toggleComponent}
+                                    disabled={!support.has(c.id)}
+                                    disabledTip={support.offTip}
                                 />
                             ))}
                         </div>
                         <div className="rot-comp-group" role="group" aria-label="Через резервный канал">
                             <span
-                                className={`rot-group-title${!structuralEnabled ? ' tip-wrap' : ''}`}
-                                data-tip={!structuralEnabled ? SOON_TIP : undefined}
+                                className={`rot-group-title${!support.structural ? ' tip-wrap' : ''}`}
+                                data-tip={!support.structural ? support.limits : undefined}
                             >
-                                Через резервный канал{!structuralEnabled && ' · временно отключено'}
+                                Через резервный канал{!support.structural && ' · в разработке'}
                             </span>
                             {STRUCTURAL_COMPONENTS.map(c => (
                                 <ComponentCheck
                                     key={c.id}
                                     id={c.id}
-                                    checked={form.components.includes(c.id)}
+                                    checked={support.has(c.id) && form.components.includes(c.id)}
                                     onToggle={toggleComponent}
-                                    disabled={!structuralEnabled}
+                                    disabled={!support.has(c.id)}
+                                    disabledTip={support.offTip}
                                 />
                             ))}
                         </div>
                     </div>
+                )}
+                {form.preset === 'custom' && !support.relay && !relayBlocked && (
+                    <Hint>{RELAY_TIP}.</Hint>
                 )}
                 {errors.components && <ErrorLine>{errors.components}</ErrorLine>}
             </div>
@@ -1851,6 +2114,526 @@ function ConfirmRunDialog({ run, action, onCancel, onConfirm }: {
     );
 }
 
+// ── Кандидаты релея для канала ──────────────────────────────────────────────
+// Как rotationRelayCandidates на сервере: online-релей без ошибки маршрута, с
+// public_host и vpn-привязкой к серверу и активному каналу. Своей привязки может не
+// быть — тогда она наследуется у текущего published-релея (если точка входа — релей).
+
+const RELAY_BIND_SLOT_DEFAULT = 'awg1';
+
+const relayBindSlot = (b: RelayBind): string => (b.slot && b.slot.trim()) || RELAY_BIND_SLOT_DEFAULT;
+const relayListenOk = (n: number): boolean => Number.isInteger(n) && n >= 1 && n <= 65535;
+
+function relayChannelBind(relay: Relay | null | undefined, serverId: number | null, channel: string): RelayBind | null {
+    if (!relay || serverId === null || !channel) return null;
+    return relay.binds.find(b =>
+        b.kind === 'vpn' && b.server_id === serverId && relayBindSlot(b) === channel && relayListenOk(b.listen),
+    ) ?? null;
+}
+
+// Порт наследуемой привязки: тот же, если он свободен у цели, иначе следующий свободный.
+function inheritedRelayBind(target: Relay, source: RelayBind, serverId: number, channel: string): RelayBind | null {
+    const used = new Set(target.binds.map(b => b.listen));
+    let port = source.listen;
+    while (used.has(port)) port++;
+    if (!relayListenOk(port)) return null;
+    return {
+        kind: 'vpn',
+        listen: port,
+        server_id: serverId,
+        slot: channel,
+        target_host: source.target_host,
+        target_port: source.target_port,
+    };
+}
+
+type RelayChoice = {
+    state: 'current' | 'configured' | 'inherit' | 'unavailable';
+    label: string;
+    tone: ChipTone;
+    detail: string;
+    bind: RelayBind | null;
+    fromName?: string;
+};
+
+function describeRelayChoice(
+    relay: Relay,
+    opts: {
+        currentRelayId: number | null;
+        currentRelay: Relay | null;
+        sourceBind: RelayBind | null;
+        serverId: number | null;
+        channel: string;
+    },
+): RelayChoice {
+    const { currentRelayId, currentRelay, sourceBind, serverId, channel } = opts;
+    const own = relayChannelBind(relay, serverId, channel);
+    if (relay.id === currentRelayId) {
+        return { state: 'current', label: 'текущий', tone: 'neutral', detail: '', bind: own };
+    }
+    const host = (relay.public_host ?? '').trim();
+    if (!relay.online || relay.pending) {
+        return {
+            state: 'unavailable',
+            label: 'недоступен',
+            tone: 'neutral',
+            detail: relay.pending ? 'релей ещё не подключён' : 'offline',
+            bind: null,
+        };
+    }
+    if (!host) {
+        return { state: 'unavailable', label: 'недоступен', tone: 'neutral', detail: 'нет публичного адреса', bind: null };
+    }
+    if (relay.route_error) {
+        return { state: 'unavailable', label: 'недоступен', tone: 'neutral', detail: 'ошибка маршрута', bind: null };
+    }
+    if (own) {
+        return {
+            state: 'configured',
+            label: 'уже настроен',
+            tone: 'success',
+            detail: `своя привязка · порт ${own.listen}`,
+            bind: own,
+        };
+    }
+    if (sourceBind && currentRelay && serverId !== null && channel) {
+        const bind = inheritedRelayBind(relay, sourceBind, serverId, channel);
+        if (bind) {
+            const portNote = bind.listen === sourceBind.listen
+                ? `порт ${bind.listen}`
+                : `порт ${sourceBind.listen} занят → ${bind.listen}`;
+            return {
+                state: 'inherit',
+                label: 'наследует привязку',
+                tone: 'accent',
+                detail: `переедет с «${currentRelay.name}» · ${portNote}`,
+                bind,
+                fromName: currentRelay.name,
+            };
+        }
+    }
+    return {
+        state: 'unavailable',
+        label: 'недоступен',
+        tone: 'neutral',
+        detail: channel ? `нет привязки к каналу ${channel}` : 'нет привязки к каналу',
+        bind: null,
+    };
+}
+
+interface HopView {
+    name: string;
+    addr?: string;
+    note?: string;
+    muted?: boolean;
+    chip?: { text: string; tone: ChipTone; dot?: boolean };
+}
+
+// Карточка одной стороны перехода «старый релей → новый релей».
+function RelayHopCard({
+    title, titleId, view, loading, accent,
+}: {
+    title: string;
+    titleId: string;
+    view: HopView;
+    loading?: boolean;
+    accent?: boolean;
+}) {
+    return (
+        <section
+            className={`rot-hop-card${accent ? ' is-accent' : ''}${view.muted ? ' is-muted' : ''}`}
+            aria-labelledby={titleId}
+            aria-busy={loading ? true : undefined}
+        >
+            <div className="rot-hop-top">
+                <h3 className="rot-hop-label" id={titleId}>{title}</h3>
+                {!loading && view.chip && (
+                    <Chip tone={view.chip.tone} dot={view.chip.dot}>
+                        {view.chip.text}
+                    </Chip>
+                )}
+            </div>
+            {loading ? (
+                <div className="rot-hop-skeleton">
+                    <Skeleton height={16} width="70%" />
+                    <Skeleton height={14} width="90%" />
+                </div>
+            ) : (
+                <div className="rot-hop-body">
+                    <span className="rot-hop-name">{view.name}</span>
+                    {view.addr && <span className="rot-hop-addr">{view.addr}</span>}
+                    {view.note && <span className="rot-hop-note">{view.note}</span>}
+                </div>
+            )}
+        </section>
+    );
+}
+
+function RelayTargetsDialog({
+    relays, loading, error, selected, serverId, channel, entry, entryLoading, entryError,
+    currentRelayId, onReload, onCancel, onSave,
+}: {
+    relays: Relay[];
+    loading: boolean;
+    error: string;
+    selected: number[];
+    serverId: number | null;
+    // Активный канал сервера (sen0/sen1/awg1): по нему ищем привязку релея.
+    channel: string;
+    entry: NetEntrypoint | null;
+    entryLoading: boolean;
+    entryError: string;
+    // Текущий опубликованный релей канала; null — точка входа не релей (прямой адрес/DNAT/нет точки).
+    currentRelayId: number | null;
+    onReload: () => void;
+    onCancel: () => void;
+    onSave: (ids: number[]) => void;
+}) {
+    const titleId = useId();
+    const descId = useId();
+    const oldId = useId();
+    const newId = useId();
+    const listLabelId = useId();
+    const currentHintId = useId();
+    // Текущий релей всегда входит в набор чередующихся.
+    const [pick, setPick] = useState<number[]>(() => normalizeRelayIds(
+        currentRelayId !== null ? [...selected, currentRelayId] : selected,
+    ));
+    const loadedRef = useRef(false);
+
+    // Список релеев перечитываем при каждом открытии диалога.
+    useEffect(() => { onReload(); }, []);
+
+    // Текущий релей мог появиться уже после открытия диалога (точки входа догружались) —
+    // добавляем его в набор и не даём потерять.
+    useEffect(() => {
+        if (currentRelayId === null) return;
+        setPick(prev => (
+            prev.includes(currentRelayId)
+                ? prev
+                : normalizeRelayIds([...prev, currentRelayId])
+        ));
+    }, [currentRelayId]);
+
+    // Удалённые релеи убираем из выбора, когда список успешно загружен. Текущий
+    // релей оставляем, даже если в списке его не оказалось.
+    useEffect(() => {
+        if (loading) {
+            loadedRef.current = true;
+            return;
+        }
+        if (error || !loadedRef.current) return;
+        setPick(prev => {
+            const kept = prev.filter(id => id === currentRelayId || relays.some(r => r.id === id));
+            return normalizeRelayIds(
+                currentRelayId !== null && !kept.includes(currentRelayId)
+                    ? [...kept, currentRelayId]
+                    : kept,
+            );
+        });
+    }, [loading, error, relays, currentRelayId]);
+
+    const toggle = (id: number) => {
+        if (id === currentRelayId) return;
+        setPick(prev => (
+            prev.includes(id)
+                ? prev.filter(x => x !== id)
+                : normalizeRelayIds([...prev, id])
+        ));
+    };
+
+    const ordered = [...relays].sort((a, b) => a.id - b.id);
+    const relayName = (id: number): string => relays.find(r => r.id === id)?.name || `#${id}`;
+    const currentRelay = currentRelayId !== null ? relays.find(r => r.id === currentRelayId) ?? null : null;
+    const sourceBind = relayChannelBind(currentRelay, serverId, channel);
+    const choices = new Map<number, RelayChoice>();
+    for (const r of ordered) {
+        choices.set(r.id, describeRelayChoice(r, {
+            currentRelayId, currentRelay, sourceBind, serverId, channel,
+        }));
+    }
+    const isSuitable = (r: Relay): boolean => {
+        const st = choices.get(r.id)?.state;
+        return st === 'configured' || st === 'inherit';
+    };
+    const rotateAfterCurrent = (list: Relay[]): Relay[] => {
+        if (currentRelayId === null) return list;
+        const idx = list.findIndex(r => r.id > currentRelayId);
+        return idx >= 0 ? [...list.slice(idx), ...list.slice(0, idx)] : list;
+    };
+
+    // Набор чередующихся: текущий первым, затем остальные по кругу (по id).
+    const cycle = relayCycle(
+        currentRelayId !== null ? [...pick, currentRelayId] : pick,
+        currentRelayId,
+    );
+    const pickedOthers = pick.filter(id => id !== currentRelayId);
+    // Следующая цель — как её выберет сервер: только подходящие релеи, по кругу
+    // после текущего. Недоступные и без привязки в неё не попадают.
+    let nextList: Relay[];
+    if (currentRelayId !== null) {
+        nextList = rotateAfterCurrent(ordered.filter(r => pickedOthers.includes(r.id) && isSuitable(r)));
+    } else if (pick.length > 0) {
+        nextList = ordered.filter(r => pick.includes(r.id) && isSuitable(r));
+    } else {
+        nextList = ordered.filter(isSuitable);
+    }
+
+    // Левая карточка: что опубликовано на активном канале сервера сейчас.
+    let oldView: HopView;
+    if (serverId === null) {
+        oldView = { name: 'Сервер не выбран', note: 'Выберите сервер в шапке', muted: true };
+    } else if (!entry) {
+        oldView = {
+            name: 'Нет опубликованной точки входа',
+            note: entryError ? 'Не удалось проверить сервер' : undefined,
+            muted: true,
+        };
+    } else if (entry.kind === 'relay' && entry.relay_id !== null) {
+        const relay = relays.find(r => r.id === entry.relay_id);
+        oldView = {
+            name: relay?.name || entry.label || `#${entry.relay_id}`,
+            addr: endpointAddress(entry.host, entry.port),
+            chip: relay
+                ? { text: relay.online ? 'online' : 'offline', tone: relay.online ? 'success' : 'neutral', dot: true }
+                : undefined,
+            note: relay ? undefined : 'релей не найден в списке',
+        };
+    } else {
+        oldView = {
+            name: entry.label || 'Прямой адрес',
+            addr: endpointAddress(entry.host, entry.port),
+            chip: { text: 'не релей', tone: 'neutral' },
+            note: entry.kind === 'dnat' ? 'прямой адрес · DNAT' : 'прямой адрес',
+        };
+    }
+
+    // Правая карточка: следующая цель относительно текущего релея. Текущий в неё
+    // не попадает: он всегда в наборе, а переключаемся на остальных по кругу.
+    let newView: HopView;
+    const first = nextList[0] ?? null;
+    if (first) {
+        const info = choices.get(first.id);
+        const rest = nextList.length - 1;
+        const host = (first.public_host ?? '').trim();
+        const statusNote = info?.state === 'inherit'
+            ? `наследует привязку${info.fromName ? ` «${info.fromName}»` : ''} · порт ${info.bind?.listen ?? '—'}`
+            : info?.state === 'configured'
+                ? `своя привязка · порт ${info.bind?.listen ?? '—'}`
+                : undefined;
+        newView = {
+            name: first.name,
+            addr: host,
+            chip: { text: first.online ? 'online' : 'offline', tone: first.online ? 'success' : 'neutral', dot: true },
+            note: [statusNote, rest > 0 ? `и ещё ${rest}` : null].filter(Boolean).join(' · ') || undefined,
+        };
+    } else if (currentRelayId !== null && pickedOthers.length === 0) {
+        newView = {
+            name: 'Выберите ещё релей для чередования',
+            note: 'Текущий релей остаётся в наборе',
+            muted: true,
+        };
+    } else if (currentRelayId !== null) {
+        newView = {
+            name: 'Нет доступной цели',
+            note: 'Отмеченные релеи недоступны — выберите другой',
+            muted: true,
+        };
+    } else if (pick.length > 0) {
+        newView = {
+            name: 'Нет доступной цели',
+            note: 'Отмеченные релеи недоступны — выберите подходящий',
+            muted: true,
+        };
+    } else {
+        newView = {
+            name: 'Нет подходящего релея',
+            note: 'Нужен online-релей с публичным адресом и привязкой к каналу',
+            muted: true,
+        };
+    }
+
+    return (
+        <Dialog
+            onClose={onCancel}
+            labelledBy={titleId}
+            describedBy={descId}
+            className="rot-dialog rot-relay-dialog"
+        >
+            <h2 className="ui-dialog-title" id={titleId}>Релей: на что менять</h2>
+            <p className="ui-dialog-text" id={descId}>
+                Подходят online-релеи с публичным адресом. Если у релея нет своей привязки
+                к этому каналу, она переедет с текущего (порт сохранится, если свободен).
+                Другие каналы и привязки не переносятся. Старый релей остаётся резервным
+                маршрутом 24 ч, затем его привязка канала удаляется.
+            </p>
+
+            <div className="rot-hop" role="group" aria-label="Смена точки входа">
+                <RelayHopCard
+                    title="Старый релей"
+                    titleId={oldId}
+                    view={oldView}
+                    loading={serverId !== null && entryLoading && !entry}
+                />
+                <span className="rot-hop-arrow" role="img" aria-label="сменится на">
+                    <svg
+                        width="20"
+                        height="20"
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth="2"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                        aria-hidden="true"
+                    >
+                        <path d="M5 12h14" />
+                        <path d="M13 6l6 6-6 6" />
+                    </svg>
+                </span>
+                <RelayHopCard
+                    title="Новый релей"
+                    titleId={newId}
+                    view={newView}
+                    accent={nextList.length > 0}
+                />
+            </div>
+
+            <div className="rot-relay-sum" aria-live="polite">
+                <span className="rot-relay-sum-label">Чередуются:</span>
+                {cycle.length === 0 ? (
+                    <span className="rot-relay-sum-none">Любой подходящий</span>
+                ) : (
+                    <span className="rot-relay-sum-chain">
+                        {cycle.map((id, i) => {
+                            const isCurrent = id === currentRelayId;
+                            const unavailable = !isCurrent && choices.get(id)?.state === 'unavailable';
+                            return (
+                                <Fragment key={id}>
+                                    {i > 0 && (
+                                        <span className="rot-relay-sum-arrow" aria-hidden="true">→</span>
+                                    )}
+                                    <span className={`rot-relay-sum-item${isCurrent ? ' is-current' : ''}${unavailable ? ' is-unavailable' : ''}`}>
+                                        {relayName(id)}
+                                        {isCurrent && <> <span className="rot-relay-sum-tag">(текущий)</span></>}
+                                        {unavailable && <> <span className="rot-relay-sum-tag">(недоступен)</span></>}
+                                    </span>
+                                </Fragment>
+                            );
+                        })}
+                    </span>
+                )}
+            </div>
+
+            <div className="rot-relay-pick">
+                <div className="rot-relay-pick-head">
+                    <h3 className="rot-relay-pick-title" id={listLabelId}>Какие релеи чередуются</h3>
+                    <p className="ui-dialog-hint">
+                        {currentRelayId !== null
+                            ? 'Текущий релей входит в чередование всегда. Отметьте остальные подходящие — ротация будет переключать их по кругу; недоступные не выбираются.'
+                            : 'Отметьте подходящие релеи; пусто — ротация сама выберет подходящий online-релей; недоступные не выбираются.'}
+                    </p>
+                </div>
+
+                {currentRelayId !== null && (
+                    <span className="rot-sr" id={currentHintId}>
+                        Текущий релей входит в чередование всегда — снять его нельзя.
+                    </span>
+                )}
+
+                {error && <ErrorLine>Не удалось загрузить релеи: {error}</ErrorLine>}
+
+                {loading && ordered.length === 0 ? (
+                    <div className="rot-relay-loading" aria-hidden="true">
+                        <Skeleton height={56} />
+                        <Skeleton height={56} />
+                    </div>
+                ) : ordered.length === 0 ? (
+                    <p className="rot-hint">
+                        {error ? 'Список релеев недоступен.' : 'Релеев пока нет.'}
+                    </p>
+                ) : (
+                    <ul className="rot-relay-list" aria-labelledby={listLabelId}>
+                        {ordered.map(r => {
+                            const isCurrent = r.id === currentRelayId;
+                            const checked = isCurrent || pick.includes(r.id);
+                            const host = (r.public_host ?? '').trim();
+                            const info = choices.get(r.id);
+                            const unavailable = info?.state === 'unavailable';
+                            // Недоступный релей нельзя добавить, но уже отмеченный можно снять.
+                            const locked = isCurrent || (unavailable && !pick.includes(r.id));
+                            return (
+                                <li key={r.id}>
+                                    <label
+                                        className={`rot-relay-item${r.online ? '' : ' is-offline'}${isCurrent ? ' is-current' : ''}${unavailable ? ' is-unavailable' : ''}`}
+                                    >
+                                        <input
+                                            type="checkbox"
+                                            checked={checked}
+                                            aria-disabled={locked || undefined}
+                                            aria-describedby={isCurrent ? currentHintId : undefined}
+                                            onChange={() => { if (!locked) toggle(r.id); }}
+                                        />
+                                        <span className="rot-relay-item-main">
+                                            <span className="rot-relay-item-name">{r.name}</span>
+                                            <span className="rot-relay-item-host">
+                                                {host || 'Публичный адрес не задан'}
+                                            </span>
+                                            {!isCurrent && info?.detail && (
+                                                <span className="rot-relay-item-detail">{info.detail}</span>
+                                            )}
+                                        </span>
+                                        <span className="rot-relay-item-chips">
+                                            {isCurrent ? (
+                                                <Chip tone="neutral" className="rot-relay-current-chip">
+                                                    текущий
+                                                </Chip>
+                                            ) : info && (
+                                                <Chip tone={info.tone} className={`rot-relay-state-chip rot-relay-state-chip--${info.state}`}>
+                                                    {info.label}
+                                                </Chip>
+                                            )}
+                                            <Chip tone={r.online ? 'success' : 'neutral'} dot>
+                                                {r.online ? 'online' : 'offline'}
+                                            </Chip>
+                                        </span>
+                                    </label>
+                                </li>
+                            );
+                        })}
+                    </ul>
+                )}
+
+                {loading && ordered.length > 0 && (
+                    <p className="ui-dialog-hint" role="status">Обновляем список…</p>
+                )}
+                {error && (
+                    <div>
+                        <button type="button" className="btn btn--text" onClick={onReload}>
+                            <IcoRefresh /> Повторить
+                        </button>
+                    </div>
+                )}
+            </div>
+
+            <div className="ui-dialog-actions">
+                <button type="button" className="btn btn--text" onClick={onCancel}>
+                    Отмена
+                </button>
+                <button
+                    type="button"
+                    className="btn btn--primary"
+                    onClick={() => onSave(normalizeRelayIds(
+                        currentRelayId !== null ? [...pick, currentRelayId] : pick,
+                    ))}
+                >
+                    Сохранить
+                </button>
+            </div>
+        </Dialog>
+    );
+}
+
 // ── Экран ───────────────────────────────────────────────────────────────────
 
 export default function RotationPage({ token, showMsg }: PageProps) {
@@ -1861,6 +2644,15 @@ export default function RotationPage({ token, showMsg }: PageProps) {
     // с key=tab:serverId, поэтому локального выбора внутри страницы нет.
     const serverId = getServerId();
     const [servers, setServers] = useState<NetServer[]>([]);
+    const [relays, setRelays] = useState<Relay[]>([]);
+    const [relaysLoading, setRelaysLoading] = useState(false);
+    const [relaysError, setRelaysError] = useState('');
+    const [relayDialog, setRelayDialog] = useState(false);
+    // Точки входа сервера — из них берём опубликованную на активном канале.
+    const [entrypoints, setEntrypoints] = useState<NetEntrypoint[]>([]);
+    const [entryActiveSlot, setEntryActiveSlot] = useState('');
+    const [entryLoading, setEntryLoading] = useState(serverId !== null);
+    const [entryError, setEntryError] = useState('');
     const [baseLoaded, setBaseLoaded] = useState(false);
     const [baseLoading, setBaseLoading] = useState(true);
     const [baseError, setBaseError] = useState('');
@@ -1870,8 +2662,8 @@ export default function RotationPage({ token, showMsg }: PageProps) {
     const [rotError, setRotError] = useState('');
     const [reloadSeq, setReloadSeq] = useState(0);
 
-    const [form, setForm] = useState<FormState>(() => formFromPolicy(null));
-    const [baseline, setBaseline] = useState(() => formSignature(formFromPolicy(null)));
+    const [form, setForm] = useState<FormState>(() => formFromPolicy(null, DEFAULT_SUPPORT));
+    const [baseline, setBaseline] = useState(() => formSignature(formFromPolicy(null, DEFAULT_SUPPORT)));
     const [errors, setErrors] = useState<FormErrors>({});
     const [saveError, setSaveError] = useState('');
     const [saving, setSaving] = useState(false);
@@ -1922,9 +2714,58 @@ export default function RotationPage({ token, showMsg }: PageProps) {
         }
     };
 
+    const loadRelays = async () => {
+        setRelaysLoading(true);
+        setRelaysError('');
+        try {
+            const raw = await apiFetch('GET', '/ui/relays', token);
+            const list = Array.isArray(raw?.relays) ? raw.relays : [];
+            setRelays(list.map(normalizeRelay).filter((r: Relay | null): r is Relay => r !== null));
+        } catch (e) {
+            setRelaysError(apiError(e));
+        } finally {
+            setRelaysLoading(false);
+        }
+    };
+
+    const loadEntrypoints = async () => {
+        if (serverId === null) {
+            setEntrypoints([]);
+            setEntryActiveSlot('');
+            setEntryError('');
+            setEntryLoading(false);
+            return;
+        }
+        setEntryLoading(true);
+        setEntryError('');
+        try {
+            const raw = await apiFetch('GET', `/ui/networks/${serverId}`, token);
+            const list: NetEntrypoint[] = Array.isArray(raw?.entrypoints)
+                ? raw.entrypoints
+                    .map(normalizeEntrypoint)
+                    .filter((e: NetEntrypoint | null): e is NetEntrypoint => e !== null)
+                : [];
+            setEntrypoints(list);
+            setEntryActiveSlot(typeof raw?.active_slot === 'string' ? raw.active_slot : '');
+        } catch (e) {
+            setEntrypoints([]);
+            setEntryError(apiError(e));
+        } finally {
+            setEntryLoading(false);
+        }
+    };
+
     useEffect(() => {
         if (token) void loadBase();
     }, [token]);
+
+    useEffect(() => {
+        if (token) void loadRelays();
+    }, [token]);
+
+    useEffect(() => {
+        if (token) void loadEntrypoints();
+    }, [token, serverId]);
 
     // Сервер выбран в шапке; App перемонтирует вкладку при его смене, поэтому здесь
     // достаточно ключа по серверу для перезагрузки политики и истории.
@@ -1976,36 +2817,46 @@ export default function RotationPage({ token, showMsg }: PageProps) {
     const resolved = body?.resolved ?? null;
     const runs = body?.runs ?? [];
     const matched = policies ? policies[scope] ?? null : null;
-    // Пока данных нет — лайт по умолчанию; структурный режим только если сервер
-    // действительно прислал хотя бы один структурный компонент в supported.
-    const structuralEnabled = !!body && body.supported_components.some(isStructuralId);
-    const lightNotice = !structuralEnabled && policyHasStructural(matched);
+    // Доступность компонентов — из API (supported_components); I1 есть всегда.
+    const support = useMemo(
+        () => supportFromComponents(body?.supported_components ?? [], body?.channel ?? ''),
+        [body],
+    );
+    const savedUnsupported = policyUnsupported(matched, support);
+    const lightNotice = savedUnsupported.length > 0;
+    const savedRelay = policyHasRelay(matched) || policyHasRelay(resolved);
     const selectedServer = servers.find(s => s.server_id === serverId) ?? null;
     const activeSlot = selectedServer?.active_slot ?? '';
+    const entrySlot = activeSlot || entryActiveSlot;
+    const publishedEntry = entrypoints.find(e => e.slot === entrySlot && e.state === 'published') ?? null;
+    // Текущий опубликованный релей канала: он всегда входит в набор чередующихся.
+    // Нет published-точки или она прямая/DNAT — текущего релея нет.
+    const currentRelayId = publishedEntry?.kind === 'relay' && publishedEntry.relay_id != null
+        ? publishedEntry.relay_id
+        : null;
 
     // Заполнение формы сохранённой политикой — один раз на контекст (не затирает правки
     // при фоновом обновлении после действий с запусками).
     useEffect(() => {
         if (!pendingInit.current || rotLoading || rotError) return;
         if (!body) return;
-        const raw = formFromPolicy(matched);
-        const next = structuralEnabled ? raw : lightForm(raw);
+        const raw = formFromPolicy(matched, support);
+        const next = channelForm(raw, support);
         setForm(next);
         setBaseline(formSignature(next));
         setErrors({});
         setSaveError('');
         pendingInit.current = false;
-    }, [body, rotLoading, rotError, matched, rotationKey, structuralEnabled]);
+    }, [body, rotLoading, rotError, matched, rotationKey, support]);
 
-    // Если структурный режим выключился после загрузки (или политику поменяли),
-    // не оставляем в форме полный набор и структурные галочки.
+    // Если возможности канала изменились после загрузки, не оставляем в форме
+    // недоступные компоненты.
     useEffect(() => {
-        if (structuralEnabled) return;
         setForm(f => {
-            const next = lightForm(f);
+            const next = channelForm(f, support);
             return formSignature(next) === formSignature(f) ? f : next;
         });
-    }, [structuralEnabled]);
+    }, [support]);
 
     // Ошибки полей снимаются, как только оператор снова меняет форму.
     useEffect(() => {
@@ -2023,8 +2874,8 @@ export default function RotationPage({ token, showMsg }: PageProps) {
     };
 
     const resetToSaved = () => {
-        const raw = formFromPolicy(matched);
-        const next = structuralEnabled ? raw : lightForm(raw);
+        const raw = formFromPolicy(matched, support);
+        const next = channelForm(raw, support);
         setForm(next);
         setBaseline(formSignature(next));
         setErrors({});
@@ -2063,11 +2914,11 @@ export default function RotationPage({ token, showMsg }: PageProps) {
     };
 
     const save = async () => {
-        const source = structuralEnabled ? form : lightForm(form);
-        const components = componentsForPayload(source, structuralEnabled);
+        const source = channelForm(form, support);
+        const components = componentsForPayload(source, support);
         const i1Only = components.length === 1 && components[0] === 'i1';
         const checked = i1Only ? { ...source, cohort: '1' } : source;
-        const found = validateForm(checked, { scope, serverId, channel: '' }, structuralEnabled);
+        const found = validateForm(checked, { scope, serverId, channel: '' }, support);
         setErrors(found);
         if (Object.keys(found).length) return;
 
@@ -2080,6 +2931,9 @@ export default function RotationPage({ token, showMsg }: PageProps) {
             enabled: source.enabled,
             preset: source.preset,
             components,
+            relay_ids: support.relay && (form.components.includes('relay') || components.includes('relay'))
+                ? normalizeRelayIds(source.relayIds)
+                : [],
             interval_min_hours: Number(source.min),
             interval_max_hours: Number(source.max),
             days: DAY_IDS.filter(d => source.days.includes(d)),
@@ -2088,8 +2942,8 @@ export default function RotationPage({ token, showMsg }: PageProps) {
         };
         try {
             const saved = await apiFetch('PUT', '/ui/rotation/policy', token, payload) as Policy;
-            const raw = formFromPolicy(saved);
-            const next = structuralEnabled ? raw : lightForm(raw);
+            const raw = formFromPolicy(saved, support);
+            const next = channelForm(raw, support);
             setForm(next);
             setBaseline(formSignature(next));
             setSaveError('');
@@ -2351,13 +3205,17 @@ export default function RotationPage({ token, showMsg }: PageProps) {
                         startError={startError}
                         startChecking={startChecking}
                         activeRunId={activeRunId}
-                        structuralEnabled={structuralEnabled}
+                        support={support}
+                        savedRelay={savedRelay}
+                        savedUnsupported={savedUnsupported}
                         lightNotice={lightNotice}
+                        relays={relays}
                         rotationOn={rotationOn}
                         onSave={() => void save()}
                         onReset={resetToSaved}
                         onStart={() => void startPreview()}
                         onOpenRun={setRunFocus}
+                        onOpenRelayTargets={() => setRelayDialog(true)}
                     />
                 )}
 
@@ -2414,6 +3272,27 @@ export default function RotationPage({ token, showMsg }: PageProps) {
                         const { run, action } = confirm;
                         setConfirm(null);
                         void act(run, action);
+                    }}
+                />
+            )}
+
+            {relayDialog && (
+                <RelayTargetsDialog
+                    relays={relays}
+                    loading={relaysLoading}
+                    error={relaysError}
+                    selected={form.relayIds}
+                    serverId={serverId}
+                    channel={entrySlot}
+                    entry={publishedEntry}
+                    entryLoading={entryLoading}
+                    entryError={entryError}
+                    currentRelayId={currentRelayId}
+                    onReload={() => { void loadRelays(); void loadEntrypoints(); }}
+                    onCancel={() => setRelayDialog(false)}
+                    onSave={ids => {
+                        setForm(f => ({ ...f, relayIds: ids }));
+                        setRelayDialog(false);
                     }}
                 />
             )}

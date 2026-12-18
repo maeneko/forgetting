@@ -229,6 +229,29 @@ func decodeComponents(raw string) ([]rotation.Component, error) {
 	return components, nil
 }
 
+func encodeRelayIDs(ids []int64) (string, error) {
+	if ids == nil {
+		ids = []int64{}
+	}
+	raw, err := json.Marshal(ids)
+	if err != nil {
+		return "", fmt.Errorf("rotation_policy: relay_ids: %w", err)
+	}
+	return string(raw), nil
+}
+
+func decodeRelayIDs(raw string) ([]int64, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" || raw == "null" {
+		return nil, nil
+	}
+	var ids []int64
+	if err := json.Unmarshal([]byte(raw), &ids); err != nil {
+		return nil, fmt.Errorf("rotation_policy: relay_ids не JSON: %w", err)
+	}
+	return ids, nil
+}
+
 // rotationPolicyFromRow — строка БД → политика. Значения по умолчанию
 // (интервал, размер когорты) не подставляются: это делает rotation.Policy.
 func rotationPolicyFromRow(r *rotationPolicyRow) (*RotationPolicy, error) {
@@ -243,6 +266,10 @@ func rotationPolicyFromRow(r *rotationPolicyRow) (*RotationPolicy, error) {
 	if err != nil {
 		return nil, err
 	}
+	relayIDs, err := decodeRelayIDs(r.RelayIDs)
+	if err != nil {
+		return nil, fmt.Errorf("rotation_policy #%d: %w", r.ID, err)
+	}
 	days, hours, err := parseWindow(r.Window)
 	if err != nil {
 		return nil, fmt.Errorf("rotation_policy #%d: %w", r.ID, err)
@@ -256,6 +283,7 @@ func rotationPolicyFromRow(r *rotationPolicyRow) (*RotationPolicy, error) {
 		Enabled:     r.Enabled,
 		Preset:      inferPreset(components),
 		Components:  components,
+		RelayIDs:    relayIDs,
 		IntervalMin: durationFromSeconds(r.IntervalMin),
 		IntervalMax: durationFromSeconds(r.IntervalMax),
 		Days:        days,
@@ -307,6 +335,10 @@ func (s *Sub) savePolicy(p *RotationPolicy) error {
 	}
 	components := q.ResolvedComponents()
 	q.Components = components
+	relayIDs, err := encodeRelayIDs(q.RelayIDs)
+	if err != nil {
+		return err
+	}
 
 	nextAt := sql.NullInt64{}
 	if !q.NextAt.IsZero() {
@@ -317,6 +349,7 @@ func (s *Sub) savePolicy(p *RotationPolicy) error {
 		ScopeKind:   scopeKind,
 		ScopeID:     scopeID,
 		Components:  mustJSON(components),
+		RelayIDs:    relayIDs,
 		IntervalMin: int64(q.IntervalMin / time.Second),
 		IntervalMax: int64(q.IntervalMax / time.Second),
 		Window:      formatWindow(q),
@@ -373,6 +406,19 @@ func (s *Sub) loadPolicy(scopeKind string, scopeID int64) (*RotationPolicy, erro
 
 func (s *Sub) rotationPolicyByID(id int64) *rotationPolicyRow {
 	return scanRotationPolicy(s.a.db.QueryRow("SELECT "+rotationPolicyCols+" FROM rotation_policy WHERE id = ?", id))
+}
+
+// policyRelayIDs — выбранные в политике целевые релеи (пусто — любой подходящий).
+func (s *Sub) policyRelayIDs(id int64) []int64 {
+	row := s.rotationPolicyByID(id)
+	if row == nil {
+		return nil
+	}
+	ids, err := decodeRelayIDs(row.RelayIDs)
+	if err != nil {
+		return nil
+	}
+	return ids
 }
 
 // allPolicies — все политики, включая отключённые. Планировщик сам выбирает из
@@ -1198,6 +1244,10 @@ func (sc *RotationScheduler) Due(now time.Time) ([]RotationDue, error) {
 		if len(unsupportedIn(policy.Policy.ResolvedComponents(), supportedComponents(slot))) > 0 {
 			continue
 		}
+		if rotationNeeds(policy.Policy.ResolvedComponents(), rotation.CompRelay) &&
+			len(rotationRelayCandidates(sc.sub, serverID, slot, policy.Policy.RelayIDs)) == 0 {
+			continue
+		}
 		out = append(out, RotationDue{
 			ServerID: serverID,
 			Channel:  slot,
@@ -1324,6 +1374,11 @@ func (sc *RotationScheduler) Preview(now time.Time, serverID int64) (*RotationPr
 	}
 	if sc.migrationActive(serverID) {
 		out.Blocked = append(out.Blocked, RotationBlock{Reason: rotation.ErrMigrationActive.Error(), Cause: rotation.ErrMigrationActive})
+		return out, nil
+	}
+	if rotationNeeds(plan.Components, rotation.CompRelay) && len(rotationRelayCandidates(sc.sub, serverID, slot, p.RelayIDs)) == 0 {
+		err := relayNoCandidateErr(serverID, slot)
+		out.Blocked = append(out.Blocked, RotationBlock{Component: rotation.CompRelay, Reason: err.Error(), Cause: err})
 		return out, nil
 	}
 	if plan.HasStructural() {

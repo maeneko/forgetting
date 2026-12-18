@@ -41,6 +41,7 @@ type fakeRotationCtrl struct {
 	slots    map[string]*fakeRotationSlot
 	pskCalls []string // "slot/pub"
 	masking  []string // slot
+	clientEP []string // PUT /api/client-endpoint: endpoint
 	down     bool
 }
 
@@ -318,6 +319,13 @@ func (f *fakeRotationCtrl) ctrlFor(int) Ctrl {
 			f.pskCalls = append(f.pskCalls, slot+"/"+pub)
 			return &CtrlResp{Status: 200, Data: jsjson.Object{
 				{Key: "ip", Val: "10.9.0.2"}, {Key: "psk_key", Val: "NEWPSK"}}}, nil
+		case method == "PUT" && u.Path == "/api/client-endpoint":
+			o, _ := body.(jsjson.Object)
+			ep, _ := o.Get2("endpoint").(string)
+			f.clientEP = append(f.clientEP, ep)
+			return &CtrlResp{Status: 200, Data: jsjson.Object{
+				{Key: "endpoint", Val: ep}, {Key: "active", Val: true},
+				{Key: "reissue", Val: jsjson.Object{{Key: "total", Val: 0}, {Key: "reissued", Val: 0}}}}}, nil
 		case method == "POST" && u.Path == "/api/masking":
 			f.masking = append(f.masking, q.Get("slot"))
 			return &CtrlResp{Status: 200, Data: jsjson.Object{{Key: "i1", Val: "random"}}}, nil
@@ -345,6 +353,9 @@ const rotationApplyServer int64 = 1
 // на sen1 и awg1 и серверная политика psk+device_key.
 func newRotationApplyFixture(t *testing.T) (*App, *Sub, *fakeRotationCtrl) {
 	t.Helper()
+	// Прежние тесты применяют psk/device_key/endpoint/структурные: возвращаем
+	// старый набор компонентов; новые тесты по умолчанию выключают флаг сами.
+	t.Setenv("ROTATION_LEGACY_COMPONENTS", "on")
 	a, s, _, _ := newUsageTest(t, 2)
 	fake := newFakeRotationCtrl()
 	s.ctrlFor = fake.ctrlFor
@@ -404,39 +415,151 @@ func rotationStructuralOff(t *testing.T) {
 
 func TestRotationSupportedComponents(t *testing.T) {
 	rotationStructuralOn(t)
-	// awg1: psk, device_key, i1 и endpoint. Структурных нет — резервного канала тоже,
-	// даже при включённой структурной ротации.
+	t.Setenv("ROTATION_LEGACY_COMPONENTS", "off")
+	structural := []rotation.Component{
+		rotation.CompServerKey, rotation.CompListenPort, rotation.CompSubnet, rotation.CompIdentity,
+	}
+	// awg1: только i1. Релея и структурных нет — vpn:// не трогаем, резервного
+	// канала тоже нет даже при включённой структурной ротации.
 	awg := supportedComponents("awg1")
-	if !slices.Equal(awg, []rotation.Component{
-		rotation.CompPSK, rotation.CompDeviceKey, rotation.CompI1, rotation.CompEndpoint,
-	}) {
+	if !slices.Equal(awg, []rotation.Component{rotation.CompI1}) {
 		t.Fatalf("awg1: %v", awg)
 	}
-	for _, c := range []rotation.Component{
-		rotation.CompServerKey, rotation.CompListenPort, rotation.CompSubnet, rotation.CompIdentity,
-	} {
+	for _, c := range append([]rotation.Component{
+		rotation.CompRelay, rotation.CompPSK, rotation.CompDeviceKey, rotation.CompEndpoint,
+	}, structural...) {
 		if !slices.Contains(unsupportedComponents("awg1"), c) {
 			t.Errorf("%s не указан неподдерживаемым на awg1", c)
 		}
 	}
-	// SEN: всё, включая i1 (ctrl /api/masking?slot=) и структурные через резерв.
-	sen := supportedComponents("sen0")
-	want := []rotation.Component{
-		rotation.CompPSK, rotation.CompDeviceKey, rotation.CompI1, rotation.CompEndpoint,
-		rotation.CompServerKey, rotation.CompListenPort, rotation.CompSubnet, rotation.CompIdentity,
-	}
-	if !slices.Equal(sen, want) {
-		t.Fatalf("sen0: %v", sen)
-	}
-	if got := unsupportedComponents("sen0"); len(got) != 0 {
-		t.Fatalf("sen0 неподдерживаемые: %v", got)
+	if reason := unsupportedReason(rotation.CompRelay, "awg1"); !strings.Contains(reason, "awg1") || !strings.Contains(reason, "SEN") {
+		t.Errorf("relay на awg1: причина %q", reason)
 	}
 	for _, c := range []rotation.Component{
-		rotation.CompServerKey, rotation.CompListenPort, rotation.CompSubnet, rotation.CompIdentity,
+		rotation.CompPSK, rotation.CompDeviceKey, rotation.CompEndpoint,
 	} {
+		if reason := unsupportedReason(c, "awg1"); !strings.Contains(reason, "в разработке") || !strings.Contains(reason, "I1") || !strings.Contains(reason, "релей") {
+			t.Errorf("%s на awg1: причина %q", c, reason)
+		}
+	}
+	// SEN: только i1 и relay (релей по-прежнему только SEN).
+	sen := supportedComponents("sen0")
+	if !slices.Equal(sen, []rotation.Component{rotation.CompI1, rotation.CompRelay}) {
+		t.Fatalf("sen0: %v", sen)
+	}
+	for _, c := range append([]rotation.Component{
+		rotation.CompPSK, rotation.CompDeviceKey, rotation.CompEndpoint,
+	}, structural...) {
+		if !slices.Contains(unsupportedComponents("sen0"), c) {
+			t.Errorf("%s не указан неподдерживаемым на sen0", c)
+		}
+		if reason := unsupportedReason(c, "sen0"); !strings.Contains(reason, "в разработке") || !strings.Contains(reason, "I1") || !strings.Contains(reason, "релей") {
+			t.Errorf("%s на sen0: причина %q", c, reason)
+		}
+	}
+	if slices.Contains(unsupportedComponents("sen0"), rotation.CompRelay) {
+		t.Fatal("relay на sen0 попал в неподдерживаемые")
+	}
+	for _, c := range structural {
 		if reason := unsupportedReason(c, "awg1"); !strings.Contains(reason, "awg1") {
 			t.Errorf("%s на awg1: причина %q", c, reason)
 		}
+	}
+}
+
+// Скрытый флаг ROTATION_LEGACY_COMPONENTS=on возвращает прежний набор компонентов.
+func TestRotationLegacyComponentsEnv(t *testing.T) {
+	rotationStructuralOn(t)
+	t.Setenv("ROTATION_LEGACY_COMPONENTS", "on")
+	if got := supportedComponents("awg1"); !slices.Equal(got, []rotation.Component{
+		rotation.CompPSK, rotation.CompDeviceKey, rotation.CompI1, rotation.CompEndpoint,
+	}) {
+		t.Fatalf("awg1 при legacy: %v", got)
+	}
+	if got := supportedComponents("sen0"); !slices.Equal(got, []rotation.Component{
+		rotation.CompPSK, rotation.CompDeviceKey, rotation.CompI1, rotation.CompEndpoint, rotation.CompRelay,
+		rotation.CompServerKey, rotation.CompListenPort, rotation.CompSubnet, rotation.CompIdentity,
+	}) {
+		t.Fatalf("sen0 при legacy: %v", got)
+	}
+	if got := unsupportedComponents("sen0"); len(got) != 0 {
+		t.Fatalf("sen0 неподдерживаемые при legacy: %v", got)
+	}
+
+	rotationStructuralOff(t)
+	if got := supportedComponents("sen0"); !slices.Equal(got, []rotation.Component{
+		rotation.CompPSK, rotation.CompDeviceKey, rotation.CompI1, rotation.CompEndpoint, rotation.CompRelay,
+	}) {
+		t.Fatalf("sen0 в лайт-режиме при legacy: %v", got)
+	}
+	reason := unsupportedReason(rotation.CompServerKey, "sen0")
+	if !strings.Contains(reason, "ROTATION_STRUCTURAL") {
+		t.Fatalf("server_key на sen0 при legacy: причина %q", reason)
+	}
+}
+
+// По умолчанию политики с отключёнными компонентами блокируются: Preview и Start
+// дают UnsupportedComponentsError, HTTP-старт — 409 с unsupported_components.
+func TestRotationDefaultBlocksDisabledComponents(t *testing.T) {
+	now := time.Date(2026, time.March, 2, 12, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		check rotation.Component
+		comps []rotation.Component
+	}{
+		{rotation.CompPSK, []rotation.Component{rotation.CompPSK}},
+		{rotation.CompEndpoint, []rotation.Component{rotation.CompEndpoint}},
+		{rotation.CompDeviceKey, []rotation.Component{rotation.CompDeviceKey}},
+		{rotation.CompServerKey, []rotation.Component{rotation.CompServerKey}},
+		{rotation.CompListenPort, []rotation.Component{rotation.CompListenPort}},
+		{rotation.CompSubnet, []rotation.Component{rotation.CompSubnet}},
+		{rotation.CompIdentity, []rotation.Component{
+			rotation.CompServerKey, rotation.CompListenPort, rotation.CompSubnet, rotation.CompIdentity}},
+	} {
+		c := tc.check
+		t.Run(string(c), func(t *testing.T) {
+			a, s, _ := newRotationApplyFixture(t)
+			t.Setenv("ROTATION_LEGACY_COMPONENTS", "off")
+			rotationSetComponents(t, s, tc.comps)
+			sc := rotationTestScheduler(s)
+
+			preview, err := sc.Preview(now, rotationApplyServer)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if preview.WouldStart() {
+				t.Fatalf("%s: план прошёл по умолчанию: %+v", c, preview.Blocked)
+			}
+			blockedByUnsupported := false
+			for _, b := range preview.Blocked {
+				var unsup *UnsupportedComponentsError
+				if errors.As(b.Cause, &unsup) && slices.Contains(unsup.Components, c) {
+					blockedByUnsupported = true
+					break
+				}
+			}
+			if !blockedByUnsupported {
+				t.Fatalf("%s: причина блокировки не UnsupportedComponentsError(%s): %+v", c, c, preview.Blocked)
+			}
+			if !slices.Contains(preview.Unsupported, c) {
+				t.Errorf("%s не указан неподдерживаемым в Preview: %v", c, preview.Unsupported)
+			}
+
+			var unsup *UnsupportedComponentsError
+			if _, _, err := sc.Start(now, rotationApplyServer); !errors.As(err, &unsup) || !slices.Contains(unsup.Components, c) {
+				t.Fatalf("%s: Start: %v, ожидали UnsupportedComponentsError(%s)", c, err, c)
+			}
+			if runs, _ := s.listServerRuns(rotationApplyServer, 0); len(runs) != 0 {
+				t.Fatalf("%s: запуск создан для отключённого компонента: %+v", c, runs)
+			}
+
+			code, out := rotationCall(t, a.routes(), "POST", "/ui/rotation/start", a.sign(), `{"server_id":1}`)
+			if code != 409 {
+				t.Fatalf("%s: HTTP-старт: %d %v", c, code, out)
+			}
+			if bad := arr(field(out, "unsupported_components")); !rotationListHas(bad, string(c)) {
+				t.Fatalf("%s: unsupported_components = %v", c, bad)
+			}
+		})
 	}
 }
 
@@ -460,12 +583,14 @@ func TestRotationStructuralEnabledValues(t *testing.T) {
 // блокируется, а расписание их не запускает.
 func TestRotationStructuralLiteMode(t *testing.T) {
 	rotationStructuralOff(t)
+	s, _, sc := newRotationFixture(t)
+	t.Setenv("ROTATION_LEGACY_COMPONENTS", "off")
 	structural := []rotation.Component{
 		rotation.CompServerKey, rotation.CompListenPort, rotation.CompSubnet, rotation.CompIdentity,
 	}
 
 	if got := supportedComponents("sen0"); !slices.Equal(got, []rotation.Component{
-		rotation.CompPSK, rotation.CompDeviceKey, rotation.CompI1, rotation.CompEndpoint,
+		rotation.CompI1, rotation.CompRelay,
 	}) {
 		t.Fatalf("sen0 в лайт-режиме: %v", got)
 	}
@@ -475,16 +600,15 @@ func TestRotationStructuralLiteMode(t *testing.T) {
 			t.Errorf("%s не указан неподдерживаемым на sen0", c)
 		}
 		reason := unsupportedReason(c, "sen0")
-		if !strings.Contains(reason, "ROTATION_STRUCTURAL") {
-			t.Errorf("%s на sen0: причина %q без ROTATION_STRUCTURAL", c, reason)
+		if !strings.Contains(reason, "в разработке") || !strings.Contains(reason, "I1") || !strings.Contains(reason, "релей") {
+			t.Errorf("%s на sen0: причина %q", c, reason)
 		}
 	}
-	// На awg1 причина прежняя — про резервный канал, а не про лайт-режим.
+	// На awg1 причина прежняя — про резервный канал.
 	if reason := unsupportedReason(rotation.CompServerKey, "awg1"); !strings.Contains(reason, "awg1") {
 		t.Errorf("server_key на awg1: причина %q", reason)
 	}
 
-	s, _, sc := newRotationFixture(t)
 	now := time.Date(2026, time.March, 2, 12, 0, 0, 0, time.UTC)
 	p := &RotationPolicy{ScopeID: rotationTestServer, Policy: rotation.Policy{
 		Scope: rotation.ScopeServer, Enabled: true, Preset: rotation.PresetFull,

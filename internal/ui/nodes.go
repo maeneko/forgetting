@@ -215,16 +215,18 @@ type deleteVeto struct {
 }
 
 type Nodes struct {
-	a        *App
-	port     int
-	local    bool
-	tls      *tls.Config
-	pin      []byte
-	mu       sync.Mutex
-	conns    map[int64]*nodeConn
-	health   map[int64]*health
-	state    map[int64]*nodeState
-	failHits map[string]*rateEntry
+	a      *App
+	port   int
+	local  bool
+	tls    *tls.Config
+	pin    []byte
+	mu     sync.Mutex
+	conns  map[int64]*nodeConn
+	health map[int64]*health
+	state  map[int64]*nodeState
+	// relaySend — подмена отправки кадра релею в тестах (nil — запись в websocket).
+	relaySend func(id int64, udp, tcp string) error
+	failHits  map[string]*rateEntry
 	// noBatch — нода со старым агентом не понимает req_batch; запоминаем, чтобы
 	// не ждать таймаут на каждом запросе. Сбрасывается при новом подключении.
 	noBatch map[int64]bool
@@ -1581,7 +1583,7 @@ func (n *Nodes) List() []serverInfo {
 			name = h.Server
 		}
 		si := serverInfo{ID: 0, Name: name, Local: true, Online: h != nil, Version: orNil(n.a.version), Health: h,
-			GenOutdated: n.genOutdated(0)}
+			GenOutdated: n.genOutdated(0), CanUpdate: selfUpdateAvailable()}
 		if s := st[0]; s.lastError != "" {
 			si.LastError = s.lastError
 		}
@@ -1618,13 +1620,26 @@ func (n *Nodes) relayRows() []*nodeRow {
 	return out
 }
 
+// relayRouteError — причина, по которой последний пуш маршрутов релея не прошёл проверку.
+func (n *Nodes) relayRouteError(id int64) string {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if st := n.state[id]; st != nil {
+		return st.routeError
+	}
+	return ""
+}
+
 // RelayList — список релеев для GET /ui/relays (статус соединения агента — как у серверов).
+// can_update — онлайн-агент релея умеет обновлять себя по WSS (та же capability "update").
 func (n *Nodes) RelayList() []jsjson.Object {
 	n.mu.Lock()
 	online := map[int64]bool{}
+	canUpdate := map[int64]bool{}
 	routeErrs := map[int64]string{}
-	for id := range n.conns {
+	for id, c := range n.conns {
 		online[id] = true
+		canUpdate[id] = c.hasCap("update")
 	}
 	for id, st := range n.state {
 		if st != nil && st.routeError != "" {
@@ -1643,7 +1658,7 @@ func (n *Nodes) RelayList() []jsjson.Object {
 			{Key: "pending", Val: !r.Pub.Valid}, {Key: "last_seen", Val: nullInt(r.LastSeen)},
 			{Key: "version", Val: nullStr(r.Version)},
 			{Key: "public_host", Val: nullStr(r.PublicHost)}, {Key: "observed_host", Val: nullStr(r.ObservedHost)},
-			{Key: "route_error", Val: routeErr},
+			{Key: "route_error", Val: routeErr}, {Key: "can_update", Val: canUpdate[r.ID]},
 		})
 	}
 	return out
@@ -1662,7 +1677,7 @@ type serverInfo struct {
 	Health      *health
 	Outdated    bool // старше MinNodeVersion: хаб её не подключает, пока не обновят
 	GenOutdated bool // AmneziaWG ниже MinAwgGen: панель управляет только чтением и /awg/upgrade
-	CanUpdate   bool // агент онлайн и умеет обновлять версию по WSS
+	CanUpdate   bool // агент онлайн и умеет обновлять версию по WSS; у локального #0 — доступно обновление панели
 }
 
 func (s serverInfo) json() jsjson.Object {
@@ -1748,22 +1763,23 @@ func (n *Nodes) router() *Router {
 		if row == nil {
 			return c.Error(404, "Не найден")
 		}
-		if row.isRelay() {
-			return c.Error(400, "Релей нельзя обновить по сети — обновите его вручную (install.sh → «Обновить»)")
-		}
 		n.mu.Lock()
 		conn := n.conns[id]
 		n.mu.Unlock()
+		offlineMsg, unsupportedMsg := "Сервер не в сети", "Агент этой ноды не поддерживает обновление по сети — обновите ноду вручную (install.sh → «Обновить»)"
+		if row.isRelay() {
+			offlineMsg, unsupportedMsg = "Релей не в сети", "Агент этого релея не поддерживает обновление по сети — обновите релей вручную (install.sh → «Обновить»)"
+		}
 		if conn == nil {
-			return c.Error(409, "Сервер не в сети")
+			return c.Error(409, offlineMsg)
 		}
 		if !conn.hasCap("update") {
-			return c.Error(409, "Агент этой ноды не поддерживает обновление по сети — обновите ноду вручную (install.sh → «Обновить»)")
+			return c.Error(409, unsupportedMsg)
 		}
 		conn.mu.Lock()
 		if conn.closed {
 			conn.mu.Unlock()
-			return c.Error(409, "Сервер не в сети")
+			return c.Error(409, offlineMsg)
 		}
 		conn.seq++
 		rid := conn.seq

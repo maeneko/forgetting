@@ -42,7 +42,7 @@ import (
 // NULL — прежнее вычисление из профиля/SUB_HOST), а нода помнит подтверждённый публичный
 // адрес (nodes.public_host) и последний IP подключения агента (nodes.observed_host).
 // Колонки nullable, добавляются ADD COLUMN.
-const schemaCurrent = 9
+const schemaCurrent = 10
 
 const schemaVersionKey = "schema_version"
 
@@ -162,6 +162,7 @@ CREATE TABLE IF NOT EXISTS rotation_policy (
     scope_kind   TEXT    NOT NULL,
     scope_id     INTEGER NOT NULL DEFAULT 0,
     components   TEXT    NOT NULL DEFAULT '[]',
+    relay_ids    TEXT    NOT NULL DEFAULT '[]',
     interval_min INTEGER NOT NULL DEFAULT 0,
     interval_max INTEGER NOT NULL DEFAULT 0,
     window       TEXT    NOT NULL DEFAULT '',
@@ -321,6 +322,9 @@ func (s *Sub) migrateSchema() error {
 			return err
 		}
 		if err := migrateV9(tx); err != nil {
+			return err
+		}
+		if err := migrateV10(tx); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(`INSERT INTO sub_meta (key, value) VALUES (?, ?)
@@ -516,6 +520,15 @@ func migrateV8(tx *sql.Tx) error {
 // migrateV9 — колонки v9: внешняя цель у привязки релея и публичный/наблюдаемый адрес
 // ноды. Старые строки получают NULL; повторный запуск безопасен. Таблицы nodes может ещё
 // не быть (Sub в тестах/до newNodes) — тогда её колонки добавит newNodes при создании.
+func migrateV10(tx *sql.Tx) error {
+	if !hasColumn(tx, "rotation_policy", "relay_ids") {
+		if _, err := tx.Exec("ALTER TABLE rotation_policy ADD COLUMN relay_ids TEXT NOT NULL DEFAULT '[]'"); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func migrateV9(tx *sql.Tx) error {
 	if !hasColumn(tx, "relay_binds", "target_host") {
 		if _, err := tx.Exec("ALTER TABLE relay_binds ADD COLUMN target_host TEXT"); err != nil {
@@ -1460,6 +1473,7 @@ type rotationPolicyRow struct {
 	ScopeKind   string
 	ScopeID     int64
 	Components  string
+	RelayIDs    string
 	IntervalMin int64
 	IntervalMax int64
 	Window      string
@@ -1469,13 +1483,13 @@ type rotationPolicyRow struct {
 	NextAt      sql.NullInt64
 }
 
-const rotationPolicyCols = "id, scope_kind, scope_id, components, interval_min, interval_max, window, " +
+const rotationPolicyCols = "id, scope_kind, scope_id, components, relay_ids, interval_min, interval_max, window, " +
 	"cohort_total, cohort_index, enabled, next_at"
 
 func scanRotationPolicy(row interface{ Scan(...any) error }) *rotationPolicyRow {
 	p := &rotationPolicyRow{}
 	var enabled int64
-	if row.Scan(&p.ID, &p.ScopeKind, &p.ScopeID, &p.Components, &p.IntervalMin, &p.IntervalMax, &p.Window,
+	if row.Scan(&p.ID, &p.ScopeKind, &p.ScopeID, &p.Components, &p.RelayIDs, &p.IntervalMin, &p.IntervalMax, &p.Window,
 		&p.CohortTotal, &p.CohortIndex, &enabled, &p.NextAt) != nil {
 		return nil
 	}
@@ -1500,6 +1514,12 @@ func (s *Sub) saveRotationPolicy(p *rotationPolicyRow) error {
 	if !validJSONText(p.Components) {
 		return fmt.Errorf("rotation_policy: components не JSON")
 	}
+	if p.RelayIDs == "" {
+		p.RelayIDs = "[]"
+	}
+	if !validJSONText(p.RelayIDs) {
+		return fmt.Errorf("rotation_policy: relay_ids не JSON")
+	}
 	if p.IntervalMin < 0 || p.IntervalMax < 0 || (p.IntervalMax > 0 && p.IntervalMin > p.IntervalMax) {
 		return fmt.Errorf("rotation_policy: интервал %d–%d", p.IntervalMin, p.IntervalMax)
 	}
@@ -1513,13 +1533,13 @@ func (s *Sub) saveRotationPolicy(p *rotationPolicyRow) error {
 	if p.Enabled {
 		enabled = 1
 	}
-	if _, err := s.a.db.Exec(`INSERT INTO rotation_policy (scope_kind, scope_id, components, interval_min, interval_max,
-        window, cohort_total, cohort_index, enabled, next_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        ON CONFLICT(scope_kind, scope_id) DO UPDATE SET components = excluded.components,
+	if _, err := s.a.db.Exec(`INSERT INTO rotation_policy (scope_kind, scope_id, components, relay_ids, interval_min, interval_max,
+        window, cohort_total, cohort_index, enabled, next_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(scope_kind, scope_id) DO UPDATE SET components = excluded.components, relay_ids = excluded.relay_ids,
             interval_min = excluded.interval_min, interval_max = excluded.interval_max, window = excluded.window,
             cohort_total = excluded.cohort_total, cohort_index = excluded.cohort_index,
             enabled = excluded.enabled, next_at = excluded.next_at`,
-		p.ScopeKind, p.ScopeID, p.Components, p.IntervalMin, p.IntervalMax, p.Window,
+		p.ScopeKind, p.ScopeID, p.Components, p.RelayIDs, p.IntervalMin, p.IntervalMax, p.Window,
 		p.CohortTotal, p.CohortIndex, enabled, p.NextAt); err != nil {
 		return err
 	}

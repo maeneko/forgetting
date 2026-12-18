@@ -57,7 +57,7 @@ func permanent(format string, args ...any) error {
 func rotationAllComponents() []rotation.Component {
 	return []rotation.Component{
 		rotation.CompPSK, rotation.CompDeviceKey, rotation.CompI1,
-		rotation.CompEndpoint, rotation.CompServerKey, rotation.CompListenPort,
+		rotation.CompEndpoint, rotation.CompRelay, rotation.CompServerKey, rotation.CompListenPort,
 		rotation.CompSubnet, rotation.CompIdentity,
 	}
 }
@@ -74,21 +74,45 @@ func rotationStructuralEnabled() bool {
 	}
 }
 
-// supportedComponents — что панель умеет применить на канале. psk, device_key, i1 и
-// endpoint доступны везде (POST /api/masking?slot= умеет и SEN). Структурные
-// компоненты возможны только на SEN и только при явно включённой структурной ротации:
-// на awg1 нет резервного канала, а в лайт-режиме (ROTATION_STRUCTURAL=off) структурные
-// выключены и на SEN.
+// rotationLegacyComponentsEnabled — скрытый флаг возврата прежнего набора
+// компонентов: ROTATION_LEGACY_COMPONENTS=1|true|yes|on включает psk, device_key,
+// endpoint и (на SEN при ROTATION_STRUCTURAL=on) структурные. По умолчанию
+// выключен: в ротации доступны только I1 и relay.
+func rotationLegacyComponentsEnabled() bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv("ROTATION_LEGACY_COMPONENTS"))) {
+	case "1", "true", "yes", "on":
+		return true
+	default:
+		return false
+	}
+}
+
+// supportedComponents — что панель умеет применить на канале. По умолчанию в
+// ротации включены только i1 и relay: relay — только на SEN-каналах (sen0/sen1),
+// на awg1 он не поддерживается и vpn:// не трогает. Остальные компоненты (psk,
+// device_key, endpoint и структурные server_key/listen_port/subnet/identity)
+// временно отключены на любом канале. Прежний набор возвращает скрытый флаг
+// ROTATION_LEGACY_COMPONENTS=on: psk, device_key, i1 и endpoint везде, relay на
+// SEN, структурные на SEN при ROTATION_STRUCTURAL=on.
 func supportedComponents(activeSlot string) []rotation.Component {
-	out := []rotation.Component{
-		rotation.CompPSK, rotation.CompDeviceKey, rotation.CompI1, rotation.CompEndpoint,
-	}
-	if !rotationStructuralEnabled() {
-		return out
-	}
 	slot := activeSlot
 	if _, err := normSlot(slot); err != nil || slot == "" {
 		slot = slotDefault
+	}
+	if !rotationLegacyComponentsEnabled() {
+		if slot == slotDefault {
+			return []rotation.Component{rotation.CompI1}
+		}
+		return []rotation.Component{rotation.CompI1, rotation.CompRelay}
+	}
+	out := []rotation.Component{
+		rotation.CompPSK, rotation.CompDeviceKey, rotation.CompI1, rotation.CompEndpoint,
+	}
+	if slot != slotDefault {
+		out = append(out, rotation.CompRelay)
+	}
+	if !rotationStructuralEnabled() {
+		return out
 	}
 	if slot != slotDefault {
 		out = append(out, rotation.CompServerKey, rotation.CompListenPort,
@@ -119,7 +143,33 @@ func unsupportedIn(components, supported []rotation.Component) []rotation.Compon
 
 // unsupportedReason — понятная причина отказа для конкретного компонента.
 func unsupportedReason(c rotation.Component, slot string) string {
+	if rotationLegacyComponentsEnabled() {
+		return legacyUnsupportedReason(c, slot)
+	}
 	switch c {
+	case rotation.CompRelay:
+		if slot == "" || slot == slotDefault {
+			return "relay не поддерживается на awg1: переключение релея доступно только на SEN-каналах (sen0/sen1)"
+		}
+		return fmt.Sprintf("%s не поддерживается", c)
+	case rotation.CompServerKey, rotation.CompListenPort, rotation.CompSubnet, rotation.CompIdentity:
+		if slot == "" || slot == slotDefault {
+			return fmt.Sprintf("%s не поддерживается на awg1: структурная ротация идёт только через резервный SEN-канал", c)
+		}
+		return fmt.Sprintf("%s в разработке: в ротации доступны только I1 и релей", c)
+	default:
+		return fmt.Sprintf("%s в разработке: в ротации доступны только I1 и релей", c)
+	}
+}
+
+// legacyUnsupportedReason — прежние причины отказа при ROTATION_LEGACY_COMPONENTS=on.
+func legacyUnsupportedReason(c rotation.Component, slot string) string {
+	switch c {
+	case rotation.CompRelay:
+		if slot == "" || slot == slotDefault {
+			return "relay не поддерживается на awg1: переключение релея доступно только на SEN-каналах (sen0/sen1)"
+		}
+		return fmt.Sprintf("%s не поддерживается", c)
 	case rotation.CompServerKey, rotation.CompListenPort, rotation.CompSubnet, rotation.CompIdentity:
 		if slot == slotDefault {
 			return fmt.Sprintf("%s не поддерживается на awg1: структурная ротация идёт только через резервный SEN-канал", c)
@@ -148,6 +198,10 @@ type Applier interface {
 	ApplyI1(ctx context.Context, serverID int64, slot string) error
 	// ApplyEndpoint назначает когорте опубликованную точку входа канала.
 	ApplyEndpoint(ctx context.Context, serverID int64, slot string, devices []int64) error
+	// ApplyRelay переключает опубликованную точку входа SEN-канала на другой подходящий
+	// релей (своя привязка или наследование одной привязки старого релея); старый
+	// остаётся draining, все active-пиры переводятся на новую точку.
+	ApplyRelay(ctx context.Context, serverID int64, slot string, devices []int64, targets []int64) error
 	// ApplyPSK ставит psk_pending когорте и сводит сервер одним проходом.
 	ApplyPSK(ctx context.Context, serverID int64, slot string, devices []int64) error
 	// ApplyDeviceKey просит устройства прислать новый ключ.
@@ -986,6 +1040,8 @@ func rotationNotes(run *RotationRun) []string {
 			out = append(out, "i1 — операция канала: смена маскировки затронула всех клиентов "+run.Slot)
 		case rotation.CompEndpoint:
 			out = append(out, "endpoint — операция когорты: адрес берётся из опубликованной точки входа канала, остальные устройства не меняются")
+		case rotation.CompRelay:
+			out = append(out, "relay — опубликованная точка входа SEN-канала переключена на другой релей, старый оставлен draining на 24 ч; на новую точку переведены все активные устройства канала")
 		case rotation.CompPSK:
 			out = append(out, "psk необратим: старый ключ не сохраняется, офлайн-клиент получит новый из подписки при следующем контакте")
 		}
