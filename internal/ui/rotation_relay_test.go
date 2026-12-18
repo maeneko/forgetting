@@ -586,6 +586,89 @@ func TestRotationWorkerRelaySwitchesAndConfirms(t *testing.T) {
 	}
 }
 
+// Релей требует подтверждения рукопожатием устройств когорты, как endpoint:
+// без handshake запуск остаётся running с applied-устройствами, а после handshake
+// (в том числе вместе с i1) завершается ok.
+func TestRotationWorkerRelayRequiresHandshake(t *testing.T) {
+	a, s, fake := newRotationApplyFixture(t)
+	rotationTestRelayEntrypoint(t, s, 101, "Релей A", "198.51.100.20", 51821)
+	rotationTestRelay(t, a, 101, "Релей A", "198.51.100.20", rotationApplyServer, "sen1", 51821)
+	rotationTestRelay(t, a, 102, "Релей B", "198.51.100.21", rotationApplyServer, "sen1", 51822)
+	rotationSetComponents(t, s, []rotation.Component{rotation.CompI1, rotation.CompRelay})
+
+	sc := rotationTestScheduler(s)
+	start := nowFn()
+	_, run, err := sc.Start(start, rotationApplyServer)
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	if err := rotationPass(s, run.ID, start); err != nil {
+		t.Fatalf("rotationPass: %v", err)
+	}
+	got := rotationRunState(t, s, run.ID)
+	if got.State != rotationRunRunning || got.Result != "" {
+		t.Fatalf("i1+relay без handshake завершился: %+v", got)
+	}
+	for _, d := range rotationDevicesOf(t, s, run.ID) {
+		if d.State != runDeviceApplied {
+			t.Errorf("устройство %d: %s, ожидали applied", d.DeviceID, d.State)
+		}
+	}
+	if ep := rotationTestPublishedEp(t, s, "sen1"); ep == nil || ep.RelayID.Int64 != 102 {
+		t.Fatalf("опубликован не релей B: %+v", ep)
+	}
+
+	handshake := start.Unix() + 300
+	for id := int64(1); id <= 5; id++ {
+		fake.setPeer("sen1", "PUB"+string(rune('0'+id)), handshake)
+	}
+	if err := rotationPass(s, run.ID, start.Add(time.Minute)); err != nil {
+		t.Fatalf("rotationPass после handshake: %v", err)
+	}
+	got = rotationRunState(t, s, run.ID)
+	if got.State != rotationRunDone || got.Result != runOK {
+		t.Fatalf("i1+relay после handshake: %+v", got)
+	}
+	for _, d := range rotationDevicesOf(t, s, run.ID) {
+		if d.State != runDeviceConfirmed {
+			t.Errorf("устройство %d: %s, ожидали confirmed", d.DeviceID, d.State)
+		}
+	}
+}
+
+// Пауза до прохода: запуск не применяет ни i1, ни релей и остаётся paused.
+func TestRotationWorkerPausedDoesNotApply(t *testing.T) {
+	a, s, _ := newRotationApplyFixture(t)
+	oldID := rotationTestRelayEntrypoint(t, s, 101, "Релей A", "198.51.100.20", 51821)
+	rotationTestRelay(t, a, 101, "Релей A", "198.51.100.20", rotationApplyServer, "sen1", 51821)
+	rotationTestRelay(t, a, 102, "Релей B", "198.51.100.21", rotationApplyServer, "sen1", 51822)
+	rotationSetComponents(t, s, []rotation.Component{rotation.CompI1, rotation.CompRelay})
+
+	sc := rotationTestScheduler(s)
+	start := nowFn()
+	_, run, err := sc.Start(start, rotationApplyServer)
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	if err := sc.Pause(run.ID); err != nil {
+		t.Fatalf("Pause: %v", err)
+	}
+	if err := rotationPass(s, run.ID, start); err != nil {
+		t.Fatalf("rotationPass: %v", err)
+	}
+	if got := rotationRunState(t, s, run.ID); got.State != rotationRunPaused || got.Result != "" {
+		t.Fatalf("paused-запуск изменился: %+v", got)
+	}
+	if ep := rotationTestPublishedEp(t, s, "sen1"); ep == nil || ep.ID != oldID || ep.RelayID.Int64 != 101 {
+		t.Fatalf("опубликованная точка входа изменилась на паузе: %+v", ep)
+	}
+	for _, d := range rotationDevicesOf(t, s, run.ID) {
+		if d.State != runDevicePending {
+			t.Errorf("устройство %d применено на паузе: %s", d.DeviceID, d.State)
+		}
+	}
+}
+
 func TestRotationRelayTargetsFilter(t *testing.T) {
 	a, s, _ := newRotationApplyFixture(t)
 	applier := NewRotationApplier(s)

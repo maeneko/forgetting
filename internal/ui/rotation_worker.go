@@ -14,7 +14,7 @@ package ui
 // рестарта панели активный канал уже target, поэтому switch пропускается.
 //
 // Горутин внутри прохода нет: Run — один обход устройств, как MigrationRunner.Run.
-// Фоновую часть держит реестр по (App, run): тикер раз в минуту продолжает
+// Фоновую часть держит реестр по (App, run): тикер раз в 15 секунд продолжает
 // незавершённые запуски и запускает те, у которых наступил next_at. Sweep при старте
 // панели продолжает running после перезапуска, поэтому запуск не зависает навсегда.
 
@@ -31,7 +31,7 @@ import (
 )
 
 // rotationTick — период фонового прохода: догоняющий запуск и подтверждения.
-const rotationTick = 60 * time.Second
+const rotationTick = 15 * time.Second
 
 // ── Реестр проходов ─────────────────────────────────────────────────────────
 
@@ -123,16 +123,21 @@ func (a *App) cancelRotationWorker(runID int64) bool {
 
 // ── Фон: одобренный запуск и продолжение ─────────────────────────────────────
 
-// startRotationScheduler запускает фоновую часть панели: sweep сразу и раз в минуту.
+// rotationAutoStartEnabled — разрешён ли автозапуск ротации по расписанию.
+// По умолчанию выключен (ROTATION_SCHEDULER=off): политика не должна сама менять
+// каналы и ключи. Ручные запуски и их подтверждения работают и без него.
+func rotationAutoStartEnabled() bool {
+	return strings.ToLower(strings.TrimSpace(envOr("ROTATION_SCHEDULER", "off"))) == "on"
+}
+
+// startRotationScheduler запускает фоновую часть панели: sweep сразу и раз в 15 секунд.
 // Зовётся из App.Run вместе с остальными фоновыми циклами.
 //
-// По умолчанию планировщик выключен (ROTATION_SCHEDULER=off): ротация — новая
-// функция, и до явного включения она не должна менять каналы и ключи сама.
+// Тикер работает всегда (если ротация включена): незавершённые ручные запуски должны
+// доходить до подтверждения handshake и дедлайна 24 ч даже при выключенном
+// ROTATION_SCHEDULER. Автозапуск новых запусков по next_at — только при нём.
 func (a *App) startRotationScheduler() {
 	if a == nil || a.sub == nil {
-		return
-	}
-	if strings.ToLower(strings.TrimSpace(envOr("ROTATION_SCHEDULER", "off"))) != "on" {
 		return
 	}
 	go func() {
@@ -169,6 +174,10 @@ func (a *App) sweepRotation() {
 		}
 	}
 
+	// Автозапуск по расписанию — только при явно включённом планировщике.
+	if !rotationAutoStartEnabled() {
+		return
+	}
 	sc := NewRotationScheduler(a.sub)
 	due, err := sc.Due(nowFn())
 	if err != nil {
@@ -259,6 +268,23 @@ func (r *RotationRunner) Run(ctx context.Context, runID int64) error {
 		}
 	}
 
+	// stopped — проход остановлен паузой/прерыванием/отменой контекста: применять
+	// следующие компоненты нельзя, даже если отмена пришла между шагами.
+	stopped := func() bool {
+		if ctx.Err() != nil {
+			return true
+		}
+		cur, err := r.store.runByID(runID)
+		if err != nil {
+			return true
+		}
+		switch cur.State {
+		case rotationRunPaused, rotationRunAborted, rotationRunSkipped, rotationRunDone, rotationRunFailed:
+			return true
+		}
+		return false
+	}
+
 	// ── Резервный канал ────────────────────────────────────────────────────
 	// Структурный запуск применяется уже на целевом канале: сначала (идемпотентно)
 	// готовим резерв, затем один раз переключаемся. После рестарта панели активный
@@ -270,13 +296,16 @@ func (r *RotationRunner) Run(ctx context.Context, runID int64) error {
 			cause := permanent("структурный запуск #%d без целевого канала", runID)
 			return r.failApply(runID, pendingDeviceIDs(devices), cause, at)
 		}
-		if err := ctx.Err(); err != nil {
-			return err
+		if stopped() {
+			return nil
 		}
 		if err := r.applier.PrepareReserve(ctx, serverID, target, comps); err != nil {
 			return r.failApply(runID, pendingDeviceIDs(devices), err, at)
 		}
 		if r.store.activeSlot(serverID) != target {
+			if stopped() {
+				return nil
+			}
 			if err := r.applier.SwitchActive(ctx, serverID, run.Slot, target); err != nil {
 				return r.failApply(runID, pendingDeviceIDs(devices), err, at)
 			}
@@ -288,32 +317,32 @@ func (r *RotationRunner) Run(ctx context.Context, runID int64) error {
 	ids := pendingDeviceIDs(devices)
 	var applyErr error
 	if len(ids) > 0 && hasI1 {
-		if err := ctx.Err(); err != nil {
-			return err
+		if stopped() {
+			return nil
 		}
 		if err := r.applier.ApplyI1(ctx, serverID, applySlot); err != nil {
 			applyErr = err
 		}
 	}
 	if len(ids) > 0 && applyErr == nil && hasRelay {
-		if err := ctx.Err(); err != nil {
-			return err
+		if stopped() {
+			return nil
 		}
 		if err := r.applier.ApplyRelay(ctx, serverID, applySlot, ids, r.store.policyRelayIDs(run.PolicyID)); err != nil {
 			applyErr = err
 		}
 	}
 	if len(ids) > 0 && applyErr == nil && hasEndpoint {
-		if err := ctx.Err(); err != nil {
-			return err
+		if stopped() {
+			return nil
 		}
 		if err := r.applier.ApplyEndpoint(ctx, serverID, applySlot, ids); err != nil {
 			applyErr = err
 		}
 	}
 	if len(ids) > 0 && applyErr == nil && hasPSK {
-		if err := ctx.Err(); err != nil {
-			return err
+		if stopped() {
+			return nil
 		}
 		// Батч: один UPDATE и один reconcile на когорту.
 		if err := r.applier.ApplyPSK(ctx, serverID, applySlot, ids); err != nil {
@@ -321,8 +350,8 @@ func (r *RotationRunner) Run(ctx context.Context, runID int64) error {
 		}
 	}
 	if len(ids) > 0 && applyErr == nil && hasDeviceKey {
-		if err := ctx.Err(); err != nil {
-			return err
+		if stopped() {
+			return nil
 		}
 		if err := r.applier.ApplyDeviceKey(ctx, serverID, applySlot, ids); err != nil {
 			applyErr = err
@@ -330,6 +359,9 @@ func (r *RotationRunner) Run(ctx context.Context, runID int64) error {
 	}
 	if len(ids) > 0 {
 		if applyErr != nil {
+			if ctx.Err() != nil || stopped() {
+				return nil // пауза/отмена: не помечаем устройства ошибкой
+			}
 			if err := r.applyFailure(runID, ids, applyErr, at); err != nil {
 				return err
 			}

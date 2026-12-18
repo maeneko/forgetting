@@ -234,6 +234,47 @@ func (c cancelAfterPSK) ApplyPSK(ctx context.Context, serverID int64, slot strin
 	return nil
 }
 
+// Ручной запуск с ожиданием handshake продолжается фоновым sweep даже при выключенном
+// ROTATION_SCHEDULER (автозапуск по расписанию при этом не включается).
+func TestRotationSweepContinuesUnfinishedWithoutScheduler(t *testing.T) {
+	t.Setenv("ROTATION_SCHEDULER", "off")
+	_, s, fake := newRotationApplyFixture(t)
+	rotationSetComponents(t, s, []rotation.Component{rotation.CompPSK})
+	sc := rotationTestScheduler(s)
+
+	start := nowFn()
+	_, run, err := sc.Start(start, rotationApplyServer)
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	if err := rotationPass(s, run.ID, start); err != nil {
+		t.Fatalf("rotationPass: %v", err)
+	}
+	if got := rotationRunState(t, s, run.ID); got.State != rotationRunRunning || got.Result != "" {
+		t.Fatalf("без handshake запуск завершился: %+v", got)
+	}
+
+	// Клиенты подключились: фоновый sweep должен сам довести запуск до ok.
+	handshake := start.Unix() + 300
+	for id := int64(1); id <= 5; id++ {
+		fake.setPeer("sen1", "PUB"+string(rune('0'+id)), handshake)
+	}
+	a := s.a
+	a.sweepRotation()
+
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		got := rotationRunState(t, s, run.ID)
+		if got.State == rotationRunDone && got.Result == runOK {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("sweep не довёл ручной запуск до ok: %+v", got)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
 func TestRotationWorkerAbortKeepsAppliedAndNoOK(t *testing.T) {
 	_, s, _ := newRotationApplyFixture(t)
 	rotationSetComponents(t, s, []rotation.Component{rotation.CompPSK})

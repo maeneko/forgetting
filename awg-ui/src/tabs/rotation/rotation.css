@@ -1012,9 +1012,12 @@ LICENSE file in the root directory of this source tree.
     font-variant-numeric: tabular-nums;
 }
 
+/* Сегменты всегда в DOM: нулевой счёт схлопывается до нулевой ширины, а не
+   исчезает рывком и не сдвигает соседей. Зазор — margin-left, поэтому пустой
+   сегмент не оставляет после себя щели. Заполнение рисуют только завершённые
+   состояния; «ждут» и «применено» — прозрачный is-track в конце полосы. */
 .rot-bar {
     display: flex;
-    gap: 3px;
     height: 12px;
     padding: 2px;
     border-radius: var(--radius-pill);
@@ -1023,8 +1026,26 @@ LICENSE file in the root directory of this source tree.
 }
 .rot-bar-seg {
     display: block;
+    flex: 0 1 0;
     min-width: 3px;
+    margin-left: 3px;
     border-radius: var(--radius-pill);
+    transition: flex-grow var(--motion-base) var(--ease-standard),
+                min-width var(--motion-base) var(--ease-standard),
+                margin-left var(--motion-base) var(--ease-standard);
+}
+.rot-bar-seg:first-child,
+.rot-bar-seg.is-first { margin-left: 0; }
+.rot-bar-seg.is-empty {
+    flex-grow: 0;
+    min-width: 0;
+    margin-left: 0;
+}
+.rot-bar-seg.is-track {
+    min-width: 0;
+    margin-left: 0;
+    border-radius: 0;
+    background: transparent;
 }
 .rot-bar-seg.is-ok      { background: var(--success-dot); }
 .rot-bar-seg.is-applied { background: var(--primary); }

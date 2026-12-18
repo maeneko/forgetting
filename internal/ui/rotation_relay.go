@@ -299,6 +299,14 @@ func (r *RotationApplier) ApplyRelay(ctx context.Context, serverID int64, slot s
 	if err := n.sendRelay(c.RelayID, udpNew, tcpNew); err != nil {
 		return transient(fmt.Errorf("relay: маршруты релея «%s» (#%d) не отправлены: %v", c.Name, c.RelayID, err))
 	}
+	// Пока пушили маршруты, запуск могли поставить на паузу/прервать: не коммитим
+	// переключение и возвращаем цели её прежние маршруты.
+	if err := ctx.Err(); err != nil {
+		if udpOld, tcpOld, _, rerr := n.relayRoutesForBinds(c.targetBinds); rerr == nil {
+			_ = n.sendRelay(c.RelayID, udpOld, tcpOld)
+		}
+		return err
+	}
 
 	nowUnix := r.now().Unix()
 	err = r.store.a.tx(func(tx *sql.Tx) error {

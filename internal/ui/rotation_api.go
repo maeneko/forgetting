@@ -771,20 +771,27 @@ func (a *App) rotationRunAction(action string) handler {
 		var err error
 		switch action {
 		case "pause":
-			// Останавливаем текущий проход: он не должен продолжать применять после паузы.
-			a.cancelRotationWorker(id)
+			// Сначала фиксируем паузу в БД, затем отменяем проход: worker проверяет
+			// состояние запуска перед каждым применением и не продолжит после паузы.
 			err = scheduler.Pause(id)
+			if err == nil {
+				a.cancelRotationWorker(id)
+			}
 		case "resume":
 			err = scheduler.Resume(id)
 			if err == nil {
 				a.launchRotationWorker(id)
 			}
 		case "skip":
-			a.cancelRotationWorker(id)
 			err = scheduler.Skip(id)
+			if err == nil {
+				a.cancelRotationWorker(id)
+			}
 		case "abort":
-			a.cancelRotationWorker(id)
 			err = scheduler.Abort(id)
+			if err == nil {
+				a.cancelRotationWorker(id)
+			}
 		default:
 			return c.Error(500, "Internal server error")
 		}

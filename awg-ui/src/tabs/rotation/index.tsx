@@ -930,17 +930,34 @@ function RunStateChips({ run }: { run: Run }) {
     );
 }
 
+// Заполнение полосы — только завершённые состояния устройств. «Ждут» и «применено» —
+// ещё не подтверждённый рукопожатием хвост: они занимают незаполненную часть трека,
+// поэтому полоса не двигается на промежуточном applied, а растёт по мере подтверждений.
+const RUN_BAR_DONE = new Set<keyof RunProgress>(['confirmed', 'timeout', 'failed']);
+
 function RunBar({ progress, side = false }: { progress: RunProgress; side?: boolean }) {
     const label = COUNTERS.map(c => `${c.label}: ${progress[c.key]}`).join(', ')
         + `, всего: ${progress.total}`;
+    const total = Math.max(0, Number(progress.total) || 0);
+    const countOf = (key: keyof RunProgress) => Math.max(0, Number(progress[key]) || 0);
+    const done = COUNTERS.filter(c => RUN_BAR_DONE.has(c.key));
+    const rest = COUNTERS.filter(c => !RUN_BAR_DONE.has(c.key));
+    const doneCounts = done.map(c => countOf(c.key));
+    const first = doneCounts.findIndex(n => n > 0);
     return (
         <div className={`rot-bar${side ? ' rot-bar--side' : ''}`} role="img" aria-label={label}>
-            {progress.total > 0 && COUNTERS.map(c => {
-                const n = progress[c.key];
-                return n > 0
-                    ? <span key={c.key} className={`rot-bar-seg is-${c.tone}`} style={{ flexGrow: n }} />
-                    : null;
-            })}
+            {total > 0 && (
+                <>
+                    {done.map((c, i) => {
+                        const n = doneCounts[i];
+                        const cls = `rot-bar-seg is-${c.tone}${n > 0 ? '' : ' is-empty'}${i === first ? ' is-first' : ''}`;
+                        return <span key={c.key} className={cls} style={{ flexGrow: n }} />;
+                    })}
+                    {rest.map(c => (
+                        <span key={c.key} className="rot-bar-seg is-track" style={{ flexGrow: countOf(c.key) }} />
+                    ))}
+                </>
+            )}
         </div>
     );
 }

@@ -36,7 +36,24 @@
 
   <div class="card">
     <div class="rel-head">
-      <span class="badge latest">v0.6.4 · актуальная версия</span>
+      <span class="badge latest">v0.6.4.1 · актуальная версия</span>
+      <span class="rel-date">18 декабря 2026</span>
+    </div>
+    <div class="rel-head">
+      <span class="badge tonal">Ротация: подтверждение релея и проверка запусков</span>
+    </div>
+    <ul>
+      <li><span class="dot ok"></span><span>Переключение релея в ротации подтверждается рукопожатием устройств на новом адресе — как и смена точки входа; без рукопожатия запуск не завершается</span></li>
+      <li><span class="dot"></span><span>Незавершённые запуски ротации проверяются каждые 15 секунд даже при выключенном автозапуске; автозапуск по расписанию по-прежнему работает только при <code>ROTATION_SCHEDULER=on</code></span></li>
+      <li><span class="dot"></span><span>Пауза, пропуск и отмена запуска применяются сразу: состояние меняется в БД, фоновый воркер останавливается без ошибок, а при отмене релея возвращаются прежние маршруты</span></li>
+      <li><span class="dot"></span><span>Прогресс-бар волны ротации плавно заполняется только по завершённым условиям (подтверждено, таймаут, ошибка), а не по факту применения</span></li>
+    </ul>
+    <div class="rel-tags"><span class="chip">ротация</span><span class="chip">релеи</span><span class="chip">ui</span></div>
+  </div>
+
+  <div class="card">
+    <div class="rel-head">
+      <span class="badge hot">v0.6.4</span>
       <span class="rel-date">18 декабря 2026</span>
     </div>
     <div class="rel-head">
