@@ -1,8 +1,0 @@
-{
-  "id": "connlog",
-  "label": "Журнал",
-  "short": "Журнал",
-  "icon": "history",
-  "group": "main",
-  "order": 1.6
-}

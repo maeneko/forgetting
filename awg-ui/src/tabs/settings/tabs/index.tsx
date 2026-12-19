@@ -6,14 +6,14 @@ import {
     fetchEnabledTabs, saveEnabledTabs, announceTabs, OPTIONAL_TAB_IDS,
     type OptionalTabId,
 } from '../../../lib/shared';
-import { IcoUsers, IcoGear, IcoHistory, IcoRelay, IcoShield, IcoRotate, IcoMove, IcoPulse, IcoTelegram } from '../../../components/icons';
+import { IcoUsers, IcoGear, IcoRelay, IcoShield, IcoRotate, IcoMove, IcoPulse, IcoTelegram } from '../../../components/icons';
 import { Switch } from '../../../components/ui';
 import './tabs.css';
 
-// Раздел «Настройки → Вкладки»: какие вкладки показывать в меню панели.
+// Блок «Вкладки в меню» раздела «Настройки → Оформление»: какие вкладки показывать в меню панели.
 // «Пользователи» и «Настройки» — база, они есть всегда; здесь строки-напоминания
 // с тихой пометкой «Всегда» (не «мёртвый» тумблер). Мастер-ключи отдельной строки не имеют:
-// это второй раздел внутри «Пользователей», рядом с VPN-ключами. «Журнал», «Релеи», «Сети»,
+// это второй раздел внутри «Пользователей», рядом с VPN-ключами. «Релеи», «Сети»,
 // «Ротация», «Перенос», «Монитор» и «Прокси» — дополнительный функционал: выключенная вкладка
 // исчезает и из сайдбара, и из мобильного меню (App читает тот же список). Список общий для всех
 // операторов и живёт на сервере (GET/PUT /ui/tabs).
@@ -32,7 +32,6 @@ const BASE: BaseRow[] = [
     { id: 'settings',   name: 'Настройки',    Icon: IcoGear },
 ];
 const OPTIONAL: OptRow[] = [
-    { id: 'connlog',  name: 'Журнал',  hint: 'Журнал подключений выбранного сервера',              Icon: IcoHistory },
     { id: 'relays',   name: 'Релеи',   hint: 'Пересылка портов между серверами',                   Icon: IcoRelay },
     { id: 'networks', name: 'Сети',    hint: 'Каналы awg1, sen0 и sen1, пиры и точки входа',       Icon: IcoShield },
     { id: 'rotation', name: 'Ротация', hint: 'Расписание смены I1 и параметров',                   Icon: IcoRotate },
@@ -124,65 +123,58 @@ export default function TabsSection({ token }: { token: string }) {
     const loading = enabled === null;
 
     return (
-        <div className="tabs-body">
-            <p className="st-hint st-lead tabs-lead">
-                Базовые разделы показываются всегда, дополнительные можно выключить.
-                Внутри «Пользователей» — VPN-ключи и мастер-ключи.
-            </p>
+        <section className="st-section tabs-block" aria-labelledby="tabs-menu-title">
+            <h2 className="st-group-title" id="tabs-menu-title">Вкладки в меню</h2>
 
-            <section className="st-section tabs-group" aria-labelledby="tabs-base">
-                <div className="tabs-group-head">
-                    <span className="tabs-group-name" id="tabs-base">Базовые</span>
+            <div className="tabs-group-head">
+                <span className="tabs-group-name" id="tabs-base">Базовые</span>
+            </div>
+            {BASE.map(({ id, name, Icon }) => (
+                <div className="st-row tabs-row tabs-row--base" key={id}>
+                    <span className="tabs-row-icon" aria-hidden="true"><Icon /></span>
+                    <span className="st-row-text">
+                        <span className="st-row-name">{name}</span>
+                    </span>
+                    <span className="st-row-ctl">
+                        {/* Не тумблер: выключить нельзя, а «мёртвый» переключатель читался бы как
+                            сломанный. Компактная пометка + подсказка — и строка не занимает высоту. */}
+                        <span className="tip-wrap tip-wrap--end tabs-base-tip" data-tip="Базовый раздел — не отключается">
+                            <span className="tabs-base-mark">Всегда</span>
+                        </span>
+                    </span>
                 </div>
-                {BASE.map(({ id, name, Icon }) => (
-                    <div className="st-row tabs-row tabs-row--base" key={id}>
-                        <span className="tabs-row-icon" aria-hidden="true"><Icon /></span>
-                        <span className="st-row-text">
-                            <span className="st-row-name">{name}</span>
-                        </span>
-                        <span className="st-row-ctl">
-                            {/* Не тумблер: выключить нельзя, а «мёртвый» переключатель читался бы как
-                                сломанный. Компактная пометка + подсказка — и строка не занимает высоту. */}
-                            <span className="tip-wrap tip-wrap--end tabs-base-tip" data-tip="Базовый раздел — не отключается">
-                                <span className="tabs-base-mark">Всегда</span>
-                            </span>
-                        </span>
-                    </div>
-                ))}
-            </section>
+            ))}
 
-            <section className="st-section tabs-group" aria-labelledby="tabs-extra" aria-busy={loading || saving}>
-                <div className="tabs-group-head">
-                    <span className="tabs-group-name" id="tabs-extra">Дополнительно</span>
-                    {loading && <span className="tabs-group-note" role="status">Загрузка…</span>}
+            <div className="tabs-group-head" aria-busy={loading || saving}>
+                <span className="tabs-group-name" id="tabs-extra">Дополнительно</span>
+                {loading && <span className="tabs-group-note" role="status">Загрузка…</span>}
+            </div>
+            {OPTIONAL.map(({ id, name, hint, Icon }) => (
+                <div className="st-row tabs-row" key={id}>
+                    <span className="tabs-row-icon" aria-hidden="true"><Icon /></span>
+                    <span className="st-row-text">
+                        <span className="st-row-name">{name}</span>
+                        <span className="st-hint">{hint}</span>
+                    </span>
+                    <span className="st-row-ctl">
+                        <Switch
+                            compact
+                            on={!loading && enabled.includes(id)}
+                            disabled={loading}
+                            label={name}
+                            onChange={on => toggle(id, on)}
+                        />
+                    </span>
                 </div>
-                {OPTIONAL.map(({ id, name, hint, Icon }) => (
-                    <div className="st-row tabs-row" key={id}>
-                        <span className="tabs-row-icon" aria-hidden="true"><Icon /></span>
-                        <span className="st-row-text">
-                            <span className="st-row-name">{name}</span>
-                            <span className="st-hint">{hint}</span>
-                        </span>
-                        <span className="st-row-ctl">
-                            <Switch
-                                compact
-                                on={!loading && enabled.includes(id)}
-                                disabled={loading}
-                                label={name}
-                                onChange={on => toggle(id, on)}
-                            />
-                        </span>
-                    </div>
-                ))}
-                {error && (
-                    <div className="tabs-error" role="alert">
-                        <span className="tabs-error-text">{error}</span>
-                        <button type="button" className="btn btn--text" onClick={retry} disabled={saving}>
-                            Повторить
-                        </button>
-                    </div>
-                )}
-            </section>
-        </div>
+            ))}
+            {error && (
+                <div className="tabs-error" role="alert">
+                    <span className="tabs-error-text">{error}</span>
+                    <button type="button" className="btn btn--text" onClick={retry} disabled={saving}>
+                        Повторить
+                    </button>
+                </div>
+            )}
+        </section>
     );
 }

@@ -63,6 +63,9 @@ export interface ApiKey {
 export interface PageProps {
     token:   string;
     showMsg: (text: string) => void;
+    // Целевая версия обновления для нод и релеев (см. updateTargetVersion). Не задана —
+    // не знаем, есть ли куда обновляться, и кнопки обновления не показываем.
+    updateTarget?: string | null;
 }
 // Имя панели, канал и версия приходят с сервера (GET /ui/brand; значения — из
 // .env в корне проекта) — переименование и бамп версии живут в одном файле.
@@ -93,6 +96,11 @@ export const SETTINGS_SECTION_KEY = 'awg_settings_section';   // открыты�
 export const announcePrometheus = (ready: boolean) =>
     window.dispatchEvent(new CustomEvent('awg:prometheus', { detail: ready }));
 
+// Приём нод (хаб) включили/выключили из вкладки «Релеи» — App сразу обновляет
+// доступность «Добавить сервер» в меню серверов, не дожидаясь опроса /ui/nodes.
+export const announceHub = (ready: boolean) =>
+    window.dispatchEvent(new CustomEvent('awg:hub', { detail: ready }));
+
 // Открыть другую вкладку панели (App слушает событие). section — раздел «Настроек»: его вкладка
 // читает из SETTINGS_SECTION_KEY при монтировании, поэтому пишем до перехода.
 export function openTab(id: string, section?: string) {
@@ -101,11 +109,11 @@ export function openTab(id: string, section?: string) {
 }
 
 // ── Какие вкладки показывать (Настройки → Вкладки) ──
-// База — «Пользователи», «Мастер-ключи» и «Настройки» — есть всегда. Журнал, Релеи, Сети,
+// База — «Пользователи», «Мастер-ключи» и «Настройки» — есть всегда. Релеи, Сети,
 // Ротация, Перенос, Монитор и Прокси — дополнительный функционал: оператор выключает его в
 // настройках, и вкладка исчезает из меню (сайдбар и мобильный drawer). Список хранит сервер:
 // GET/PUT /ui/tabs.
-export const OPTIONAL_TAB_IDS = ['connlog', 'relays', 'networks', 'rotation', 'migrate', 'monitor', 'proxy'] as const;
+export const OPTIONAL_TAB_IDS = ['relays', 'networks', 'rotation', 'migrate', 'monitor', 'proxy'] as const;
 export type OptionalTabId = typeof OPTIONAL_TAB_IDS[number];
 export const isOptionalTabId = (id: string): id is OptionalTabId =>
     (OPTIONAL_TAB_IDS as readonly string[]).includes(id);
@@ -264,6 +272,25 @@ export function cmpVersion(a: string, b: string): number {
         if (d) return d;
     }
     return 0;
+}
+
+// Целевая версия обновления для нод и релеев: максимум из версии панели и последнего
+// релиза из /ui/update-check. Одного нет — берём другой; обоих нет — null (не знаем).
+export function updateTargetVersion(
+    panelVersion: string | null | undefined,
+    check: UpdateCheck | null | undefined,
+): string | null {
+    const panel = panelVersion || null;
+    const latest = check?.latest || null;
+    if (!panel) return latest;
+    if (!latest) return panel;
+    return cmpVersion(latest, panel) > 0 ? latest : panel;
+}
+
+// Есть ли куда обновляться: true, только если обе версии известны и version старше target.
+// Равно или новее — обновлять нечего, кнопка обновления не показывается.
+export function needsUpdate(version: string | null | undefined, target: string | null | undefined): boolean {
+    return !!version && !!target && cmpVersion(version, target) < 0;
 }
 
 // Выбранный сервер. Вкладки зовут apiFetch без явного id — заголовок X-Server-Id

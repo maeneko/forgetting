@@ -17,6 +17,15 @@ LICENSE file in the root directory of this source tree.
 }
 /* Приём нод выключен: это не «экспериментально», а помеха работе — роль error */
 .relay-note--warn { background: var(--error-container); color: var(--on-error-container); }
+/* Баннер с кнопкой «Настроить»: текст слева, действие справа (на узком — ниже текста) */
+.relay-hub-banner {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 8px 16px;
+}
+.relay-hub-text { margin: 0; flex: 1 1 240px; min-width: 0; }
 
 /* ── Тулбар: сводка слева, действия справа ────────────────────────────────── */
 .relay-summary {
@@ -61,6 +70,13 @@ LICENSE file in the root directory of this source tree.
     column-gap: 12px;
     row-gap: 2px;
     min-width: 0;
+}
+/* Обновления нет — кнопки в шапке нет: подпись занимает её место, лишней строки
+   и пустого отступа снизу у шапки не остаётся. */
+.relay-card-head--no-update {
+    grid-template-areas:
+        "glyph name state"
+        "glyph sub  sub";
 }
 .relay-glyph {
     grid-area: glyph;
@@ -762,6 +778,12 @@ LICENSE file in the root directory of this source tree.
             "upd   upd  upd";
         align-items: center;
         row-gap: 4px;
+    }
+    /* Без кнопки обновления строка upd не создаётся — шапка не растёт на пустой отступ */
+    .relay-card-head--no-update {
+        grid-template-areas:
+            "glyph name state"
+            "sub   sub  sub";
     }
     .relay-glyph { width: 36px; height: 36px; }
     .relay-state { margin-left: 0; }

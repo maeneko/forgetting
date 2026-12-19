@@ -2,17 +2,16 @@
 // This source code is licensed under the MIT license found in the
 // LICENSE file in the root directory of this source tree.
 import { useId, useState } from 'react';
-import axios from 'axios';
-import { apiFetch, type NodeInfo, type RelayInfo } from '../lib/shared';
+import { type NodeInfo, type RelayInfo } from '../lib/shared';
+import { getUpdateNoConfirm, requestUpdate, setUpdateNoConfirm, updateErrorText } from '../lib/update';
 import { IcoRefresh } from './icons';
 import { Dialog } from './ui';
 
-// Подтверждение обновления удалённой ноды по WSS: после согласия панель шлёт команду агенту,
-// тот запускает установщик и перезапускает сервисы — связь с нодой на пару минут пропадает.
-// Для локального сервера #0 (node.local) то же окно обновляет саму панель: POST /ui/panel/update
-// запускает установщик Forgetting, панель на пару минут пропадает и перезагружает страницу сама.
-// Для релея (kind="relay") — тот же POST /ui/nodes/:id/update: агент релея перезапускает свои
-// сервисы и переподключается с новой версией, поэтому связь с ним тоже пропадает на пару минут.
+// Подтверждение обновления удалённой ноды/релея (и самой панели для локального #0):
+// при запуске панель шлёт команду агенту (или установщику панели), сервисы
+// перезапускаются — связь на пару минут пропадает. Галочка «Больше не спрашивать»
+// запоминается в браузере только после успешного запуска: при следующем обновлении
+// его кнопка (в App / «Релеях» / у бренда) сразу шлёт запрос без этого окна.
 // Ошибку сервера (409 «не в сети», «уже запущено» и т.п.) показываем прямо в диалоге.
 type UpdateNodeModalProps = {
     token:     string;
@@ -28,8 +27,9 @@ export default function UpdateNodeModal(props: UpdateNodeModalProps) {
     const relayMode = props.kind === 'relay';
     const target = props.node;
     const info: NodeInfo | null = relayMode ? null : (target as NodeInfo);
-    const [busy, setBusy]   = useState(false);
-    const [error, setError] = useState('');
+    const [busy, setBusy]       = useState(false);
+    const [error, setError]     = useState('');
+    const [noConfirm, setNoConfirm] = useState(getUpdateNoConfirm);
     const titleId = useId();
     const textId  = useId();
     const name = info?.health?.server || target.name;
@@ -42,21 +42,18 @@ export default function UpdateNodeModal(props: UpdateNodeModalProps) {
         setBusy(true);
         setError('');
         try {
-            // Локальный #0 обновляется не по WSS (там он 404), а сама панель запускает установщик.
-            if (local) {
-                await apiFetch('POST', '/ui/panel/update', token);
-            } else if (relayMode) {
-                // kind — подсказка моку (у нод и релеев в моке свои id); настоящий бэкенд
-                // лишнее поле тела игнорирует и находит релей по id.
-                await apiFetch('POST', `/ui/nodes/${target.id}/update`, token, { kind: 'relay' });
-            } else {
-                await apiFetch('POST', `/ui/nodes/${target.id}/update`, token);
-            }
+            // Локальный #0 обновляется не по WSS (там он 404): сама панель запускает установщик.
+            await requestUpdate(token, local
+                ? { kind: 'panel' }
+                : relayMode
+                    ? { kind: 'relay', id: target.id }
+                    : { kind: 'node', id: target.id });
+            // Выбор «Больше не спрашивать» сохраняем только после успешного запуска:
+            // снятая галочка убирает ключ, ошибка не меняет прежнее решение.
+            setUpdateNoConfirm(noConfirm);
             onStarted();
         } catch (e) {
-            setError(axios.isAxiosError(e)
-                ? e.response?.data?.error ?? 'Не удалось запустить обновление'
-                : 'Не удалось запустить обновление');
+            setError(updateErrorText(e));
             setBusy(false);
         }
     };
@@ -107,6 +104,21 @@ export default function UpdateNodeModal(props: UpdateNodeModalProps) {
                     </p>
                 </>
             )}
+            <label className="update-check">
+                <input
+                    type="checkbox"
+                    checked={noConfirm}
+                    disabled={busy}
+                    onChange={e => setNoConfirm(e.target.checked)}
+                />
+                <span className="update-check-text">
+                    <b>Больше не спрашивать</b>
+                    <span className="update-check-hint">
+                        Запускать обновления сразу, без подтверждения. Вернуть подтверждение
+                        можно в «Настройки → О панели».
+                    </span>
+                </span>
+            </label>
             {error && <p className="login-error" role="alert">{error}</p>}
             <div className="ui-dialog-actions">
                 <button type="button" className="btn btn--text" onClick={close} disabled={busy}>Отмена</button>

@@ -239,7 +239,12 @@ export default function MasterKeysPage({
     const [failed, setFailed] = useState<Set<number>>(new Set());   // ключи, чьи устройства не загрузились
     const [down, setDown]     = useState<Record<number, number[]>>({});   // серверы ключа, не ответившие на статистику
     const [creating, setCreating] = useState(false);
-    const loadSeq = useRef(0);       // номер последней загрузки: ответ более старой отбрасывается
+    const loadSeq = useRef(0);
+    // Серверы ключа сохраняются оптимистично: очередь PATCH и номер последнего клика,
+    // плюс одна отложенная перезагрузка статистики после серии переключений.
+    const serverSeq = useRef<Record<number, number>>({});
+    const serverTimer = useRef<number | undefined>(undefined);
+    const serverQueue = useRef<Promise<void>>(Promise.resolve());       // номер последней загрузки: ответ более старой отбрасывается
     const warnRef = useRef('');      // последнее показанное предупреждение о неполной статистике
     // Последний обработанный сигнал «Обновить»: монтирование раздела не считается нажатием.
     const lastRefresh = useRef(refreshSignal);
@@ -513,6 +518,30 @@ export default function MasterKeysPage({
         catch (e) { setMkErr({ general: errText(e) }); }
     }, [showMsg, load]);
 
+    // Переключение сервера у ключа: галочка меняется сразу, PATCH уходит в очередь
+    // (быстрые клики не перезаписывают друг друга), а полный load() — один раз после серии.
+    // Раньше ждали PATCH + перезагрузку всех ключей и устройств на каждый клик — модалка лагала.
+    const toggleServers = useCallback((k: { id: number; servers: number[] }, next: number[], n: { id: number }, added: boolean) => {
+        const id = k.id, prev = k.servers;
+        const seq = (serverSeq.current[id] ?? 0) + 1;
+        serverSeq.current[id] = seq;
+        setMkErr({});
+        setKeys(prevKeys => prevKeys.map(x => x.id === id ? { ...x, servers: next } : x));
+        serverQueue.current = serverQueue.current.then(async () => {
+            try {
+                await apiFetch('PATCH', `/ui/masterkeys/${id}`, token, { servers: next });
+                if (serverSeq.current[id] !== seq) return;
+                showMsg(added ? `«${serverName(nodes, n.id)}» добавлен в ключ` : `«${serverName(nodes, n.id)}» убран из ключа`);
+                window.clearTimeout(serverTimer.current);
+                serverTimer.current = window.setTimeout(() => { void load(); }, 800);
+            } catch (e) {
+                if (serverSeq.current[id] !== seq) return;
+                setKeys(prevKeys => prevKeys.map(x => x.id === id ? { ...x, servers: prev } : x));
+                setMkErr({ general: errText(e) });
+            }
+        });
+    }, [token, showMsg, load, nodes]);
+
     useEffect(() => { if (token) load(); }, [token, load]);
 
     // «Обновить» живёт у переключателя разделов (users/index.tsx): сигнал приходит только
@@ -728,8 +757,7 @@ export default function MasterKeysPage({
             <section className="mk-box">
                 <h3 className="mk-box-title">Серверы ключа</h3>
                 <ServerPicker nodes={nodes} selected={k.servers} onChange={(next, n, added) =>
-                    modalAct(() => apiFetch('PATCH', `/ui/masterkeys/${k.id}`, token, { servers: next }),
-                        added ? `«${serverName(nodes, n.id)}» добавлен в ключ` : `«${serverName(nodes, n.id)}» убран из ключа`)} />
+                    toggleServers(k, next, n, added)} />
                 <p className="mk-setting-hint">Новые серверы добавляются кнопкой «Добавить сервер» над вкладкой.</p>
             </section>
         </div>

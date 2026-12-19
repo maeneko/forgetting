@@ -805,7 +805,18 @@ body {
 }
 .server-menu .server-card--active { background: var(--primary-container); }
 .server-menu .server-bar > .tip-wrap { width: 100%; margin-top: 6px; }
-.server-menu .server-gen-wrap { width: auto; }   /* на телефоне .tip-wrap растянут на всю ширину */
+.server-menu .server-gen-wrap { width: auto; }
+/* Тултип AWG-чипа в узком меню серверов: переносится по словам, а не уезжает
+   за левый край и не обрезается overflow-y меню. */
+.server-menu .server-gen-wrap::after {
+    white-space: normal;
+    width: max-content;
+    max-width: 230px;
+    text-align: left;
+    border-radius: var(--shape-medium);
+    line-height: var(--body-small-line);
+    z-index: 5;
+}   /* на телефоне .tip-wrap растянут на всю ширину */
 .server-menu .server-add { width: 100%; }
 .server-menu .awg-restart-mobile { margin-top: 4px; }
 
@@ -877,6 +888,39 @@ body {
     user-select: all;
 }
 .node-modal-actions { display: flex; gap: 8px; justify-content: flex-end; flex-wrap: wrap; margin-top: 8px; }
+
+/* «Больше не спрашивать» в диалоге обновления: как .relay-check, но доступно
+   из общего диалога App (relays.css грузится только с вкладкой «Релеи»). */
+.update-check {
+    display: flex;
+    align-items: flex-start;
+    gap: 12px;
+    padding: 10px 12px;
+    background: var(--surface-container-lowest);
+    border: 1px solid var(--outline-variant);
+    border-radius: var(--shape-large);
+    cursor: pointer;
+    min-width: 0;
+}
+.update-check input {
+    width: 18px; height: 18px;
+    margin: 3px 0 0;
+    accent-color: var(--primary);
+    flex-shrink: 0;
+}
+.update-check-text {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+    font-size: var(--body-medium-size); line-height: var(--body-medium-line);
+    color: var(--on-surface);
+}
+.update-check-text b { font-weight: var(--weight-medium); }
+.update-check-hint {
+    font-size: var(--body-small-size); line-height: var(--body-small-line);
+    color: var(--on-surface-variant);
+}
 
 /* Настройки сервера (Настройки → «Сервер»): строки, поля, статус */
 .ss-setting { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 44px; }
@@ -1005,6 +1049,7 @@ body {
    колонки), --end к правому (последние), чтобы не вылезать за карточку и не обрезаться ею. Пока не
    наведено — не участвуют в раскладке: скрытая подсказка в одну строку раздувала прокрутку таблицы
    вбок, хотя её не видно. */
+.tip-wrap[data-tip=""]::after { content: none; display: none; }
 .tip-wrap:is(.tip-wrap--start, .tip-wrap--end)::after {
     display: none;
     transform: none;
@@ -1103,21 +1148,56 @@ tbody td:last-child  { padding-right: 20px; }
 
 /* Открытый API-ключ → tabs/apikeys/apikeys.css */
 
-/* ───── Уведомление о действии: боковая карточка ─────
-   Не снэкбар по центру, а карточка в правом нижнем углу (24px) шириной до 360px —
-   центр экрана остаётся свободным. Слева — акцентная полоса во всю высоту:
+/* ───── Уведомления о действиях: стопка карточек в правом нижнем углу ─────
+   Не снэкбар по центру, а карточки в правом нижнем углу (24px от краёв) шириной
+   до 360px — центр экрана остаётся свободным. Слева — акцентная полоса во всю высоту:
    это border-left, а не псевдоэлемент, поэтому она не «плывёт» и не обрывается
    при переносе строк. Фон — surface-container-high, так что в светлой теме карточка
-   светлая, в тёмной — тёмная, а полоса читается в обеих. Появление — мягкий выезд
-   справа с растворением; на телефоне — во всю ширину, полоса сохраняется. ───── */
-.snack {
+   светлая, в тёмной — тёмная, а полоса читается в обеих. На телефоне — во всю ширину
+   над нижней панелью, полоса сохраняется.
+
+   Новое уведомление встаёт в конец стопки, то есть снизу; стопка прижата к низу
+   (bottom), поэтому растёт вверх и старые карточки плавно сдвигаются вверх.
+   Слот — grid с рядом 0fr↔1fr: появляясь, тост разворачивается снизу, уходя —
+   сворачивается, а остальные перетекают на освободившееся место. Внутри слота
+   у карточки запас 12px по бокам и 6px сверху/снизу: это зазор между карточками
+   и место под тень (overflow: hidden у обрезки иначе срезал бы её). ───── */
+.snack-stack {
     position: fixed;
-    right: 24px;
-    bottom: 24px;
+    right: calc(12px + var(--safe-right));   /* 12px поля + 12px слота = 24px до края */
+    bottom: calc(18px + var(--safe-bottom)); /* 18px + 6px снизу слота = 24px до края */
+    display: flex;
+    flex-direction: column;
+    width: min(384px, calc(100vw - 24px - var(--safe-left) - var(--safe-right)));
+    z-index: 500;
+    pointer-events: none;
+}
+.snack-slot {
+    display: grid;
+    grid-template-rows: 1fr;
+    animation: snack-slot-in var(--motion-base) var(--ease-emphasized-decelerate);
+}
+.snack-slot--leaving {
+    grid-template-rows: 0fr;
+    animation: snack-slot-out var(--motion-exit) var(--ease-emphasized-accelerate) forwards;
+}
+@keyframes snack-slot-in  { from { grid-template-rows: 0fr; } }
+@keyframes snack-slot-out { to   { grid-template-rows: 0fr; } }
+/* Обрезка по высоте слота; карточка прижата к низу — при сворачивании её верх
+   уходит под край, а не нижний край «уезжает» вверх. */
+.snack-clip {
+    display: flex;
+    flex-direction: column;
+    justify-content: flex-end;
+    min-height: 0;
+    overflow: hidden;
+}
+.snack {
+    flex-shrink: 0;
     display: flex;
     align-items: center;
-    width: min(360px, calc(100vw - 32px));
     min-height: 48px;
+    margin: 6px 12px;
     padding: 12px 16px 12px 14px;   /* + 3px полосы слева = 17px до текста */
     border-left: 3px solid var(--primary);
     /* Углы острые: карточка-уведомление не «таблетка», полоса слева задаёт форму. */
@@ -1127,13 +1207,16 @@ tbody td:last-child  { padding-right: 20px; }
     font-size: var(--body-medium-size); line-height: var(--body-medium-line);
     text-align: left;
     overflow-wrap: anywhere;
-    z-index: 500;
-    pointer-events: none;
     box-shadow: var(--elevation-2);
-    animation: motion-toast var(--motion-base) var(--ease-standard);
+    animation: motion-rise var(--motion-base) var(--ease-standard);
+}
+.snack-slot--leaving .snack {
+    animation: none;
+    opacity: 0;
+    transition: opacity var(--motion-exit) linear;
 }
 @media (prefers-reduced-motion: reduce) {
-    .snack, .node-modal, .qr-card, .node-scrim, .qr-backdrop { animation: none; }
+    .snack, .snack-slot, .snack-slot--leaving, .node-modal, .qr-card, .node-scrim, .qr-backdrop { animation: none; }
 }
 
 .sidebar-version {
@@ -1273,12 +1356,15 @@ tbody td:last-child  { padding-right: 20px; }
         width: calc(100vw - 32px);
         max-width: 360px;
     }
-    /* уведомление — во всю ширину, над нижней панелью; акцентная полоса слева остаётся */
-    .snack {
-        left: calc(12px + var(--safe-left));
-        right: calc(12px + var(--safe-right));
-        bottom: calc(76px + var(--safe-bottom));
-        width: auto; max-width: none;
+    /* уведомления — во всю ширину, над нижней панелью; акцентная полоса слева остаётся.
+       Карточка внутри слота сама отступает на 12px от краёв и на 6px снизу:
+       итог слева/справа 12px, снизу 76px + safe-area — как у одиночной карточки. */
+    .snack-stack {
+        left: var(--safe-left);
+        right: var(--safe-right);
+        bottom: calc(70px + var(--safe-bottom));
+        width: auto;
+        max-width: none;
     }
     .qr-img { width: 100%; height: auto; aspect-ratio: 1; }
 }

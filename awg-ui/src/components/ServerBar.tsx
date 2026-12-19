@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Ivan Vasilev
 // This source code is licensed under the MIT license found in the
 // LICENSE file in the root directory of this source tree.
-import { type NodeInfo, genLabel, cmpVersion, MIN_NODE_VERSION, MIN_AWG_GEN } from '../lib/shared';
+import { type NodeInfo, genLabel, cmpVersion, needsUpdate, MIN_NODE_VERSION, MIN_AWG_GEN } from '../lib/shared';
 import { IcoRefresh, IcoPlus, IcoTrash, IcoCopy, IcoSettings } from './icons';
 
 import ServerIp from './ServerIp';
@@ -35,12 +35,14 @@ function versionChip(n: NodeInfo, panel: string | null) {
 }
 
 export default function ServerBar({
-    nodes, serverId, hubEnabled, panelVersion, onSelect, onAdd, onJoin, onDelete, onSettings,
+    nodes, serverId, hubEnabled, panelVersion, updateTarget, onSelect, onAdd, onJoin, onDelete, onSettings,
     onRestartAwg, onCopyIp, restarting, showRestart = true,
     onUpdateNode, updatingNodeIds = [],
 }: {
     nodes: NodeInfo[];
     panelVersion: string | null;
+    /** целевая версия обновления: у кого версия не ниже — кнопки обновления нет */
+    updateTarget?: string | null;
     serverId: number | null;
     hubEnabled: boolean;
     onSelect: (id: number) => void;
@@ -63,10 +65,17 @@ export default function ServerBar({
                 const h = n.health;
                 const active = n.id === serverId;
                 const updating = updatingNodeIds.includes(n.id);
-                // Версия отстала от панели или нода старше MIN_NODE_VERSION — кнопка обновления
+                // Есть ли куда обновляться: у локального #0 — сама панель (её версия против цели),
+                // у ноды — версия сервера. Версия равна цели или новее — кнопки обновления нет.
+                const hasUpdate = n.local
+                    ? needsUpdate(panelVersion, updateTarget)
+                    : needsUpdate(n.version, updateTarget);
+                // Во время уже запущенного обновления кнопка остаётся (заблокирована), даже если
+                // нода пропала с сети или версия уже сменилась до снятия пометки.
+                const showUpdate = updating || (!!n.can_update && hasUpdate && !!onUpdateNode);
+                // Версия отстала от цели или нода старше MIN_NODE_VERSION — кнопка обновления
                 // становится заметнее (жёлтая заливка), чтобы это было первое, что видно.
-                const versionBehind = !n.local && !n.pending && !!n.version && !!panelVersion
-                    && cmpVersion(n.version, panelVersion) < 0;
+                const versionBehind = !n.local && !n.pending && needsUpdate(n.version, updateTarget);
                 const updateHighlight = !!n.outdated || versionBehind;
                 return (
                     <div
@@ -103,7 +112,7 @@ export default function ServerBar({
                                 <span className="server-chips">
                                     {h && n.online && h.gen && ((h.module || h.tools) ? (
                                         <span
-                                            className="tip-wrap server-gen-wrap"
+                                            className="tip-wrap tip-wrap--start server-gen-wrap"
                                             data-tip={`модуль ${h.module || '?'} · tools ${h.tools || '?'}`}
                                         >
                                             <span className={`chip server-gen-chip ${h.gen === '3.1' ? 'chip--offline' : 'chip--error'}`}>{genLabel(h.gen)}</span>
@@ -116,8 +125,9 @@ export default function ServerBar({
                             )}
                             {/* Обновление: у удалённой online-ноды с capability "update" — по WSS;
                                 у локального сервера #0 — сама панель (POST /ui/panel/update, см. UpdateNodeModal).
-                                У offline/pending-нод и старых агентов кнопки нет. */}
-                            {n.can_update && onUpdateNode && (
+                                Только когда есть куда обновляться (версия старше цели); у offline/pending-нод,
+                                старых агентов и уже актуальных версий кнопки нет. */}
+                            {showUpdate && (
                                 <button
                                     type="button"
                                     className={`btn server-update-btn${updateHighlight ? ' server-update-btn--warn' : ''}${updating ? ' is-busy' : ''}`}
@@ -125,7 +135,7 @@ export default function ServerBar({
                                     aria-label={updating
                                         ? (n.local ? `Обновление панели ${n.name} запущено` : `Обновление ноды ${n.name} запущено`)
                                         : (n.local ? `Обновить панель ${n.name}` : `Обновить ноду ${n.name}`)}
-                                    onClick={e => { e.stopPropagation(); if (!updating) onUpdateNode(n); }}
+                                    onClick={e => { e.stopPropagation(); if (!updating) onUpdateNode?.(n); }}
                                     onKeyDown={e => e.stopPropagation()}
                                 >
                                     <IcoRefresh />
@@ -167,14 +177,20 @@ export default function ServerBar({
                     </div>
                 );
             })}
-            <span
-                className="tip-wrap"
-                data-tip={hubEnabled ? '' : 'Приём нод выключен: задайте NODE_PORT'}
-            >
-                <button className="btn server-add" onClick={onAdd} disabled={!hubEnabled}>
+            {hubEnabled ? (
+                <button className="btn server-add" onClick={onAdd}>
                     <IcoPlus /> Добавить сервер
                 </button>
-            </span>
+            ) : (
+                <span
+                    className="tip-wrap"
+                    data-tip="Приём нод выключен — включите его в разделе «Релеи»"
+                >
+                    <button className="btn server-add" onClick={onAdd} disabled>
+                        <IcoPlus /> Добавить сервер
+                    </button>
+                </span>
+            )}
             {/* Перезапуск AWG — только на мобильной (на десктопе кнопка в углу). */}
             {showRestart && serverId !== null && (
                 <button

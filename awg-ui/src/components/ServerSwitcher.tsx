@@ -14,6 +14,8 @@ export interface ServerSwitcherProps {
     serverId: number | null;
     hubEnabled: boolean;
     panelVersion: string | null;
+    /** целевая версия обновления: у кого версия не ниже — кнопки обновления нет */
+    updateTarget?: string | null;
     onSelect: (id: number) => void;
     onAdd: () => void;
     onJoin: (n: NodeInfo) => void;
@@ -36,6 +38,7 @@ export default function ServerSwitcher({
     serverId,
     hubEnabled,
     panelVersion,
+    updateTarget,
     onSelect,
     onAdd,
     onJoin,
@@ -120,6 +123,7 @@ export default function ServerSwitcher({
                         serverId={serverId}
                         hubEnabled={hubEnabled}
                         panelVersion={panelVersion}
+                        updateTarget={updateTarget}
                         onSelect={id => { onSelect(id); setOpen(false); }}
                         onAdd={() => { setOpen(false); onAdd(); }}
                         onJoin={n => { setOpen(false); onJoin(n); }}

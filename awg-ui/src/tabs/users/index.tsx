@@ -773,16 +773,12 @@ function VpnKeysPage({ token, showMsg, refreshSignal }: SectionProps) {
                     <Dialog
                         onClose={closeCreate}
                         labelledBy="user-new-title"
-                        describedBy="user-new-hint"
                         closeOnEscape={!creating && !newDateOpen}
                         closeOnScrim={!creating}
                         className="user-new-dialog"
                         returnFocusTo={fabRef.current}
                     >
                         <h3 className="ui-dialog-title" id="user-new-title">Новый пользователь</h3>
-                        <p className="ui-dialog-hint" id="user-new-hint">
-                            Ключ выдаётся сразу. Срок и трафик можно не задавать — тогда ограничений нет.
-                        </p>
 
                         <div className="lim-field">
                             <label className="lim-label" htmlFor="user-new-name">Имя пользователя</label>

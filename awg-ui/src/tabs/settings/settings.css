@@ -65,6 +65,15 @@ LICENSE file in the root directory of this source tree.
     border-radius: var(--shape-large);
     padding: 12px 16px;
 }
+/* Заголовок блока внутри раздела: «Оформление» и «Вкладки в меню» в объединённом разделе */
+.st-group-title {
+    margin: 0;
+    padding: 4px 0 0;
+    font-size: var(--title-small-size); line-height: var(--title-small-line);
+    font-weight: var(--weight-medium);
+    color: var(--on-surface);
+}
+.st-group-title + .st-row { padding-top: 6px; }
 .st-lead { margin: 4px 0; }
 .st-row {
     display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap;

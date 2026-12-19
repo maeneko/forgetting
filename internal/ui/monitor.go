@@ -569,6 +569,9 @@ func (m *Monitor) router() *Router {
 		}
 		start, end := d.from, d.to
 		usedDown, usedUp, nowVals := d.usedDown, d.usedUp, d.nowVals
+		// Деление канала включено на сервере — отдельный мгновенный запрос только для вкладки
+		// (общий queryAll и /api/v1/monitor не трогаем: у публичного API фиксированный набор запросов).
+		shapingVals, _ := m.instantQueryT(src, `max by (server_id, server) (awg_shaping_enabled)`, end, 0)
 		got := make([]*series, len(promQueries))
 		for i, pq := range promQueries {
 			got[i] = d.series[pq.key]
@@ -617,6 +620,7 @@ func (m *Monitor) router() *Router {
 		}
 		sort.Ints(sorted)
 		servers := []any{}
+		shapingAny := false
 		for _, id := range sorted {
 			var name any = strconv.Itoa(id)
 			for _, k := range []string{"scrape_ok", "down", "online"} {
@@ -625,11 +629,17 @@ func (m *Monitor) router() *Router {
 					break
 				}
 			}
+			// Деление канала включено на сервере (настройки shaping); старый агент/нет метрики — false.
+			shapingOn := shapingVals[id] == 1
+			if shapingOn {
+				shapingAny = true
+			}
 			servers = append(servers, jsjson.Object{
 				{Key: "id", Val: id}, {Key: "name", Val: name}, {Key: "ok", Val: last(s["scrape_ok"].get(id)) == 1.0},
 				{Key: "down", Val: cur("down", id)}, {Key: "up", Val: cur("up", id)},
 				{Key: "online", Val: last(s["online"].get(id))}, {Key: "heavy", Val: last(s["heavy"].get(id))},
-				{Key: "congested", Val: last(s["congested"].get(id)) == 1.0}, {Key: "cpu", Val: cur("cpu", id)},
+				{Key: "congested", Val: last(s["congested"].get(id)) == 1.0}, {Key: "shaping_enabled", Val: shapingOn},
+				{Key: "cpu", Val: cur("cpu", id)},
 				{Key: "mem", Val: last(s["mem"].get(id))}, {Key: "cores", Val: last(s["cores"].get(id))},
 				{Key: "mem_total", Val: last(s["mem_total"].get(id))},
 				{Key: "used_down", Val: used(usedDown, id)}, {Key: "used_up", Val: used(usedUp, id)},
@@ -641,6 +651,7 @@ func (m *Monitor) router() *Router {
 		}
 		return c.JSON(200, jsjson.Object{
 			{Key: "range", Val: rangeOut}, {Key: "step", Val: rg.step}, {Key: "from", Val: start}, {Key: "to", Val: end},
+			{Key: "shaping", Val: shapingAny},
 			{Key: "servers", Val: servers},
 			{Key: "total", Val: jsjson.Object{
 				{Key: "down", Val: total(s["down"], false)}, {Key: "up", Val: total(s["up"], false)}, {Key: "online", Val: total(s["online"], false)},

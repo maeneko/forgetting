@@ -3,31 +3,31 @@ Copyright (c) 2026 Ivan Vasilev
 This source code is licensed under the MIT license found in the
 LICENSE file in the root directory of this source tree.
 */
-/* Стили раздела «Вкладки» (Настройки → Вкладки). Карточки и строки — общие .st-* из
-   ../settings.css; здесь только группы, иконки строк и переключатель MD3.
-   Размеры на шаг меньше общего списка настроек: это короткий список из шести пунктов,
-   и он должен помещаться на экран целиком, без прокрутки.
+/* Стили блока «Вкладки в меню» (Настройки → Оформление и вкладки). Карточка и строки —
+   общие .st-* из ../settings.css; здесь только подгруппы «Базовые»/«Дополнительно»,
+   иконки строк и переключатель MD3.
    settings.css подключается после этого файла, поэтому переопределения общих классов
    записаны двойным селектором (.st-row.tabs-row): иначе побеждает .st-row из общего файла. */
 
-/* Колонка раздела: подводка и карточки с шагом плотнее общего (.st-view — 20px) */
-.tabs-body { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+/* Карточка блока: поля как у общей .st-section, но строки плотнее (по 6 px) */
+.st-section.tabs-block { padding: 12px 16px 6px; }
 
-.st-lead.tabs-lead { margin: 0; max-width: 68ch; }
+/* Подводка блока — сразу под заголовком «Вкладки в меню» */
+.st-lead.tabs-lead { margin: 4px 0 8px; max-width: 68ch; }
 
-/* Заголовок группы внутри карточки: тихая подпись, как у групп меню в сайдбаре */
+/* Подзаголовок подгруппы внутри карточки: тихая подпись, как у групп меню в сайдбаре;
+   сверху — линия outline-variant, отделяющая подгруппу от подводки и прошлой группы */
 .tabs-group-head {
     display: flex;
     align-items: baseline;
     justify-content: space-between;
     gap: 8px 16px;
-    padding: 0 0 2px;
+    margin-top: 6px;
+    padding: 10px 0 2px;
+    border-top: 1px solid var(--outline-variant);
 }
 .tabs-group-name { font-size: var(--body-small-size); line-height: var(--body-small-line); color: var(--neutral-text); }
 .tabs-group-note { font-size: var(--body-small-size); line-height: var(--body-small-line); color: var(--neutral-text); }
-
-/* Карточка компактнее общей .st-section: меньше поля, строки — по 6 px */
-.st-section.tabs-group { padding: 8px 14px 6px; }
 
 /* Строка: иконка, текст, переключатель в одну линию. Общего .st-row переноса здесь нет —
    описание переносится само, а переключатель всегда остаётся справа, в том числе на 390. */
@@ -62,9 +62,7 @@ LICENSE file in the root directory of this source tree.
     white-space: nowrap;
 }
 
-
-
-/* Не сохранилось: одна тихая строка внизу группы — что случилось и «Повторить» */
+/* Не сохранилось: одна тихая строка внизу — что случилось и «Повторить» */
 .tabs-error {
     display: flex;
     align-items: center;

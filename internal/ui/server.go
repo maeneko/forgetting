@@ -1183,6 +1183,10 @@ func (a *App) routes() *Router {
 	// Обновление самой панели из интерфейса: установщик перезапустит сервисы, поэтому
 	// запуск в фоне (вне cgroup панели) и сразу 202. Работает и в standalone, и в core без VPN.
 	app.Post("/ui/panel/update", auth, a.panelUpdate)
+	// Приём нод (хаб WSS): настройка порта из панели, сохраняется в cli.env (NODE_PORT)
+	// и применяется сразу, без перезапуска.
+	app.Get("/ui/hub", auth, a.hubGet)
+	app.Put("/ui/hub", auth, a.hubPut)
 	// Возможности установки: сейчас — несколько сетей (MULTI_NETWORK). Старый фронтенд
 	// роут не знает и не ломается; новый без ответа считает все возможности выключенными.
 	app.Get("/ui/capabilities", auth, a.capabilities)

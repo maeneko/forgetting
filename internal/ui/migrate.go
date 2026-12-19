@@ -259,7 +259,7 @@ func (m *Migration) importHandler(c *Ctx) bool {
 		case "SUB_PORT":
 			return m.a.sub.port
 		case "NODE_PORT":
-			return m.a.nodes.port
+			return m.a.nodes.hubPort()
 		}
 		return 0
 	}, m.a.port, host)
@@ -432,7 +432,7 @@ func (m *Migration) exportMeta() jsjson.Object {
 		{Key: "version", Val: m.a.version}, {Key: "created_at", Val: now()},
 		{Key: "server_name", Val: name}, {Key: "server_ip", Val: ip},
 		{Key: "ui_port", Val: m.a.port}, {Key: "sub_port", Val: m.a.sub.port}, {Key: "sub_tls", Val: m.a.sub.useTLS},
-		{Key: "node_port", Val: m.a.nodes.port}, {Key: "ui_prefix", Val: os.Getenv("UI_PREFIX")},
+		{Key: "node_port", Val: m.a.nodes.hubPort()}, {Key: "ui_prefix", Val: os.Getenv("UI_PREFIX")},
 	}
 }
 

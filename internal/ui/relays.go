@@ -144,7 +144,7 @@ func (n *Nodes) targetOf(b relayBind) (string, int, error) {
 			if !n.hubReady() {
 				return "", 0, fmt.Errorf("приём нод не настроен (NODE_PORT / сертификат)")
 			}
-			port = n.port
+			port = n.hubPort()
 		case "sub":
 			if port = envNum("SUB_PORT"); port == 0 {
 				return "", 0, fmt.Errorf("подписка sen:// не настроена (SUB_PORT)")
@@ -257,8 +257,9 @@ func appendRoute(list string, port int, target string) string {
 // релей получает по пушу от панели через агента после подключения (автозагрузка — v1,
 // строка выписывается на машине один раз).
 func (n *Nodes) relayJoinString(host string, id int64, secret []byte) string {
-	b := jsjson.MustMarshal(jsjson.Object{{Key: "v", Val: 1}, {Key: "h", Val: host}, {Key: "p", Val: n.port},
-		{Key: "pin", Val: b64url.EncodeToString(n.pin)}, {Key: "n", Val: id}, {Key: "s", Val: b64url.EncodeToString(secret)}})
+	port, _, pin := n.hubSnapshot()
+	b := jsjson.MustMarshal(jsjson.Object{{Key: "v", Val: 1}, {Key: "h", Val: host}, {Key: "p", Val: port},
+		{Key: "pin", Val: b64url.EncodeToString(pin)}, {Key: "n", Val: id}, {Key: "s", Val: b64url.EncodeToString(secret)}})
 	return "awgrelay://" + b64url.EncodeToString(b)
 }
 

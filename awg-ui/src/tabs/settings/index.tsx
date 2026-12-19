@@ -5,9 +5,8 @@ import { useState, useEffect, useLayoutEffect, useCallback, useRef } from 'react
 import { apiFetch, copyText, timeAgo, BRAND_FALLBACK, SETTINGS_SECTION_KEY, type Brand, type NodeInfo, type PageProps } from '../../lib/shared';
 import { useTheme, setThemeMode, type ThemeMode } from '../../lib/theme';
 import { IcoCheck, IcoCopy, IcoKey, IcoRefresh, IcoTrash, IcoPlus } from '../../components/icons';
-import { Chip, Dialog, Segmented } from '../../components/ui';
-import UpdateNodeModal from '../../components/UpdateNodeModal';
-import { usePanelUpdate } from '../../lib/panelUpdate';
+import { Chip, Dialog, Segmented, Switch } from '../../components/ui';
+import { getUpdateNoConfirm, setUpdateNoConfirm } from '../../lib/update';
 import ApiKeysPage from './apikeys';
 import AuditPage from './audit';
 import PrometheusInstall from './prometheus';
@@ -18,9 +17,10 @@ import './settings.css';
 
 // Вкладка «Настройки»: настройки самой панели, не конкретного сервера (те — в меню серверов).
 // Разделы — по вкладкам MD3 (primary tabs) сверху, виден один:
-//   Оформление — тема (хранится в браузере, lib/theme).
-//   Вкладки — какие вкладки показывать в меню: база (Пользователи, Мастер-ключи, Настройки, Журнал)
-//     есть всегда, дополнительный функционал (Релеи, Монитор, Прокси) отключается (./tabs).
+//   Оформление — один раздел из двух блоков: «Оформление» — тема (хранится
+//     в браузере, lib/theme); «Вкладки в меню» — какие вкладки показывать в меню: база
+//     (Пользователи, Настройки) есть всегда, дополнительный функционал (Релеи, Сети, Ротация,
+//     Перенос, Монитор, Прокси) отключается (./tabs).
 //   Сервер — деление канала и блокировка торрентов сервера из шапки (./server; туда ведёт и шестерёнка
 //     в меню серверов). Telegram-прокси раньше был здесь, теперь — вкладка «Прокси» (группа «Доп»).
 //   API-ключи, Аудит — бывшие отдельные вкладки меню; живут в подпапках и
@@ -39,7 +39,6 @@ interface MetricsToken {
 
 const SECTIONS = [
     { id: 'look',    label: 'Оформление' },
-    { id: 'tabs',    label: 'Вкладки' },
     { id: 'server',  label: 'Сервер' },
     { id: 'apikeys', label: 'API-ключи' },
     { id: 'prom',    label: 'Prometheus' },
@@ -49,11 +48,16 @@ const SECTIONS = [
 type SectionId = (typeof SECTIONS)[number]['id'];
 
 // Открытый раздел помнится в браузере — чтобы «Аудит» или «О панели» не искать заново
-// (туда же пишет openTab из lib/shared, когда другая вкладка ведёт в нужный раздел)
+// (туда же пишет openTab из lib/shared, когда другая вкладка ведёт в нужный раздел).
+// «Вкладки» раньше был отдельным разделом — старое сохранённое значение и openTab('settings', 'tabs')
+// открывают объединённый раздел «Оформление».
+const LEGACY_SECTIONS = new Map<string, SectionId>([['tabs', 'look']]);
 const indexOf = (id: SectionId) => SECTIONS.findIndex(t => t.id === id);
 function savedSection(): SectionId {
     try {
         const v = localStorage.getItem(SETTINGS_SECTION_KEY);
+        const legacy = v === null ? undefined : LEGACY_SECTIONS.get(v);
+        if (legacy) return legacy;
         if (SECTIONS.some(t => t.id === v)) return v as SectionId;
     } catch { /* не критично */ }
     return 'look';
@@ -88,6 +92,9 @@ export default function SettingsPage({ token, showMsg }: PageProps) {
     const [busy, setBusy]       = useState(false);
     const [brand, setBrand]     = useState<Brand>({ brand: BRAND_FALLBACK, channel: '', version: '' });
     const [nodes, setNodes]     = useState<NodeInfo[]>([]);
+    // Подтверждение обновления (нод, релеев, панели): галочка «Больше не спрашивать» в
+    // диалоге обновления выключает его; переключатель здесь возвращает окно обратно.
+    const [askUpdate, setAskUpdate] = useState(() => !getUpdateNoConfirm());
     // dir — откуда въезжает раздел: 1 — справа (вкладка правее прежней), -1 — слева, 0 — первый показ
     const [view, setView]       = useState<{ section: SectionId; dir: number }>(() => ({ section: savedSection(), dir: 0 }));
     const section = view.section;
@@ -181,24 +188,8 @@ export default function SettingsPage({ token, showMsg }: PageProps) {
         }
     }, [token, showMsg]);
 
-    // ── Обновление самой панели (раздел «О панели») ──
-    // Тот же хук, что и у кнопки «Обновить» в блоке бренда (App): подтверждение —
-    // UpdateNodeModal с локальным #0, после запуска опрос /ui/brand и перезагрузка.
-    const {
-        confirm: panelConfirm,
-        open: openPanelConfirm,
-        close: closePanelConfirm,
-        updating: panelUpdating,
-        start: startPanelUpdate,
-    } = usePanelUpdate({ token, version: brand.version, onBrand: setBrand, showMsg });
-
     const online = nodes.filter(n => n.online).length;
     const [senSpec, setSenSpec] = useState(false);   // диалог «Спецификация sen://» из «О панели»
-    // Синтетический локальный сервер #0 для UpdateNodeModal: имя и версия — из /ui/brand.
-    const panelNode: NodeInfo = {
-        id: 0, name: brand.brand || BRAND_FALLBACK, local: true, online: true, pending: false,
-        last_seen: null, version: brand.version || null, can_update: true, health: null,
-    };
 
     return (
         <>
@@ -218,27 +209,29 @@ export default function SettingsPage({ token, showMsg }: PageProps) {
             <div key={section} className="st-view" role="tabpanel" id={`st-panel-${section}`} aria-labelledby={`st-tab-${section}`}
                 style={{ '--st-dir': view.dir } as React.CSSProperties}>
             {section === 'look' && (
-            <section className="st-section">
-                <div className="st-row">
-                    <span className="st-row-text">
-                        <span className="st-row-name">Тема</span>
-                        <span className="st-hint">Запоминается в этом браузере</span>
-                    </span>
-                    <Segmented
-                        value={mode}
-                        ariaLabel="Тема"
-                        onChange={setThemeMode}
-                        options={THEMES.map(t => ({
-                            value: t.id,
-                            label: t.label,
-                            icon: mode === t.id ? <IcoCheck /> : undefined,
-                        }))}
-                    />
-                </div>
-            </section>
+            <>
+                <section className="st-section" aria-labelledby="st-look-appearance">
+                    <h2 className="st-group-title" id="st-look-appearance">Оформление</h2>
+                    <div className="st-row">
+                        <span className="st-row-text">
+                            <span className="st-row-name">Тема</span>
+                            <span className="st-hint">Запоминается в этом браузере</span>
+                        </span>
+                        <Segmented
+                            value={mode}
+                            ariaLabel="Тема"
+                            onChange={setThemeMode}
+                            options={THEMES.map(t => ({
+                                value: t.id,
+                                label: t.label,
+                                icon: mode === t.id ? <IcoCheck /> : undefined,
+                            }))}
+                        />
+                    </div>
+                </section>
+                <TabsSection token={token} />
+            </>
             )}
-
-            {section === 'tabs' && <TabsSection token={token} />}
 
             {section === 'prom' && <PrometheusInstall token={token} showMsg={showMsg} />}
 
@@ -301,28 +294,19 @@ export default function SettingsPage({ token, showMsg }: PageProps) {
                     <div><dt>Версия</dt><dd>{[brand.channel, brand.version].filter(Boolean).join(' ') || '—'}</dd></div>
                     <div><dt>Серверы</dt><dd>{nodes.length ? `${nodes.length}, на связи ${online}` : '—'}</dd></div>
                 </dl>
-                {brand.can_update && (
-                    <div className="st-row">
-                        <span className="st-row-text">
-                            <span className="st-row-name">Обновление панели</span>
-                            <span className="st-hint">
-                                Скачает свежую версию {brand.brand || BRAND_FALLBACK} и перезапустит сервисы —
-                                панель на пару минут станет недоступна. Данные и настройки сохранятся.
-                            </span>
-                        </span>
-                        <span className="st-row-ctl">
-                            <button
-                                type="button"
-                                className={`btn btn--tonal${panelUpdating ? ' is-busy' : ''}`}
-                                disabled={panelUpdating}
-                                onClick={() => { if (!panelUpdating) openPanelConfirm(); }}
-                            >
-                                <IcoRefresh />
-                                {panelUpdating ? 'Обновление запущено…' : 'Обновить панель'}
-                            </button>
-                        </span>
-                    </div>
-                )}
+                <div className="st-row">
+                    <span className="st-row-text">
+                        <span className="st-row-name">Спрашивать подтверждение перед обновлением</span>
+                    </span>
+                    <span className="st-row-ctl">
+                        <Switch
+                            compact
+                            on={askUpdate}
+                            label="Спрашивать подтверждение перед обновлением"
+                            onChange={on => { setAskUpdate(on); setUpdateNoConfirm(!on); }}
+                        />
+                    </span>
+                </div>
                 <div className="st-row">
                     <span className="st-row-text">
                         <span className="st-row-name">Спецификация sen://</span>
@@ -364,15 +348,6 @@ export default function SettingsPage({ token, showMsg }: PageProps) {
             )}
 
             {senSpec && <SenSpec onClose={() => setSenSpec(false)} />}
-
-            {panelConfirm && (
-                <UpdateNodeModal
-                    token={token}
-                    node={panelNode}
-                    onClose={closePanelConfirm}
-                    onStarted={startPanelUpdate}
-                />
-            )}
         </>
     );
 }

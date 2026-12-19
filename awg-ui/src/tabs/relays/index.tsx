@@ -3,9 +3,10 @@
 // LICENSE file in the root directory of this source tree.
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
-    apiFetch, timeAgo, copyText, limitDate,
+    apiFetch, timeAgo, copyText, limitDate, needsUpdate, announceHub,
     type RelayInfo, type RelayBindInput, type RelayJoinResult, type NodeInfo, type PageProps,
 } from '../../lib/shared';
+import { getUpdateNoConfirm, requestUpdate, updateErrorText } from '../../lib/update';
 import {
     IcoPlus, IcoRefresh, IcoTrash, IcoCopy, IcoSettings, IcoRelay,
 } from '../../components/icons';
@@ -144,9 +145,10 @@ const bindTarget = (b: RelayBindInput, servers: NodeInfo[]): BindTarget => {
 // ── Карточка релея ───────────────────────────────────────────────────────────
 // Иерархия: имя → состояние и версия → публичный адрес → ошибка маршрутов → пересылки →
 // действия. Действия всегда внизу слева, удаление — отдельно справа.
-function RelayCard({ relay, servers, updating, onUpdate, onSettings, onJoin, onRemove, onClientAddress }: {
+function RelayCard({ relay, servers, updateTarget, updating, onUpdate, onSettings, onJoin, onRemove, onClientAddress }: {
     relay:           RelayInfo;
     servers:         NodeInfo[];
+    updateTarget?:   string | null;   // целевая версия: версия не ниже — кнопки обновления нет
     updating:        boolean;   // обновление релея запущено (ждём переподключения с новой версией)
     onUpdate:        () => void;
     onSettings:      () => void;
@@ -156,11 +158,12 @@ function RelayCard({ relay, servers, updating, onUpdate, onSettings, onJoin, onR
 }) {
     const binds = relay.binds ?? [];
     const state = relayState(relay);
-    // Кнопка обновления — только у online-релея с агентом, умеющим обновляться по WSS.
-    // Пока обновление идёт (релей может пропасть с сети, и can_update станет false), кнопка
-    // остаётся на месте заблокированной, чтобы было видно, что процесс запущен.
+    // Кнопка обновления — только у online-релея с агентом, умеющим обновляться по WSS,
+    // и только когда есть куда обновляться (версия старше целевой). Пока обновление идёт
+    // (релей может пропасть с сети, и can_update станет false, а версия уже смениться),
+    // кнопка остаётся на месте заблокированной, чтобы было видно, что процесс запущен.
     const canUpdate = !!relay.can_update && relay.online && !relay.pending;
-    const showUpdate = canUpdate || updating;
+    const showUpdate = updating || (canUpdate && needsUpdate(relay.version, updateTarget));
     const nameId = `relay-${relay.id}-name`;
     const meta = relay.pending
         ? `id ${relay.id}${NBSP}· ещё не подключался`
@@ -174,7 +177,7 @@ function RelayCard({ relay, servers, updating, onUpdate, onSettings, onJoin, onR
 
     return (
         <article className="relay-card" aria-labelledby={nameId}>
-            <header className="relay-card-head">
+            <header className={`relay-card-head${showUpdate ? '' : ' relay-card-head--no-update'}`}>
                 <span className="relay-glyph" aria-hidden="true"><IcoRelay /></span>
                 <h3 className="relay-name" id={nameId}>{relay.name}</h3>
                 <div className="relay-state">
@@ -343,7 +346,7 @@ function RelayEmpty({ hubOk, onCreate }: { hubOk: boolean; onCreate: () => void 
                 маршруты панель пришлёт сама.
             </p>
             <button className="btn btn--primary" onClick={onCreate} disabled={!hubOk}
-                title={!hubOk ? 'Приём нод не настроен: релей подключается агентом, как сервер' : ''}>
+                title={!hubOk ? 'Приём нод выключен — включите его кнопкой «Настроить» в баннере выше' : ''}>
                 <IcoPlus /> Добавить релей
             </button>
         </div>
@@ -561,6 +564,100 @@ function BindsEditor({ binds, serverList, slotsFor, onChange }: {
     );
 }
 
+// ── Настройка приёма нод ─────────────────────────────────────────────────────
+// Включает хаб (NODE_PORT) прямо из вкладки: GET /ui/hub подставляет текущий порт,
+// PUT /ui/hub { enabled: true, port } сохраняет NODE_PORT в cli.env и применяет сразу
+// (TLS-сертификат при первом включении сервер создаёт сам). После сохранения новая
+// строка подключения понадобится узлам и релеям только при смене порта.
+function HubSettingsModal({ token, onClose, onSaved }: {
+    token:   string;
+    onClose: () => void;
+    onSaved: (port: number) => void;
+}) {
+    const [port, setPort]       = useState('');
+    const [enabled, setEnabled] = useState(false);
+    const [loading, setLoading] = useState(true);
+    const [busy, setBusy]       = useState(false);
+    const [error, setError]     = useState('');
+
+    useEffect(() => {
+        let alive = true;
+        apiFetch('GET', '/ui/hub', token)
+            .then(d => {
+                if (!alive) return;
+                setEnabled(d?.enabled === true);
+                setPort(d?.port != null ? String(d.port) : '');
+            })
+            .catch(e => { if (alive) setError(errText(e, 'Не удалось получить настройки приёма нод')); })
+            .finally(() => { if (alive) setLoading(false); });
+        return () => { alive = false; };
+    }, [token]);
+
+    const portErr = port !== '' && !portOk(port) ? 'Порт — целое число от 1 до 65535' : '';
+    const canSave = !loading && !busy && portOk(port);
+
+    const submit = async () => {
+        if (!portOk(port)) { setError('Порт — целое число от 1 до 65535'); return; }
+        setBusy(true); setError('');
+        try {
+            const n = Number(port.trim());
+            const d = await apiFetch('PUT', '/ui/hub', token, { enabled: true, port: n });
+            onSaved(typeof d?.port === 'number' ? d.port : n);
+        } catch (e) {
+            setError(errText(e, 'Не удалось включить приём нод'));
+            setBusy(false);
+        }
+    };
+
+    return (
+        <RelayModal
+            title="Подключение серверов и релеев"
+            onClose={onClose}
+            closeDisabled={busy}
+            footer={(
+                <>
+                    <button className="btn btn--text" disabled={busy} onClick={onClose}>Отмена</button>
+                    <button className="btn btn--primary" disabled={!canSave} onClick={() => void submit()}>
+                        {busy ? 'Сохраняем…' : enabled ? 'Сохранить' : 'Включить'}
+                    </button>
+                </>
+            )}
+        >
+            <p className="node-modal-hint">
+                Серверы и релеи подключаются к панели сами — исходящим соединением на порт приёма нод.
+                При первом включении панель создаст TLS-сертификат и начнёт принимать подключения сразу,
+                без перезапуска.
+            </p>
+            <Field
+                wrapLabel
+                className="relay-field"
+                labelClassName="relay-field-label"
+                hintClassName="relay-field-hint"
+                label="Порт"
+                hint="Целое число от 1 до 65535. Порт должен быть открыт в фаерволе (UFW)."
+                error={portErr || undefined}
+                errorClassName="relay-field-error"
+            >
+                <input
+                    className="field"
+                    placeholder="8443"
+                    inputMode="numeric"
+                    autoFocus
+                    value={port}
+                    aria-label="Порт приёма нод"
+                    onChange={e => setPort(e.target.value.replace(/[^0-9]/g, ''))}
+                    onKeyDown={e => { if (e.key === 'Enter' && canSave) void submit(); }}
+                />
+            </Field>
+            <p className="node-modal-hint">
+                Если сменить порт, нодам и релеям понадобится новая строка подключения — они подключатся
+                заново уже по ней.
+            </p>
+            {error && <p className="relay-form-error" role="alert">{error}</p>}
+        </RelayModal>
+    );
+}
+
 // ── Создание релея ───────────────────────────────────────────────────────────
 // Релей описывается по имени и (необязательно) публичному адресу — строка выдаётся без
 // маршрутов, серверы привяжутся из настроек после подключения.
@@ -610,8 +707,6 @@ function RelayCreateModal({ token, onClose, showMsg }: {
             {!result && (
                 <p className="node-modal-hint">
                     Релей — отдельная машина без VPN: пересылает клиентский трафик к серверам.
-                    Сразу после создания выдаётся строка подключения; привязка серверов — потом,
-                    в настройках релея.
                 </p>
             )}
             {!result && (
@@ -621,7 +716,7 @@ function RelayCreateModal({ token, onClose, showMsg }: {
                     labelClassName="relay-field-label"
                     hintClassName="relay-field-hint"
                     label="Название релея"
-                    hint="Так релей будет называться в списке и в строке подключения."
+                   
                 >
                     <input
                         className="field"
@@ -1195,13 +1290,14 @@ const RELAY_UPDATE_TIMEOUT_MS = 5 * 60_000;
 
 // Раздел «Amnezia Cascade» пока скрыт из интерфейса (переключатель вкладки убран);
 // компонент CascadePanel и его API остались на месте.
-export default function RelaysPage({ token, showMsg }: PageProps) {
+export default function RelaysPage({ token, showMsg, updateTarget = null }: PageProps) {
     const [relays, setRelays]         = useState<RelayInfo[] | null>(null);
     const [updatingRelays, setUpdatingRelays] = useState<Record<number, RelayUpdating>>({});
     const updatingRef                 = useRef<Record<number, RelayUpdating>>({});
     const loadSeq                     = useRef(0);
-    const [updateTarget, setUpdateTarget] = useState<RelayInfo | null>(null);
+    const [relayUpdateTarget, setRelayUpdateTarget] = useState<RelayInfo | null>(null);
     const [hubOk, setHubOk]           = useState(true);    // приём нод включён (NODE_PORT)
+    const [hubModal, setHubModal]     = useState(false);   // диалог «Подключение серверов и релеев»
     const [serverList, setServerList] = useState<NodeInfo[]>([]);
     const [netSlots, setNetSlots]     = useState<Record<number, string[]>>({});
     const [failed, setFailed]         = useState(false);
@@ -1253,6 +1349,16 @@ export default function RelaysPage({ token, showMsg }: PageProps) {
         const t = setInterval(() => void load(token), 15_000);
         return () => clearInterval(t);
     }, [token, load]);
+
+    // Приём нод включили: баннер уходит сразу, «Добавить релей» становится доступной,
+    // App узнаёт о хабе событием awg:hub, список перечитываем с сервера.
+    const onHubSaved = useCallback((port: number) => {
+        setHubModal(false);
+        setHubOk(true);
+        announceHub(true);
+        showMsg(`Приём нод включён на порту ${port}`);
+        void load(token);
+    }, [load, token, showMsg]);
 
     const mutateUpdating = useCallback((fn: (prev: Record<number, RelayUpdating>) => Record<number, RelayUpdating>) => {
         const next = fn(updatingRef.current);
@@ -1336,13 +1442,25 @@ export default function RelaysPage({ token, showMsg }: PageProps) {
     }, [token, hasUpdating, load, mutateUpdating, showMsg]);
 
     const startRelayUpdate = useCallback((r: RelayInfo) => {
-        setUpdateTarget(null);
+        setRelayUpdateTarget(null);
         mutateUpdating(prev => ({
             ...prev,
             [r.id]: { fromVersion: r.version ?? null, startedAt: Date.now(), sawDown: false },
         }));
         showMsg('Обновление релея запущено');
     }, [mutateUpdating, showMsg]);
+
+    // «Больше не спрашивать»: обновляем релей сразу, без диалога подтверждения;
+    // при ошибке — тост, состояние обновления не включаем.
+    const onUpdateRelay = useCallback(async (r: RelayInfo) => {
+        if (!getUpdateNoConfirm()) { setRelayUpdateTarget(r); return; }
+        try {
+            await requestUpdate(token, { kind: 'relay', id: r.id });
+            startRelayUpdate(r);
+        } catch (e) {
+            showMsg(updateErrorText(e));
+        }
+    }, [token, startRelayUpdate, showMsg]);
 
     const retry = () => { setFailed(false); void load(token); };
 
@@ -1399,9 +1517,14 @@ export default function RelaysPage({ token, showMsg }: PageProps) {
     return (
         <>
             {!hubOk && (
-                        <p className="relay-note relay-note--warn">
-                            Приём нод не настроен (NODE_PORT в .env) — агенты релеев не подключатся к панели.
-                        </p>
+                        <div className="relay-note relay-note--warn relay-hub-banner">
+                            <p className="relay-hub-text">
+                                Приём нод выключен — агенты серверов и релеев не смогут подключиться к панели.
+                            </p>
+                            <button className="btn btn--tonal" onClick={() => setHubModal(true)}>
+                                <IcoSettings /> Настроить
+                            </button>
+                        </div>
                     )}
 
                     <div className="toolbar relay-toolbar">
@@ -1411,7 +1534,7 @@ export default function RelaysPage({ token, showMsg }: PageProps) {
                                 className="btn btn--primary"
                                 onClick={() => setCreating(true)}
                                 disabled={!hubOk}
-                                title={!hubOk ? 'Приём нод не настроен: релей подключается агентом, как сервер' : ''}
+                                title={!hubOk ? 'Приём нод выключен — включите его кнопкой «Настроить» в баннере выше' : ''}
                             >
                                 <IcoPlus /> Добавить релей
                             </button>
@@ -1432,8 +1555,9 @@ export default function RelaysPage({ token, showMsg }: PageProps) {
                                     key={r.id}
                                     relay={r}
                                     servers={serverList}
+                                    updateTarget={updateTarget}
                                     updating={!!updatingRelays[r.id]}
-                                    onUpdate={() => setUpdateTarget(r)}
+                                    onUpdate={() => void onUpdateRelay(r)}
                                     onSettings={() => setSettings(r)}
                                     onJoin={() => setJoining(r)}
                                     onRemove={() => removeRelay(r)}
@@ -1443,15 +1567,16 @@ export default function RelaysPage({ token, showMsg }: PageProps) {
                         </div>
                     )}
 
-                    {updateTarget && (
+                    {relayUpdateTarget && (
                         <UpdateNodeModal
                             kind="relay"
                             token={token}
-                            node={updateTarget}
-                            onClose={() => setUpdateTarget(null)}
-                            onStarted={() => startRelayUpdate(updateTarget)}
+                            node={relayUpdateTarget}
+                            onClose={() => setRelayUpdateTarget(null)}
+                            onStarted={() => startRelayUpdate(relayUpdateTarget)}
                         />
                     )}
+                    {hubModal && <HubSettingsModal token={token} onClose={() => setHubModal(false)} onSaved={onHubSaved} />}
                     {creating && <RelayCreateModal token={token} onClose={closeAndReload} showMsg={showMsg} />}
                     {settings && (
                         <RelaySettingsModal

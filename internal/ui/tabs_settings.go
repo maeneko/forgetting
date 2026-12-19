@@ -1,7 +1,7 @@
 package ui
 
 // Настройка «какие необязательные вкладки показывать»: сервер помнит выключенные
-// необязательные вкладки, чтобы меню панели могло спрятать «Журнал», «Релеи», «Сети»,
+// необязательные вкладки, чтобы меню панели могло спрятать «Релеи», «Сети»,
 // «Ротацию», «Перенос», «Монитор» и «Прокси», когда они не нужны. Базовые вкладки
 // (users, masterkeys, settings) не выключаются никогда — они просто не входят в allowlist.
 //
@@ -19,7 +19,7 @@ import (
 
 // optionalTabs — allowlist необязательных вкладок. Порядок канонический: в нём же
 // нормализуются запросы и отдаётся ответ.
-var optionalTabs = []string{"connlog", "relays", "networks", "rotation", "migrate", "monitor", "proxy"}
+var optionalTabs = []string{"relays", "networks", "rotation", "migrate", "monitor", "proxy"}
 
 // tabsMetaKey — ключ sub_meta: JSON-массив выключенных необязательных вкладок.
 const tabsMetaKey = "tabs_disabled"

@@ -8,6 +8,7 @@ import './App.css';
 import {
     TOKEN_KEY, SERVER_KEY, TAB_KEY, BRAND_FALLBACK, apiFetch, setServerId, getServerId, openTab,
     fetchEnabledTabs, isOptionalTabId, resetTabsCache, OPTIONAL_TAB_IDS, copyText,
+    updateTargetVersion,
     type NodeInfo, type Brand, type UpdateCheck, type OptionalTabId,
 } from './lib/shared';
 import { IcoMenu, IcoLogout, IcoSun, IcoMoon, IcoRefresh, IcoMoreHoriz } from './components/icons';
@@ -15,6 +16,7 @@ import DrumTitle from './components/DrumTitle';
 import ServerSwitcher from './components/ServerSwitcher';
 import { useTheme, setThemeMode } from './lib/theme';
 import { usePanelUpdate } from './lib/panelUpdate';
+import { getUpdateNoConfirm, requestUpdate, updateErrorText } from './lib/update';
 import AddServerModal from './components/AddServerModal';
 import UpdateNodeModal from './components/UpdateNodeModal';
 import ServerCompat from './components/ServerCompat';
@@ -95,8 +97,20 @@ function BrandMark({ brand, className, update, updating, onUpdate }: {
     );
 }
 
+// Уведомление о действии. Новое встаёт в конец списка (визуально — снизу),
+// старые поднимаются вверх и каждая живёт по своему таймеру.
+type Toast = { id: number; text: string; leaving?: boolean };
+
+const TOAST_LIMIT   = 4;    // больше на экране не держим: старейшие уступают место новым
+const TOAST_MS      = 3000; // сколько тост висит до начала ухода
+const TOAST_EXIT_MS = 140;  // анимация ухода; совпадает с --motion-exit в tokens.css
+
+function prefersReducedMotion(): boolean {
+    return window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+}
+
 // Оболочка приложения: логин, тема, drawer/сайдбар, общая сессия (token,
-// список серверов и выбранный сервер, снэкбар) и переключение вкладок. Контент каждой вкладки приходит
+// список серверов и выбранный сервер, уведомления) и переключение вкладок. Контент каждой вкладки приходит
 // из реестра TABS — App про конкретные вкладки ничего не знает.
 export default function App() {
     const [token, setToken]           = useState(() => localStorage.getItem(TOKEN_KEY) ?? '');
@@ -110,12 +124,12 @@ export default function App() {
     const [modal, setModal]           = useState<{ node?: NodeInfo } | null>(null);
     // Нода, для которой открыт диалог подтверждения обновления, и запущенные обновления:
     // id → версия до запуска (ждём, пока нода переподключится с другой версией или истечёт таймаут).
-    const [updateTarget, setUpdateTarget] = useState<NodeInfo | null>(null);
+    const [updateNodeTarget, setUpdateNodeTarget] = useState<NodeInfo | null>(null);
     const [updatingNodes, setUpdatingNodes] = useState<Record<number, { fromVersion: string | null; startedAt: number }>>({});
     // Панель при самообновлении пропадает с сети; запоминаем это, чтобы понять, что
     // перезапуск состоялся, даже если версия не изменилась (обновлялись на ту же).
     const localUpdateSawDown = useRef(false);
-    const [msg, setMsg]               = useState('');
+    const [toasts, setToasts]         = useState<Toast[]>([]);
     const [drawerOpen, setDrawerOpen] = useState(false);
     const [moreOpen, setMoreOpen]     = useState(false);       // нижний лист «Ещё» на телефоне
     // Последняя открытая вкладка переживает перезагрузку. Сохранённый id проверяем по реестру:
@@ -145,16 +159,85 @@ export default function App() {
     // Есть ли релиз новее панели (GET /ui/update-check). Ошибка/сеть недоступны — молча null:
     // кнопки обновления просто нет.
     const [updateCheck, setUpdateCheck] = useState<UpdateCheck | null>(null);
+    // Целевая версия обновления для нод и релеев: максимум из версии панели и последнего
+    // релиза. Кнопка обновления показывается только у тех, кто старше цели.
+    const updateTarget = updateTargetVersion(panelVersion, updateCheck);
     const { theme }                   = useTheme();
     const touchStartX                 = useRef(0);
     const touchCurrentX               = useRef(0);
-    const msgTimer                    = useRef<number | undefined>(undefined);
+    const toastsRef                   = useRef<Toast[]>([]);
+    const toastSeq                    = useRef(0);
+    const toastTimers                 = useRef<Map<number, number>>(new Map());
+
+    // Список тостов меняем только здесь: ref хранит актуальный состав сразу, чтобы
+    // несколько showMsg подряд в одном тике видели друг друга, а не устаревший state.
+    const commitToasts = useCallback((next: Toast[]) => {
+        toastsRef.current = next;
+        setToasts(next);
+    }, []);
+
+    const clearToastTimer = useCallback((id: number) => {
+        const timer = toastTimers.current.get(id);
+        if (timer !== undefined) {
+            window.clearTimeout(timer);
+            toastTimers.current.delete(id);
+        }
+    }, []);
+
+    // Снять тост: помечаем уходящим (CSS доигрывает сворачивание), затем убираем из списка.
+    const dismissToast = useCallback((id: number) => {
+        clearToastTimer(id);
+        const list = toastsRef.current;
+        if (!list.some(t => t.id === id)) return;
+        if (list.some(t => t.id === id && !t.leaving)) {
+            commitToasts(list.map(t => (t.id === id ? { ...t, leaving: true } : t)));
+        }
+        const timer = window.setTimeout(() => {
+            toastTimers.current.delete(id);
+            commitToasts(toastsRef.current.filter(t => t.id !== id));
+        }, prefersReducedMotion() ? 0 : TOAST_EXIT_MS);
+        toastTimers.current.set(id, timer);
+    }, [clearToastTimer, commitToasts]);
+
+    // Свой таймер у каждого тоста: новый не продлевает и не гасит старые.
+    const armToast = useCallback((id: number) => {
+        clearToastTimer(id);
+        toastTimers.current.set(id, window.setTimeout(() => dismissToast(id), TOAST_MS));
+    }, [clearToastTimer, dismissToast]);
 
     const showMsg = useCallback((text: string) => {
-        setMsg(text);
-        // Новое сообщение отменяет таймер прошлого: иначе старое «через 3 с» гасит свежий снэкбар.
-        window.clearTimeout(msgTimer.current);
-        msgTimer.current = window.setTimeout(() => setMsg(''), 3000);
+        const list = toastsRef.current;
+        // Тот же текст уже на экране — не копим дубли, а продлеваем показ
+        // (и возвращаем тост, если он уже начинал уходить).
+        const same = list.find(t => t.text === text);
+        if (same) {
+            if (same.leaving) commitToasts(list.map(t => (t.id === same.id ? { ...t, leaving: false } : t)));
+            armToast(same.id);
+            return;
+        }
+        const id = ++toastSeq.current;
+        const active = list.filter(t => !t.leaving);
+        // Переполнение: старейшие уходят с анимацией, освобождая место новому.
+        const overflow = active.slice(0, Math.max(0, active.length + 1 - TOAST_LIMIT));
+        commitToasts([...list, { id, text }]);
+        armToast(id);
+        for (const old of overflow) dismissToast(old.id);
+    }, [armToast, commitToasts, dismissToast]);
+
+    // Выход из сессии: снимаем все уведомления вместе с их таймерами.
+    const clearToasts = useCallback(() => {
+        for (const timer of toastTimers.current.values()) window.clearTimeout(timer);
+        toastTimers.current.clear();
+        commitToasts([]);
+    }, [commitToasts]);
+
+    // Размонтирование: гасим все таймеры тостов, чтобы они не сработали в пустоту.
+    useEffect(() => {
+        const timers = toastTimers.current;
+        return () => {
+            for (const timer of timers.values()) window.clearTimeout(timer);
+            timers.clear();
+        };
     }, []);
 
     // Обновление самой панели из кнопки в блоке бренда (и «Настройки → О панели» — тот же хук
@@ -247,7 +330,8 @@ export default function App() {
         resetTabsCache();
         setDrawerOpen(false);
         setMoreOpen(false);
-    }, [token]);
+        clearToasts();
+    }, [token, clearToasts]);
 
     const deleteNode = useCallback(async (n: NodeInfo) => {
         if (!confirm(`Удалить сервер «${n.name}»? Нода отключится от панели.`)) return;
@@ -272,13 +356,26 @@ export default function App() {
     // переподключится уже с новой версией, а у локального #0 перезапустится сама панель.
     // Кнопка остаётся заблокированной, пока не увидим новую версию в /ui/nodes (или не истечёт таймаут).
     const startNodeUpdate = useCallback((n: NodeInfo) => {
-        setUpdateTarget(null);
+        setUpdateNodeTarget(null);
         if (n.local) localUpdateSawDown.current = false;
         setUpdatingNodes(prev => ({ ...prev, [n.id]: { fromVersion: n.version, startedAt: Date.now() } }));
         showMsg(n.local
             ? 'Обновление панели запущено — страница перезагрузится после перезапуска'
             : 'Обновление ноды запущено');
     }, [showMsg]);
+
+    // Кнопка обновления у сервера в меню: «Больше не спрашивать» — сразу шлём запрос
+    // (локальный #0 — обновление самой панели, удалённая нода — по WSS), иначе открываем
+    // диалог подтверждения. При ошибке показываем тост и состояние обновления не трогаем.
+    const onUpdateNode = useCallback(async (n: NodeInfo) => {
+        if (!getUpdateNoConfirm()) { setUpdateNodeTarget(n); return; }
+        try {
+            await requestUpdate(token, n.local ? { kind: 'panel' } : { kind: 'node', id: n.id });
+            startNodeUpdate(n);
+        } catch (e) {
+            showMsg(updateErrorText(e));
+        }
+    }, [token, startNodeUpdate, showMsg]);
 
     // Пока есть запущенные обновления, опрашиваем список нод чаще обычного (раз в 3 с),
     // чтобы сразу заметить переподключение с новой версией.
@@ -588,6 +685,14 @@ export default function App() {
         return () => document.removeEventListener('keydown', h);
     }, [drawerOpen]);
 
+    // Приём нод включили из «Релеев»: «Добавить сервер» в меню серверов доступно сразу,
+    // без ожидания следующего опроса /ui/nodes.
+    useEffect(() => {
+        const h = (e: Event) => setHubEnabled(!!(e as CustomEvent<boolean>).detail);
+        window.addEventListener('awg:hub', h);
+        return () => window.removeEventListener('awg:hub', h);
+    }, []);
+
         const statusLabel = statusText.replace(/^(online|offline):/, '');
     // Открытая вкладка могла только что исчезнуть из меню — до эффекта выше показываем первую доступную,
     // а не пустую страницу.
@@ -667,6 +772,7 @@ export default function App() {
                                 serverId={serverId}
                                 hubEnabled={hubEnabled}
                                 panelVersion={panelVersion}
+                                updateTarget={updateTarget}
                                 onSelect={pickServer}
                                 onAdd={() => setModal({})}
                                 onJoin={n => setModal({ node: n })}
@@ -676,7 +782,7 @@ export default function App() {
                                 onCopyIp={copyIp}
                                 restarting={restarting}
                                 showRestart={showRestart}
-                                onUpdateNode={setUpdateTarget}
+                                onUpdateNode={onUpdateNode}
                                 updatingNodeIds={updatingNodeIds}
                             />
                         )}
@@ -760,6 +866,7 @@ export default function App() {
                                             serverId={serverId}
                                             hubEnabled={hubEnabled}
                                             panelVersion={panelVersion}
+                                            updateTarget={updateTarget}
                                             onSelect={pickServer}
                                             onAdd={() => setModal({})}
                                             onJoin={n => setModal({ node: n })}
@@ -770,7 +877,7 @@ export default function App() {
                                             onCopyIp={copyIp}
                                             restarting={restarting}
                                             showRestart={showRestart}
-                                            onUpdateNode={setUpdateTarget}
+                                            onUpdateNode={onUpdateNode}
                                             updatingNodeIds={updatingNodeIds}
                                         />
                                     )}
@@ -806,7 +913,7 @@ export default function App() {
                                 // key: при смене сервера вкладка монтируется заново и читает данные уже с ним.
                                 // Suspense нужен для lazy-вкладок: чанк грузится при первом открытии.
                                 <Suspense fallback={<div className="tab-loading" aria-busy="true"><Skeleton height={18} /><Skeleton height={140} /></div>}>
-                                    <tab.Page key={`${tab.id}:${serverId}`} token={token} showMsg={showMsg} />
+                                    <tab.Page key={`${tab.id}:${serverId}`} token={token} showMsg={showMsg} updateTarget={updateTarget} />
                                 </Suspense>
                             )}
                         </main>
@@ -897,12 +1004,12 @@ export default function App() {
                 />
             )}
 
-            {updateTarget && (
+            {updateNodeTarget && (
                 <UpdateNodeModal
                     token={token}
-                    node={updateTarget}
-                    onClose={() => setUpdateTarget(null)}
-                    onStarted={() => startNodeUpdate(updateTarget)}
+                    node={updateNodeTarget}
+                    onClose={() => setUpdateNodeTarget(null)}
+                    onStarted={() => startNodeUpdate(updateNodeTarget)}
                 />
             )}
 
@@ -915,7 +1022,17 @@ export default function App() {
                 />
             )}
 
-            {msg && <div className="snack">{msg}</div>}
+            {/* Живой регион есть всегда (пустой), чтобы скринридер объявлял и первый тост.
+                Новые тосты — в конец списка: в стопке, прижатой к низу, это снизу. */}
+            <div className="snack-stack" role="status" aria-live="polite" aria-atomic="false">
+                {toasts.map(t => (
+                    <div key={t.id} className={`snack-slot${t.leaving ? ' snack-slot--leaving' : ''}`}>
+                        <div className="snack-clip">
+                            <div className="snack">{t.text}</div>
+                        </div>
+                    </div>
+                ))}
+            </div>
         </div>
     );
 }

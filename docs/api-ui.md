@@ -24,6 +24,8 @@ TOKEN=$(curl -s -X POST http://HOST:PORT/login \
 | `GET /ui/nodes` | `{ hub, local, version, nodes: [{ id, name, local, online, pending, last_seen, connected_at, last_error, version, health, outdated, gen_outdated, can_update }] }`. `can_update` — true у online-ноды, чей агент умеет обновляться по WSS; у локального сервера #0 — когда доступно обновление панели из интерфейса |
 | `POST /ui/nodes/:id/update` | Запускает обновление удалённой ноды или релея по WSS (id из `GET /ui/nodes` или `GET /ui/relays`). `202 { "ok": true, "updating": true }` — команда принята агентом (дальше нода перезапускает сервисы и переподключается уже с новой версией). `404` — неизвестный id или локальный сервер; `409` — сервер/релей не в сети или агент не поддерживает обновление; `502`/`504` — не удалось отправить команду или агент не ответил |
 | `POST /ui/panel/update` | Запускает обновление самой панели (standalone или core без VPN) в фоне: установщик `install.sh` с `ACTION=update AUTO=y` работает вне cgroup панели и перезапускает сервисы. `202 { "ok": true, "updating": true }`; `409` — обновление из интерфейса недоступно (не Linux/root/контейнер) или уже запущено; `500` — не удалось запустить |
+| `GET /ui/hub` | Настройка приёма нод: `{ "enabled": true, "port": 8443, "ready": true }` (`port: null` — выключено; `ready` — хаб слушает и сертификат загружен) |
+| `PUT /ui/hub` | Включает/выключает приём нод и меняет порт: тело `{ "enabled": true, "port": 8443 }` или `{ "enabled": false }` / `{ "off": true }`. Пишет `NODE_PORT` в `cli.env` и применяет сразу: поднимает/останавливает WSS-хаб, при первом включении создаёт сертификат. `200` с тем же объектом и `"ok": true`; `400` — порт не 1–65535 или совпадает с `PORT`/`SUB_PORT`; `500` — ошибка сохранения/запуска. При смене порта текущие ноды отключаются и подключатся уже на новой строке подключения |
 
 ## Релеи
 
@@ -35,8 +37,8 @@ TOKEN=$(curl -s -X POST http://HOST:PORT/login \
 
 | Метод | Ответ |
 |---|---|
-| `GET /ui/brand` | `{ "brand": "Forgetting", "channel": "Beta", "version": "0.6.4.2", "can_update": true }` — имя и версия панели для вордмарка, `can_update` — можно ли обновить панель из интерфейса (`POST /ui/panel/update`); за авторизацией, чтобы сканер не опознал панель |
-| `GET /ui/update-check` | `{ "current": "0.6.4.2", "latest": "0.6.5", "available": true, "url": "https://github.com/maeneko/forgetting/releases/tag/v0.6.5", "can_update": true }` — есть ли релиз новее установленной панели (последний релиз на GitHub, кэш 30 мин; свой источник — `UPDATE_CHECK_URL` в окружении панели). При недоступности сети/API — `200` с `available: false`, `latest: null` |
+| `GET /ui/brand` | `{ "brand": "Forgetting", "channel": "Beta", "version": "0.6.5", "can_update": true }` — имя и версия панели для вордмарка, `can_update` — можно ли обновить панель из интерфейса (`POST /ui/panel/update`); за авторизацией, чтобы сканер не опознал панель |
+| `GET /ui/update-check` | `{ "current": "0.6.5", "latest": "0.6.6", "available": true, "url": "https://github.com/maeneko/forgetting/releases/tag/v0.6.6", "can_update": true }` — есть ли релиз новее установленной панели (последний релиз на GitHub, кэш 30 мин; свой источник — `UPDATE_CHECK_URL` в окружении панели). При недоступности сети/API — `200` с `available: false`, `latest: null` |
 | `GET /health` | `{ "status", "server", "ip", "gen", "awg": { "status", "peers", "module", "tools" } }`. `200`, если интерфейс поднят, иначе `503` и `status: "degraded"` |
 | `GET /awg/status` | `{ "up": true, "peers": 3, "publicKey": "…" }` |
 

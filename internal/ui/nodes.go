@@ -31,6 +31,7 @@ import (
 
 	"github.com/coder/websocket"
 
+	"github.com/maeneko/forgetting/internal/envfile"
 	"github.com/maeneko/forgetting/internal/jsjson"
 )
 
@@ -215,11 +216,19 @@ type deleteVeto struct {
 }
 
 type Nodes struct {
-	a      *App
-	port   int
-	local  bool
-	tls    *tls.Config
-	pin    []byte
+	a *App
+	// port/tls/pin — настройки хаба; меняются из панели (SetHubPort) под hubCfgMu,
+	// читаются обработчиками через hubSnapshot() под hubMu.
+	port  int
+	local bool
+	tls   *tls.Config
+	pin   []byte
+	// hubCfgMu сериализует смену настроек хаба; hubMu — короткий доступ к port/tls/pin/hubStop.
+	hubCfgMu  sync.Mutex
+	hubMu     sync.Mutex
+	startOnce sync.Once
+	hubStop   chan struct{}
+
 	mu     sync.Mutex
 	conns  map[int64]*nodeConn
 	health map[int64]*health
@@ -233,7 +242,7 @@ type Nodes struct {
 
 	closed    chan struct{}
 	closeOnce sync.Once
-	hubSrv    *http.Server // текущий слушатель (под mu) — Stop закрывает и его
+	hubSrv    *http.Server // текущий слушатель (под mu) — Stop/SetHubPort закрывают его
 
 	hmu            sync.Mutex
 	onlineHandler  []func(id int)
@@ -251,12 +260,6 @@ func newNodes(a *App) (*Nodes, error) {
 		conns: map[int64]*nodeConn{}, health: map[int64]*health{}, state: map[int64]*nodeState{},
 		failHits: map[string]*rateEntry{}, noBatch: map[int64]bool{}, closed: make(chan struct{}),
 	}
-	file := func(env, name string) string {
-		if v := os.Getenv(env); v != "" {
-			return v
-		}
-		return filepath.Join(a.baseDir, name)
-	}
 	// TLS: самоподписанный сертификат, pin которого зашит в join-строки. Имя в нём случайное:
 	// одинаковое у всех серверов было бы сигнатурой для сканера (pin — по ключу, не по имени). Живёт столько же,
 	// сколько core: пересоздать = переподключить все ноды.
@@ -265,7 +268,7 @@ func newNodes(a *App) (*Nodes, error) {
 	// журнал: молчаливая замена ломает pin у всех нод, и они навсегда остаются «нет связи»
 	// (TLS-рукопожатие рвётся до первого кадра, хаб при этом не пишет ничего).
 	if n.port != 0 {
-		keyF, crtF := file("NODE_TLS_KEY_FILE", "node_tls.key"), file("NODE_TLS_CERT_FILE", "node_tls.crt")
+		keyF, crtF := n.hubTLSFiles()
 		if err := n.loadHubTLS(keyF, crtF); err != nil {
 			hubWarnf("nodes: идентичность хаба не загружена: %v — приём нод отключён, ноды останутся offline", err)
 			n.tls, n.pin = nil, nil
@@ -338,10 +341,21 @@ var (
 	hubWarnf = warnf
 )
 
-// loadHubTLS — идентичность хаба из node_tls.*. Ничего не перезаписывает: новые файлы
+// hubTLSFiles — пути ключа и сертификата идентичности хаба (env или каталог панели).
+func (n *Nodes) hubTLSFiles() (string, string) {
+	file := func(env, name string) string {
+		if v := os.Getenv(env); v != "" {
+			return v
+		}
+		return filepath.Join(n.a.baseDir, name)
+	}
+	return file("NODE_TLS_KEY_FILE", "node_tls.key"), file("NODE_TLS_CERT_FILE", "node_tls.crt")
+}
+
+// readHubTLS — идентичность хаба из node_tls.*. Ничего не перезаписывает: новые файлы
 // создаются, только когда нет обоих. Один файл без второго — ошибка: достроить пару нельзя,
 // не сломав pin у уже подключённых нод.
-func (n *Nodes) loadHubTLS(keyF, crtF string) error {
+func (n *Nodes) readHubTLS(keyF, crtF string) (*tls.Config, []byte, error) {
 	keyOK, crtOK := exists(keyF), exists(crtF)
 	switch {
 	case !keyOK && !crtOK:
@@ -349,7 +363,7 @@ func (n *Nodes) loadHubTLS(keyF, crtF string) error {
 		cmd := exec.Command("openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes",
 			"-keyout", keyF, "-out", crtF, "-days", "3650", "-subj", "/CN="+randomCN())
 		if err := cmd.Run(); err != nil {
-			return fmt.Errorf("openssl не создал %s: %w", crtF, err)
+			return nil, nil, fmt.Errorf("openssl не создал %s: %w", crtF, err)
 		}
 		os.Chmod(keyF, 0o600)
 		os.Chmod(crtF, 0o600)
@@ -359,22 +373,109 @@ func (n *Nodes) loadHubTLS(keyF, crtF string) error {
 		if !keyOK {
 			missing = keyF
 		}
-		return fmt.Errorf("есть только один файл идентичности, нет %s (второй не пересоздаю: pin у нод сломается)", missing)
+		return nil, nil, fmt.Errorf("есть только один файл идентичности, нет %s (второй не пересоздаю: pin у нод сломается)", missing)
 	}
 	crt, err := os.ReadFile(crtF)
 	if err != nil {
-		return err
+		return nil, nil, err
 	}
 	cert, err := tls.LoadX509KeyPair(crtF, keyF)
 	if err != nil {
-		return fmt.Errorf("пара %s / %s не читается: %w", crtF, keyF, err)
+		return nil, nil, fmt.Errorf("пара %s / %s не читается: %w", crtF, keyF, err)
 	}
 	pin, err := spkiPin(crt)
 	if err != nil {
+		return nil, nil, err
+	}
+	return &tls.Config{Certificates: []tls.Certificate{cert}}, pin, nil
+}
+
+// loadHubTLS загружает идентичность в поля узла (вызывается до старта горутин).
+func (n *Nodes) loadHubTLS(keyF, crtF string) error {
+	cfg, pin, err := n.readHubTLS(keyF, crtF)
+	if err != nil {
 		return err
 	}
-	n.tls = &tls.Config{Certificates: []tls.Certificate{cert}}
-	n.pin = pin
+	n.hubMu.Lock()
+	n.tls, n.pin = cfg, pin
+	n.hubMu.Unlock()
+	return nil
+}
+
+// hubSnapshot — согласованный снимок настроек хаба для join-строк и проверок готовности.
+func (n *Nodes) hubSnapshot() (int, *tls.Config, []byte) {
+	n.hubMu.Lock()
+	defer n.hubMu.Unlock()
+	return n.port, n.tls, n.pin
+}
+
+func (n *Nodes) hubPort() int {
+	port, _, _ := n.hubSnapshot()
+	return port
+}
+
+// SetHubPort включает/выключает приём нод и меняет порт хаба без перезапуска панели.
+// Настройка сохраняется в cli.env (NODE_PORT), TLS-идентичность при необходимости создаётся
+// заново. Старые соединения закрываются — агенты переподключатся на новый адрес.
+func (n *Nodes) SetHubPort(port int) error {
+	n.hubCfgMu.Lock()
+	defer n.hubCfgMu.Unlock()
+	if port < 0 || port > 65535 {
+		return fmt.Errorf("%w: порт — целое число от 1 до 65535", errHubPort)
+	}
+	if port > 0 {
+		if p := envNum("PORT"); p == port {
+			return fmt.Errorf("%w: порт %d уже занят панелью", errHubPort, port)
+		}
+		if p := envNum("SUB_PORT"); p == port {
+			return fmt.Errorf("%w: порт %d уже занят подпиской", errHubPort, port)
+		}
+	}
+	curPort, curTLS, curPin := n.hubSnapshot()
+	tlsCfg, pin := curTLS, curPin
+	if port > 0 && (tlsCfg == nil || len(pin) == 0) {
+		keyF, crtF := n.hubTLSFiles()
+		cfg, p, err := n.readHubTLS(keyF, crtF)
+		if err != nil {
+			return fmt.Errorf("идентичность хаба: %w", err)
+		}
+		tlsCfg, pin = cfg, p
+	}
+	// Порт меняется — заранее убеждаемся, что его можно занять, не трогая работающий хаб.
+	if port > 0 && port != curPort {
+		ln, err := listen(port)
+		if err != nil {
+			return fmt.Errorf("%w: порт %d недоступен: %v", errHubPort, port, err)
+		}
+		ln.Close()
+	}
+	if file := os.Getenv("CLI_ENV_FILE"); file != "" {
+		val := ""
+		if port > 0 {
+			val = strconv.Itoa(port)
+		}
+		if err := envfile.Set(file, [][2]string{{"NODE_PORT", val}}); err != nil {
+			return fmt.Errorf("запись NODE_PORT в cli.env: %w", err)
+		}
+	}
+	n.hubMu.Lock()
+	running := n.hubStop != nil
+	n.hubMu.Unlock()
+	if port == curPort && tlsCfg == curTLS && (port == 0 || running) {
+		return nil
+	}
+	n.stopHubLocked("hub reconfigured")
+	n.hubMu.Lock()
+	n.port, n.tls, n.pin = port, tlsCfg, pin
+	if port == 0 {
+		n.tls, n.pin = nil, nil
+	}
+	n.hubMu.Unlock()
+	if port > 0 && tlsCfg != nil {
+		n.startHubLocked(port, tlsCfg)
+	} else if port == 0 {
+		hubLogf("nodes: hub выключен из панели")
+	}
 	return nil
 }
 
@@ -847,6 +948,36 @@ func (n *Nodes) refreshHealth(id int64) {
 	if r != nil {
 		d = r.Data
 	}
+	// Пиры считаем по всем каналам сервера (awg1 + sen0/sen1): /health без slot
+	// отдаёт только awg1, а /api/slots — peers каждого канала. Старый awg-ctrl
+	// без /api/slots (404) — остаётся число из /health.
+	peers := field(d, "awg", "peers")
+	if peers == nil {
+		peers = 0.0
+	}
+	if r != nil && ok2xx(r.Status) {
+		if _, ok := field(d, "server").(string); ok {
+			var rs *CtrlResp
+			if id == 0 && n.local {
+				rs, _ = n.a.ctrlLocal("GET", "/api/slots", nil)
+			} else {
+				rs = n.rpc(id, "GET", "/api/slots", nil)
+			}
+			if rs != nil && ok2xx(rs.Status) {
+				if slots := arr(field(rs.Data, "slots")); len(slots) > 0 {
+					total := 0.0
+					for _, x := range slots {
+						if o, ok := x.(jsjson.Object); ok {
+							if v, ok := field(o, "peers").(float64); ok {
+								total += v
+							}
+						}
+					}
+					peers = total
+				}
+			}
+		}
+	}
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	if server, ok := field(d, "server").(string); ok {
@@ -858,7 +989,7 @@ func (n *Nodes) refreshHealth(id int64) {
 		}
 		n.health[id] = &health{
 			Server: server, IP: or(field(d, "ip"), ""), Gen: field(d, "gen"), GenKnown: genKnownField(field(d, "gen")),
-			Peers: or(field(d, "awg", "peers"), 0.0),
+			Peers: peers,
 			AwgUp: field(d, "awg", "status") == "ok", Module: or(field(d, "awg", "module"), ""), Tools: or(field(d, "awg", "tools"), ""),
 		}
 		// Поколение из /health тоже переживает потерю кэша: гейт не должен открыться,
@@ -1360,31 +1491,57 @@ func (n *Nodes) nodeMetrics(c *nodeConn, id any) {
 	c.ws.Write(context.Background(), websocket.MessageText, jsjson.MustMarshal(res))
 }
 
-// Start поднимает хаб (если настроен) и периодические ping/health.
+// Start поднимает хаб (если настроен) и периодические ping/health. Фоновые циклы
+// запускаются всегда: хаб можно включить позже из панели (SetHubPort).
 func (n *Nodes) Start() {
-	if n.local {
-		go n.refreshHealth(0)
-		go n.fireOnline(0)
-	}
-	if n.port == 0 {
-		hubLogf("nodes: hub выключен: NODE_PORT не задан")
-		return
-	}
-	if n.tls == nil {
-		hubWarnf("nodes: hub выключен: нет идентичности хаба (node_tls.*) — ноды будут offline до её восстановления")
-		return
-	}
-	mux := http.NewServeMux()
-	mux.HandleFunc("/node/v1", n.serveWS)
-	go n.serveHub(mux)
-	go n.keepalive()
-	go n.healthLoop()
+	n.startOnce.Do(func() {
+		if n.local {
+			go n.refreshHealth(0)
+			go n.fireOnline(0)
+		}
+		go n.keepalive()
+		go n.healthLoop()
+
+		n.hubCfgMu.Lock()
+		defer n.hubCfgMu.Unlock()
+		port, tlsCfg, pin := n.hubSnapshot()
+		if port == 0 {
+			hubLogf("nodes: hub выключен: NODE_PORT не задан")
+			return
+		}
+		if tlsCfg == nil || len(pin) == 0 {
+			hubWarnf("nodes: hub выключен: нет идентичности хаба (node_tls.*) — ноды будут offline до её восстановления")
+			return
+		}
+		n.startHubLocked(port, tlsCfg)
+	})
 }
 
-// Stop — остановка хаба: слушатель больше не поднимается, соединения нод закрываются с
-// причиной «hub shutdown» (панель показывает их offline, OnOffline получает причину).
-func (n *Nodes) Stop() {
-	n.closeOnce.Do(func() { close(n.closed) })
+// startHubLocked запускает горутину слушателя; вызывается под hubCfgMu.
+func (n *Nodes) startHubLocked(port int, tlsCfg *tls.Config) {
+	select {
+	case <-n.closed:
+		return
+	default:
+	}
+	stop := make(chan struct{})
+	n.hubMu.Lock()
+	n.hubStop = stop
+	n.hubMu.Unlock()
+	mux := http.NewServeMux()
+	mux.HandleFunc("/node/v1", n.serveWS)
+	go n.serveHub(mux, port, tlsCfg, stop)
+}
+
+// stopHubLocked останавливает текущий слушатель и закрывает соединения нод; вызывается под hubCfgMu.
+func (n *Nodes) stopHubLocked(reason string) {
+	n.hubMu.Lock()
+	stop := n.hubStop
+	n.hubStop = nil
+	n.hubMu.Unlock()
+	if stop != nil {
+		close(stop)
+	}
 	n.mu.Lock()
 	srv := n.hubSrv
 	n.hubSrv = nil
@@ -1397,31 +1554,54 @@ func (n *Nodes) Stop() {
 		srv.Close()
 	}
 	for id, c := range conns {
-		c.fail("hub shutdown")
+		c.fail(reason)
 		c.ws.CloseNow()
-		n.closeConn(id, c, "hub shutdown")
+		n.closeConn(id, c, reason)
 	}
+}
+
+// Stop — остановка хаба: слушатель больше не поднимается, соединения нод закрываются с
+// причиной «hub shutdown» (панель показывает их offline, OnOffline получает причину).
+func (n *Nodes) Stop() {
+	n.hubCfgMu.Lock()
+	defer n.hubCfgMu.Unlock()
+	n.closeOnce.Do(func() { close(n.closed) })
+	n.stopHubLocked("hub shutdown")
 }
 
 // serveHub держит хаб поднятым: занятый порт или разовый сбой TLS не выключают приём нод до
 // перезапуска панели — повтор с паузой 1 → 2 → … → 30 с. Ошибка ServeTLS больше не теряется.
-func (n *Nodes) serveHub(h http.Handler) {
+// Плановый stop (Stop/SetHubPort) завершает слушатель без ложного предупреждения.
+func (n *Nodes) serveHub(h http.Handler, port int, tlsCfg *tls.Config, stop <-chan struct{}) {
 	wait := time.Second
 	for {
 		select {
 		case <-n.closed:
 			return
+		case <-stop:
+			return
 		default:
 		}
 		started := time.Now()
-		ln, err := listen(n.port)
+		ln, err := listen(port)
 		if err == nil {
-			srv := &http.Server{Addr: fmt.Sprintf(":%d", n.port), Handler: h, TLSConfig: n.tls, ReadHeaderTimeout: 15 * time.Second,
+			srv := &http.Server{Addr: fmt.Sprintf(":%d", port), Handler: h, TLSConfig: tlsCfg, ReadHeaderTimeout: 15 * time.Second,
 				ErrorLog: quietLog()}
 			n.mu.Lock()
 			n.hubSrv = srv
 			n.mu.Unlock()
-			hubLogf("nodes: hub on :%d (wss)", n.port)
+			select {
+			case <-n.closed:
+				srv.Close()
+				ln.Close()
+				return
+			case <-stop:
+				srv.Close()
+				ln.Close()
+				return
+			default:
+			}
+			hubLogf("nodes: hub on :%d (wss)", port)
 			err = srv.ServeTLS(ln, "", "")
 			ln.Close()
 			n.mu.Lock()
@@ -1436,11 +1616,15 @@ func (n *Nodes) serveHub(h http.Handler) {
 		select {
 		case <-n.closed:
 			return
+		case <-stop:
+			return
 		default:
 		}
-		hubWarnf("nodes: хаб не слушает :%d: %v — повтор через %s", n.port, err, wait)
+		hubWarnf("nodes: хаб не слушает :%d: %v — повтор через %s", port, err, wait)
 		select {
 		case <-n.closed:
+			return
+		case <-stop:
 			return
 		case <-time.After(wait):
 		}
@@ -1517,21 +1701,26 @@ func (n *Nodes) healthLoop() {
 
 // ── Роуты панели (/ui/nodes, за JWT) ────────────────────────────────────────
 
-func (n *Nodes) hubReady() bool { return n.port > 0 && n.tls != nil && n.pin != nil }
+func (n *Nodes) hubReady() bool {
+	port, tlsCfg, pin := n.hubSnapshot()
+	return port > 0 && tlsCfg != nil && len(pin) > 0
+}
 
 // home — публичный адрес хаба, который он сообщает нодам в ready (агент звонит туда первым).
 // Из SUB_HOST: у панели один публичный адрес; не задан — нодам хватает адреса из join.
 func (n *Nodes) home() string {
 	host := strings.TrimSpace(os.Getenv("SUB_HOST"))
-	if host == "" || !n.hubReady() {
+	port, tlsCfg, pin := n.hubSnapshot()
+	if host == "" || port == 0 || tlsCfg == nil || len(pin) == 0 {
 		return ""
 	}
-	return net.JoinHostPort(host, strconv.Itoa(n.port))
+	return net.JoinHostPort(host, strconv.Itoa(port))
 }
 
 func (n *Nodes) joinString(host string, id int64, secret []byte) string {
-	b := jsjson.MustMarshal(jsjson.Object{{Key: "v", Val: 1}, {Key: "h", Val: host}, {Key: "p", Val: n.port},
-		{Key: "pin", Val: b64url.EncodeToString(n.pin)}, {Key: "n", Val: id}, {Key: "s", Val: b64url.EncodeToString(secret)}})
+	port, _, pin := n.hubSnapshot()
+	b := jsjson.MustMarshal(jsjson.Object{{Key: "v", Val: 1}, {Key: "h", Val: host}, {Key: "p", Val: port},
+		{Key: "pin", Val: b64url.EncodeToString(pin)}, {Key: "n", Val: id}, {Key: "s", Val: b64url.EncodeToString(secret)}})
 	return "awgjoin://" + b64url.EncodeToString(b)
 }
 

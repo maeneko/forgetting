@@ -15,7 +15,10 @@ const now = () => Math.floor(Date.now() / 1000);
 const rnd = (n: number) => Math.floor(Math.random() * n);
 const b64 = (n: number) => crypto.randomBytes(n).toString("base64");
 const GEN = "3.1";
-const MOCK_VERSION = "0.6.4.2";
+const MOCK_VERSION = "0.6.5";
+// Целевая версия обновления: её отдаёт /ui/update-check (latest) и с ней возвращаются
+// ноды и релеи после имитации обновления — тогда кнопка «Обновить» пропадает.
+const MOCK_LATEST = "0.6.6";
 const GB = 1024 ** 3, TB = 1024 ** 4;
 
 // ── лимиты времени и трафика: одно состояние на пользователя и на мастер-ключ ──
@@ -161,7 +164,8 @@ const bindDefaultPort = (kind: string, slot: string, targetPort: number | null) 
 const bindSlot = (b: MRelayBind) => b.slot || SLOT_DEFAULT;
 
 const mrelays: MRelay[] = [
-    { id: 1, name: "RU relay", online: true, pending: false, last_seen: now() - 15, version: MOCK_VERSION,
+    // Версия уже равна цели обновления (MOCK_LATEST): кнопки «Обновить релей» нет.
+    { id: 1, name: "RU relay", online: true, pending: false, last_seen: now() - 15, version: MOCK_LATEST,
       public_host: "198.51.100.10", observed_host: "203.0.113.10", route_error: null,
       binds: [
           // сервер core (0), канал awg1 — на него ссылается published-точка входа «Москва»
@@ -172,7 +176,8 @@ const mrelays: MRelay[] = [
           { kind: "vpn", listen: 51824, server_id: 1, slot: "awg1", target_host: "185.10.20.40", target_port: 51820 },
           { kind: "sub", listen: 443 },
       ] },
-    // Версия старше панели: после «Обновить релей» в моке видно, как она меняется на MOCK_VERSION.
+    // Версия старше цели обновления (ниже MOCK_LATEST): кнопка «Обновить релей» есть,
+    // после обновления версия станет MOCK_LATEST — и кнопка исчезнет.
     { id: 2, name: "SPb edge", online: true, pending: false, last_seen: now() - 30, version: "0.6.2",
       public_host: "198.51.100.11", observed_host: "203.0.113.44", route_error: null,
       binds: [
@@ -330,15 +335,16 @@ app.get("/ui/brand", (q, r) => {
     if (Date.now() < panelDownUntil) { r.status(503).json({ error: "Панель перезапускается" }); return; }
     r.json({ brand: "Forgetting", channel: "Beta", version: MOCK_VERSION, can_update: true });
 });
-// Как internal/ui/update_check.go: новая версия есть — кнопка «Обновить» видна в блоке бренда.
+// Как internal/ui/update_check.go: новая версия есть — кнопка «Обновить» видна в блоке бренда,
+// а цель обновления нод и релеев — MOCK_LATEST (версии ниже неё получают кнопку обновления).
 // В моке панель всегда «умеет» обновляться сама (can_update как в /ui/brand).
 app.get("/ui/update-check", (q, r) => {
     if (!q.headers.authorization) { r.status(401).json({ error: "Unauthorized" }); return; }
     r.json({
         current: MOCK_VERSION,
-        latest: "0.6.5",
+        latest: MOCK_LATEST,
         available: true,
-        url: "https://github.com/maeneko/forgetting/releases/tag/v0.6.5",
+        url: `https://github.com/maeneko/forgetting/releases/tag/v${MOCK_LATEST}`,
         can_update: true,
     });
 });
@@ -371,6 +377,8 @@ const NET_PEERS: Record<string, { device_id: number; ip: string; peer_pub: strin
     ],
     sen1: [],
 };
+// Пиры SEN-каналов добавляются к счётчику health.peers (как в панели через /api/slots).
+const mockSenPeers = (NET_PEERS.sen0?.length ?? 0) + (NET_PEERS.sen1?.length ?? 0);
 // Все сети устройства на сервере — как поле networks в ответе networksSlot.
 const netPeerNetworks = (deviceId: number) =>
     Object.entries(NET_PEERS).flatMap(([slot, list]) => list
@@ -936,7 +944,7 @@ app.post("/login", (q, r) => q.body.user === "admin" && q.body.pass === "admin" 
 app.post("/logout", (_q, r) => r.json({ ok: true }));
 app.get("/health", (q, r) => {
     const id = srv(q), n = mnodes.find(x => x.id === id);
-    r.json({ status: "ok", server: n?.name ?? "VPN (mock)", ip: n?.ip ?? "203.0.113.7", gen: n?.gen ?? GEN, awg: { status: "ok", peers: usersOf[id].length, module: "3.0.1", tools: "1.0.0" } });
+    r.json({ status: "ok", server: n?.name ?? "VPN (mock)", ip: n?.ip ?? "203.0.113.7", gen: n?.gen ?? GEN, awg: { status: "ok", peers: usersOf[id].length + mockSenPeers, module: "3.0.1", tools: "1.0.0" } });
 });
 
 // ── серверы ──
@@ -950,30 +958,61 @@ const cmpVer = (a: string, b: string) => {
 const nodeView = () => [
     // Локальный сервер #0 обновляется не по WSS, а самообновлением панели (POST /ui/panel/update):
     // can_update как в /ui/brand — true, как будто установка под root на Linux вне контейнера.
-    { id: 0, name: "VPN (mock)", local: true, online: true, pending: false, last_seen: null, version: MOCK_VERSION, can_update: true, health: { server: "VPN (mock)", ip: "203.0.113.7", gen: GEN, peers: users.length, awg_up: true, module: "3.0.1", tools: "1.0.0" } },
+    { id: 0, name: "VPN (mock)", local: true, online: true, pending: false, last_seen: null, version: MOCK_VERSION, can_update: true, health: { server: "VPN (mock)", ip: "203.0.113.7", gen: GEN, peers: users.length + mockSenPeers, awg_up: true, module: "3.0.1", tools: "1.0.0" } },
     // Удалённая нода: обновить по WSS можно только online-ноду с агентом, умеющим "update"
     // (в моке это все online-ноды); offline/pending — false, как в internal/ui/nodes.go.
     ...mnodes.map(n => ({ id: n.id, name: n.name, local: false, online: n.online, pending: n.pending, last_seen: n.online ? now() - 5 : null, version: n.version,
         outdated: !n.pending && (!n.version || cmpVer(n.version, MIN_NODE) < 0),
         can_update: n.online && !n.pending,
-        health: n.online ? { server: n.name, ip: n.ip, gen: n.gen, peers: (usersOf[n.id] ?? []).length, awg_up: true, module: "3.0.1", tools: "1.0.0" } : null })),
+        health: n.online ? { server: n.name, ip: n.ip, gen: n.gen, peers: (usersOf[n.id] ?? []).length + mockSenPeers, awg_up: true, module: "3.0.1", tools: "1.0.0" } : null })),
 ];
+// ── приём нод (хаб): настройка из панели (GET/PUT /ui/hub) ───────────────────
+// По умолчанию выключен, чтобы в моке были видны баннер «Приём нод выключен» и кнопка
+// «Настроить»; после включения /ui/nodes и /ui/relays отдают hub:true, а добавление
+// серверов и релеев работает снова (как бэкенд: без хаба POST отвечает 503).
+let hub = { enabled: false, port: null as number | null };
+const hubReady = () => hub.enabled && hub.port != null;
+const hubView = () => ({ enabled: hub.enabled, port: hub.port, ready: hubReady() });
+app.get("/ui/hub", (q, r) => {
+    if (!q.headers.authorization) { r.status(401).json({ error: "Unauthorized" }); return; }
+    r.json(hubView());
+});
+app.put("/ui/hub", (q, r) => {
+    if (!q.headers.authorization) { r.status(401).json({ error: "Unauthorized" }); return; }
+    const b = q.body ?? {};
+    let enabled = true;
+    if (typeof b.enabled === "boolean") enabled = b.enabled;
+    if (b.off === true) enabled = false;
+    if (enabled) {
+        const raw = b.port;
+        const port = typeof raw === "number" ? raw
+            : typeof raw === "string" && raw.trim() !== "" ? Number(raw.trim()) : NaN;
+        if (!Number.isInteger(port) || port < 1 || port > 65535) {
+            r.status(400).json({ error: "Порт приёма нод — целое число от 1 до 65535" });
+            return;
+        }
+        hub = { enabled: true, port };
+    } else {
+        hub = { enabled: false, port: null };
+    }
+    r.json({ ...hubView(), ok: true });
+});
 app.get("/ui/nodes", (_q, r) => {
     if (Date.now() < panelDownUntil) { r.status(503).json({ error: "Панель перезапускается" }); return; }
-    r.json({ hub: true, local: true, version: MOCK_VERSION, nodes: nodeView() });
+    r.json({ hub: hubReady(), local: true, version: MOCK_VERSION, nodes: nodeView() });
 });
 
 // ── вкладки панели ──
-// База (Пользователи, Мастер-ключи, Настройки) не отключается; эти четыре — дополнительный
+// База (Пользователи, Мастер-ключи, Настройки) не отключается; остальные — дополнительный
 // функционал, его можно выключить в «Настройки → Вкладки». Как на сервере: по умолчанию включены все,
 // неизвестный id — 400 с тем же текстом, порядок ответа — всегда один и тот же.
-const OPTIONAL_TABS = ["connlog", "relays", "networks", "rotation", "migrate", "monitor", "proxy"] as const;
+const OPTIONAL_TABS = ["relays", "networks", "rotation", "migrate", "monitor", "proxy"] as const;
 let enabledTabs: string[] = [...OPTIONAL_TABS];
 app.get("/ui/tabs", (_q, r) => r.json({ enabled: enabledTabs }));
 app.put("/ui/tabs", (q, r) => {
     const list = q.body?.enabled;
     if (!Array.isArray(list) || list.some(x => !OPTIONAL_TABS.includes(x)))
-        return r.status(400).json({ error: "enabled: connlog, relays, networks, rotation, migrate, monitor, proxy" });
+        return r.status(400).json({ error: "enabled: relays, networks, rotation, migrate, monitor, proxy" });
     enabledTabs = OPTIONAL_TABS.filter(x => list.includes(x));
     r.json({ enabled: enabledTabs });
 });
@@ -989,8 +1028,9 @@ const relayNameOk = (name: string) => !!name && name.length <= 40 && !/[\r\n<>]/
 const relayRetire = (r: any, msg: string, eps: MEntrypoint[]) =>
     r.status(409).json({ error: msg, confirm_required: true, entrypoints: eps.map(epView) });
 
-app.get("/ui/relays", (_q, r) => r.json({ hub: true, relays: mrelays.map(relayView) }));
+app.get("/ui/relays", (_q, r) => r.json({ hub: hubReady(), relays: mrelays.map(relayView) }));
 app.post("/ui/relays", (q, r) => {
+    if (!hubReady()) return r.status(503).json({ error: "Приём нод не настроен (NODE_PORT / сертификат) — релею нужен агент со связью с панелью" });
     const name = String(q.body?.name ?? "");
     if (!relayNameOk(name)) return r.status(400).json({ error: "Имя: до 40 символов, без переводов строк и <>" });
     const ph = parsePublicHost(q.body?.public_host);
@@ -1166,6 +1206,7 @@ app.post("/ui/relays/:id/join", (q, r) => {
     const n = mrelays.find(x => x.id === Number(q.params.id));
     if (!n) return r.status(404).json({ error: "Не найден" });
     if (!n.pending) return r.status(409).json({ error: "Релей уже подключён — строка не нужна" });
+    if (!hubReady()) return r.status(503).json({ error: "Приём нод не настроен (NODE_PORT / сертификат)" });
     r.json({ id: n.id, name: n.name, join: relayStr(n.id), expires_in: 3600 });
 });
 // DELETE /:id — без confirm (query confirm/confirm_retire или тело) при активных точках входа 409,
@@ -1184,6 +1225,7 @@ app.delete("/ui/relays/:id", (q, r) => {
     r.json({ success: true, id: n.id });
 });
 app.post("/ui/nodes", (q, r) => {
+    if (!hubReady()) return r.status(503).json({ error: "Приём нод не настроен (NODE_PORT / сертификат)" });
     const name = String(q.body.name ?? "");
     if (!name || name.length > 40) return r.status(400).json({ error: "Имя: до 40 символов, без переводов строк и <>" });
     const id = ++nodeId; mnodes.push({ id, name, ip: "", gen: "2", online: false, pending: true, version: null });
@@ -1191,10 +1233,11 @@ app.post("/ui/nodes", (q, r) => {
 });
 // POST /:id/update — запуск обновления ноды по WSS (как internal/ui/nodes.go): локальный id (0)
 // и неизвестный — 404, нода не в сети или без capability "update" — 409. Агент сразу отвечает
-// 202 и перезапускает сервисы; здесь через 3–5 с нода «переподключается» уже с версией панели.
+// 202 и перезапускает сервисы; здесь через 3–5 с нода «переподключается» уже с версией
+// MOCK_LATEST (цель обновления) — кнопка «Обновить ноду» после этого не показывается.
 // Тот же роут обновляет релей: его ищем, если id не найден среди нод, или если в теле
 // передан {kind:"relay"} (у нод и релеев в моке отдельные id и они пересекаются: 1, 2).
-// Релей через 1.5–2.5 с пропадает с сети, ещё через 2–4 с возвращается с версией панели.
+// Релей через 1.5–2.5 с пропадает с сети, ещё через 2–4 с возвращается с версией MOCK_LATEST.
 app.post("/ui/nodes/:id/update", (q, r) => {
     const id = Number(q.params.id);
     const n = q.body?.kind === "relay" ? undefined : mnodes.find(x => x.id === id);
@@ -1202,7 +1245,7 @@ app.post("/ui/nodes/:id/update", (q, r) => {
         if (!n.online || n.pending) return r.status(409).json({ error: "Сервер не в сети" });
         setTimeout(() => {
             const cur = mnodes.find(x => x.id === id);
-            if (cur) cur.version = MOCK_VERSION;
+            if (cur) cur.version = MOCK_LATEST;
         }, 3500 + rnd(1500));
         return r.status(202).json({ ok: true, updating: true });
     }
@@ -1219,12 +1262,16 @@ app.post("/ui/nodes/:id/update", (q, r) => {
     }, downAfter);
     setTimeout(() => {
         const cur = mrelays.find(x => x.id === id);
-        if (cur) { cur.online = true; cur.version = MOCK_VERSION; }
+        if (cur) { cur.online = true; cur.version = MOCK_LATEST; }
         mrelayUpdating.delete(id);
     }, upAfter);
     r.status(202).json({ ok: true, updating: true });
 });
-app.post("/ui/nodes/:id/join", (q, r) => { const n = mnodes.find(x => x.id === Number(q.params.id)); n ? r.json({ id: n.id, name: n.name, join: joinStr(n.id), expires_in: 3600 }) : r.status(404).json({ error: "Не найден" }); });
+app.post("/ui/nodes/:id/join", (q, r) => {
+    if (!hubReady()) return r.status(503).json({ error: "Приём нод не настроен (NODE_PORT / сертификат)" });
+    const n = mnodes.find(x => x.id === Number(q.params.id));
+    n ? r.json({ id: n.id, name: n.name, join: joinStr(n.id), expires_in: 3600 }) : r.status(404).json({ error: "Не найден" });
+});
 app.delete("/ui/nodes/:id", (q, r) => {
     const id = Number(q.params.id), i = mnodes.findIndex(x => x.id === id); if (i < 0) return r.status(404).json({ error: "Не найден" });
     if (masters.some(m => !m.deleting && m.servers.includes(id))) return r.status(409).json({ error: "Сервер в мастер-ключах — сначала уберите его оттуда", can_force: false });
@@ -1354,6 +1401,8 @@ app.get("/ui/monitor/overview", (q, r) => {
         return {
             row: { id, name: id === 0 ? "VPN (mock)" : "Frankfurt", ok: true, down: d.at(-1)![1], up: u.at(-1)![1], online: id === 0 ? 7 : 3,
                 heavy: id === 0 ? heavy.at(-1)![1] : 0, congested: id === 0 && heavy.at(-1)![1] > 0,
+                // деление канала включено на этом сервере (у Frankfurt его нет — false, как в monitor.go)
+                shaping_enabled: !!shapingOf[id]?.enabled,
                 cpu: id === 0 ? cpu.at(-1)![1] : cpu.at(-1)![1] * 0.5, mem: id === 0 ? mem.at(-1)![1] : 31, cores: id === 0 ? 4 : 2, mem_total: (id === 0 ? 4 : 2) * 2 ** 30,
                 used_down: used(d), used_up: used(u) },
             series: { down: d, up: u, online: scale(online, k), heavy: id === 0 ? heavy : scale(heavy, 0), drops: id === 0 ? drops : scale(drops, 0),
@@ -1369,15 +1418,17 @@ app.get("/ui/monitor/overview", (q, r) => {
             const sum = all.reduce((acc, x) => acc + x.series[key][n][1], 0);
             return [t, avg ? sum / all.length : sum] as [number, number];
         });
-        return r.json({ range: q.query.range ?? "1h", step, from, to, servers: all.map(x => x.row),
+        return r.json({ range: q.query.range ?? "1h", step, from, to,
+            shaping: all.some(x => !!x.row.shaping_enabled),
+            servers: all.map(x => x.row),
             total: { down: zip("down", false), up: zip("up", false), online: zip("online", false), heavy: zip("heavy", false),
                 drops: zip("drops", false), cpu: zip("cpu", true), mem: zip("mem", true) } });
     }
     // Один сервер (?server=<id>)
     const id = Number(q.query.server);
-    if (id !== 0 && id !== 1) return r.json({ range: q.query.range ?? "1h", step, from, to, servers: [], total: empty });
+    if (id !== 0 && id !== 1) return r.json({ range: q.query.range ?? "1h", step, from, to, shaping: false, servers: [], total: empty });
     const x = one(id);
-    r.json({ range: q.query.range ?? "1h", step, from, to, servers: [x.row], total: x.series });
+    r.json({ range: q.query.range ?? "1h", step, from, to, shaping: !!x.row.shaping_enabled, servers: [x.row], total: x.series });
 });
 
 // Prometheus: токен метрик и сам /metrics (без проверки токена — мок).
@@ -1609,7 +1660,7 @@ app.get("/api/users/stats", (q, r) => r.json({ users: U_(q).map(u => {
 }) }));
 app.get("/ui/overview", (q, r) => {
     const id = srv(q), n = mnodes.find(x => x.id === id);
-    const health = { status: "ok", server: n?.name ?? "VPN (mock)", ip: n?.ip ?? "203.0.113.7", gen: n?.gen ?? GEN, awg: { status: "ok", peers: usersOf[id].length, module: "3.0.1", tools: "1.0.0" } };
+    const health = { status: "ok", server: n?.name ?? "VPN (mock)", ip: n?.ip ?? "203.0.113.7", gen: n?.gen ?? GEN, awg: { status: "ok", peers: usersOf[id].length + mockSenPeers, module: "3.0.1", tools: "1.0.0" } };
     const stats = U_(q).map(u => {
         const { vpn_key, pub_key, ...rest } = userOut(u);
         return { ...rest, priority: prioOf(q, u.ip), torrent: torrentSeenIp(tsid(q), u.ip) };

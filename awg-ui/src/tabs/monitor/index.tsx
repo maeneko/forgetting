@@ -15,8 +15,11 @@ import './monitor.css';
 type Pts = [number, number][];
 interface Overview {
     range: string; step: number; from: number; to: number;
+    /** деление канала включено хотя бы на одном сервере сводки (нет поля у старого бэкенда — false) */
+    shaping?: boolean;
     servers: {
         id: number; name: string; ok: boolean; down: number | null; up: number | null; online: number | null; heavy: number | null; congested: boolean;
+        shaping_enabled?: boolean;   // деление канала включено на этом сервере (старый агент/нет метрик — false)
         cpu: number | null; mem: number | null; cores: number | null; mem_total: number | null;
         used_down: number | null; used_up: number | null;   // байт за весь период
     }[];
@@ -37,6 +40,7 @@ function sumUp(rows: Row[]): Row | undefined {
     };
     return {
         id: ALL_SERVERS, name: 'Все серверы', ok: rows.every(r => r.ok), congested: rows.some(r => r.congested),
+        shaping_enabled: rows.some(r => r.shaping_enabled),
         down: sum('down'), up: sum('up'), online: sum('online'), heavy: sum('heavy'), cpu: avg('cpu'), mem: avg('mem'),
         cores: sum('cores'), mem_total: sum('mem_total'), used_down: sum('used_down'), used_up: sum('used_up'),
     };
@@ -174,6 +178,10 @@ export default function MonitorPage({ token }: PageProps) {
         ...ov.servers.filter(r => !r.ok).map(r => r.name),
         ...nodes.filter(n => n.online && !ov.servers.some(r => r.id === n.id)).map(n => n.health?.server || n.name),
     ];
+    // Деление канала: для «Все серверы» — флаг корня (включено хоть на одном), для одного
+    // сервера — shaping_enabled его строки. Выключено — графики и плитки про фон/очередь
+    // («в фоне», «отброшено очередью») не показываем: это не про этот сервер.
+    const shapingOn = all ? !!ov?.shaping : !!one?.shaping_enabled;
     const data = ov?.total ?? null;
     const cur  = data && {
         // Скорость «сейчас» — от сервера: на неделе/месяце последняя точка ряда — среднее за шаг, а не текущее
@@ -252,11 +260,13 @@ export default function MonitorPage({ token }: PageProps) {
                             {cur?.online != null ? nf(cur.online, 0) : '—'}
                             <span className="mon-tile-sub">онлайн</span>
                         </span>
-                        <span className="mon-tile-value mon-tile-rate">
-                            <span className="mon-tile-dot" style={{ background: 'var(--series-2)' }} aria-hidden="true" />
-                            {cur?.heavy != null ? nf(cur.heavy, 0) : '—'}
-                            <span className="mon-tile-sub">в фоне · {cur?.busy ? 'канал занят' : 'канал свободен'}</span>
-                        </span>
+                        {shapingOn && (
+                            <span className="mon-tile-value mon-tile-rate">
+                                <span className="mon-tile-dot" style={{ background: 'var(--series-2)' }} aria-hidden="true" />
+                                {cur?.heavy != null ? nf(cur.heavy, 0) : '—'}
+                                <span className="mon-tile-sub">в фоне · {cur?.busy ? 'канал занят' : 'канал свободен'}</span>
+                            </span>
+                        )}
                     </div>
                 </div>
                 <div className="mon-tile mon-tile--load">
@@ -325,11 +335,13 @@ export default function MonitorPage({ token }: PageProps) {
                         format={v => nf(v, 0)}
                         series={[
                             { id: 'online', name: 'онлайн', color: 'var(--series-1)', points: data.online },
-                            { id: 'heavy',  name: 'в фоне', color: 'var(--series-2)', points: data.heavy },
+                            ...(shapingOn ? [{ id: 'heavy', name: 'в фоне', color: 'var(--series-2)', points: data.heavy }] : []),
                         ]} />
-                    <LineChart title="Отброшено очередью, пакетов/с" from={ov.from} to={ov.to} step={ov.step} dim={loading}
-                        format={v => nf(v, 1)}
-                        series={[{ id: 'drops', name: 'отброшено', color: 'var(--series-1)', points: data.drops }]} />
+                    {shapingOn && (
+                        <LineChart title="Отброшено очередью, пакетов/с" from={ov.from} to={ov.to} step={ov.step} dim={loading}
+                            format={v => nf(v, 1)}
+                            series={[{ id: 'drops', name: 'отброшено', color: 'var(--series-1)', points: data.drops }]} />
+                    )}
                 </div>
             )}
         </>

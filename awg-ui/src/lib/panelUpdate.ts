@@ -7,6 +7,7 @@
 // (или не сменится версия), затем перезагружаем страницу.
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { BRAND_FALLBACK, apiFetch, type Brand } from './shared';
+import { getUpdateNoConfirm, requestUpdate, updateErrorText } from './update';
 
 export function usePanelUpdate({ token, version, onBrand, showMsg }: {
     token:    string;
@@ -22,14 +23,21 @@ export function usePanelUpdate({ token, version, onBrand, showMsg }: {
     const onBrandRef              = useRef(onBrand);
     onBrandRef.current = onBrand;
 
-    const open  = useCallback(() => setConfirm(true), []);
     const close = useCallback(() => setConfirm(false), []);
     const start = useCallback(() => {
         setConfirm(false);
         sawDown.current = false;
         startVersion.current = version || '';
         setUpdating(true);
-    }, [version]);
+        showMsg('Обновление панели запущено — страница перезагрузится после перезапуска');
+    }, [version, showMsg]);
+    // «Больше не спрашивать»: запускаем обновление панели сразу, без диалога;
+    // ошибку показываем тостом и состояние обновления не включаем.
+    const open = useCallback(() => {
+        if (updating) return;
+        if (!getUpdateNoConfirm()) { setConfirm(true); return; }
+        requestUpdate(token, { kind: 'panel' }).then(start).catch(e => showMsg(updateErrorText(e)));
+    }, [token, updating, start, showMsg]);
 
     useEffect(() => {
         if (!updating) return;
